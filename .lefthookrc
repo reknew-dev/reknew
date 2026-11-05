@@ -1,0 +1,8 @@
+if [ -s "$HOME/.nvm/nvm.sh" ]; then
+  export NVM_DIR="$HOME/.nvm"
+  . "$HOME/.nvm/nvm.sh" --no-use
+  nvm use 22 2>/dev/null || nvm use default 2>/dev/null || true
+fi
+if [ -d "$HOME/.nvm/versions/node/v22.22.0/bin" ]; then
+  export PATH="$HOME/.nvm/versions/node/v22.22.0/bin:$PATH"
+fi
