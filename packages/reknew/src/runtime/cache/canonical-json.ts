@@ -1,0 +1,126 @@
+export function canonicalJson(args?: unknown): string {
+  if (args === undefined) {
+    return '{}';
+  }
+  return serializeCanonical(args);
+}
+
+function serializeCanonical(value: unknown): string {
+  if (value === null) {
+    return 'null';
+  }
+
+  const type = typeof value;
+  if (type === 'number' || type === 'boolean') {
+    return String(value);
+  }
+
+  if (type === 'string') {
+    return JSON.stringify(value);
+  }
+
+  if (Array.isArray(value)) {
+    const items = value.map((item) => (item === undefined ? 'null' : serializeCanonical(item)));
+    return `[${items.join(',')}]`;
+  }
+
+  if (type === 'object') {
+    const record = value as Record<string, unknown>;
+    const sortedKeys = Object.keys(record).sort();
+    const entries: string[] = [];
+
+    for (const key of sortedKeys) {
+      const propValue = record[key];
+      if (propValue !== undefined) {
+        entries.push(`${JSON.stringify(key)}:${serializeCanonical(propValue)}`);
+      }
+    }
+
+    return `{${entries.join(',')}}`;
+  }
+
+  return JSON.stringify(value);
+}
+
+export function safeJsonSerialize(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function assertJsonSerializable(value: unknown, path = 'root'): void {
+  validateSerializable(value, path, new Set());
+}
+
+function validateSerializable(value: unknown, path: string, seen: Set<object>): void {
+  if (value === null || value === undefined) {
+    return;
+  }
+
+  const type = typeof value;
+  if (type === 'string' || type === 'number' || type === 'boolean') {
+    return;
+  }
+
+  if (type === 'bigint') {
+    throw new TypeError(`Non-serializable BigInt encountered at path "${path}"`);
+  }
+
+  if (type === 'function') {
+    throw new TypeError(`Non-serializable Function encountered at path "${path}"`);
+  }
+
+  if (type === 'symbol') {
+    throw new TypeError(`Non-serializable Symbol encountered at path "${path}"`);
+  }
+
+  if (type === 'object') {
+    const obj = value as object;
+    if (seen.has(obj)) {
+      throw new TypeError(`Circular reference detected at path "${path}"`);
+    }
+
+    if (obj instanceof Date) {
+      throw new TypeError(`Non-serializable Date encountered at path "${path}"`);
+    }
+
+    if (obj instanceof Map) {
+      throw new TypeError(`Non-serializable Map encountered at path "${path}"`);
+    }
+
+    if (obj instanceof Set) {
+      throw new TypeError(`Non-serializable Set encountered at path "${path}"`);
+    }
+
+    if (obj instanceof RegExp) {
+      throw new TypeError(`Non-serializable RegExp encountered at path "${path}"`);
+    }
+
+    seen.add(obj);
+
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < obj.length; i++) {
+        const itemPath = path === 'root' ? `[${i}]` : `${path}[${i}]`;
+        validateSerializable(obj[i], itemPath, seen);
+      }
+    } else {
+      const record = obj as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
+        const propPath = path === 'root' ? key : `${path}.${key}`;
+        validateSerializable(record[key], propPath, seen);
+      }
+    }
+
+    seen.delete(obj);
+  }
+}
+
+export function normalizeLoaderData<T>(raw: T): T {
+  if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
+    assertJsonSerializable(raw);
+  }
+  return JSON.parse(JSON.stringify(raw)) as T;
+}
