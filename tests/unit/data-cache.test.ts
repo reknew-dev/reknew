@@ -1,0 +1,211 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import type { CacheTag, LoaderClientProxy } from '../../packages/reknew/src/types';
+
+describe('DataCache core store', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const dummyLoader: LoaderClientProxy<{ id: string }, { id: string; name: string }> = {
+    id: 'dummyLoader',
+    options: {
+      scope: 'public',
+      staleTime: 30_000,
+      gcTime: 300_000,
+      revalidateOnFocus: true,
+    },
+    read: () => ({ id: '1', name: 'dummy' }),
+  };
+
+  it('generates memoized cache keys avoiding re-serialization for same args reference', () => {
+    const cache = createDataCache();
+    const args = { id: 'p1' };
+    const key1 = cache.getMemoizedKey('loader1', args);
+    const key2 = cache.getMemoizedKey('loader1', args);
+    expect(key1).toBe('loader1:{"id":"p1"}');
+    expect(key1).toBe(key2);
+  });
+
+  it('returns default initial pending snapshot with revision 0 for unknown keys', () => {
+    const cache = createDataCache();
+    const snapshot = cache.getSnapshot('unknown:key');
+    expect(snapshot).toEqual({
+      status: 'pending',
+      data: undefined,
+      error: undefined,
+      revision: 0,
+    });
+  });
+
+  it('creates new snapshot reference with incremented revision upon state updates', () => {
+    const cache = createDataCache();
+    const key = 'post:{"id":"1"}';
+    const snap0 = cache.getSnapshot(key);
+
+    cache.setEntryData(key, { title: 'First' });
+    const snap1 = cache.getSnapshot<{ title: string }>(key);
+
+    expect(snap1).not.toBe(snap0);
+    expect(snap1.status).toBe('resolved');
+    expect(snap1.data).toEqual({ title: 'First' });
+    expect(snap1.revision).toBe(1);
+
+    cache.setEntryData(key, { title: 'Second' });
+    const snap2 = cache.getSnapshot<{ title: string }>(key);
+
+    expect(snap2).not.toBe(snap1);
+    expect(snap2.data).toEqual({ title: 'Second' });
+    expect(snap2.revision).toBe(2);
+  });
+
+  it('notifies subscribers when snapshot changes', () => {
+    const cache = createDataCache();
+    const key = 'post:{"id":"1"}';
+    const listener = vi.fn();
+
+    const unsubscribe = cache.subscribeKey(key, listener);
+    cache.setEntryData(key, { count: 1 });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    cache.setEntryData(key, { count: 2 });
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    cache.setEntryData(key, { count: 3 });
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('calculates monotonic staleAt and extends TTL on touch / 304 Not Modified', () => {
+    const cache = createDataCache();
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '1' });
+
+    cache.setEntryData(
+      key,
+      { id: '1', name: 'Alice' },
+      {
+        etag: 'W/"v1"',
+        serverRemainingTtlMs: 20_000,
+        scope: 'public',
+      },
+    );
+
+    const entry = cache.getEntry(dummyLoader, { id: '1' });
+    expect(entry).toBeDefined();
+    const initialStaleAt = entry?.staleAt ?? 0;
+    expect(initialStaleAt).toBeGreaterThan(0);
+
+    vi.advanceTimersByTime(5000);
+    cache.touchEntry(key, 20_000);
+
+    const touchedEntry = cache.getEntry(dummyLoader, { id: '1' });
+    expect(touchedEntry?.staleAt).toBeGreaterThan(initialStaleAt);
+  });
+
+  it('handles optimistic overlays with in-flight GET competition safety and rollback', () => {
+    const cache = createDataCache();
+    const key = 'counter:{}';
+    cache.setEntryData(key, { count: 10 });
+
+    const rollback = cache.applyOptimistic<{ count: number }>(key, (prev) => ({
+      count: (prev?.count ?? 0) + 1,
+    }));
+
+    let snap = cache.getSnapshot<{ count: number }>(key);
+    expect(snap.data?.count).toBe(11);
+
+    cache.setEntryData(key, { count: 10 });
+    snap = cache.getSnapshot<{ count: number }>(key);
+    expect(snap.data?.count).toBe(11);
+
+    rollback();
+    snap = cache.getSnapshot<{ count: number }>(key);
+    expect(snap.data?.count).toBe(10);
+  });
+
+  it('applies action success by updating baseData and clearing overlays in a single transaction', () => {
+    const cache = createDataCache();
+    const key = 'counter:{}';
+    cache.setEntryData(key, { count: 10 });
+
+    cache.applyOptimistic<{ count: number }>(key, (prev) => ({
+      count: (prev?.count ?? 0) + 1,
+    }));
+
+    cache.applyActionSuccess(
+      {
+        [key]: { data: { count: 20 }, etag: 'W/"v2"' },
+      },
+      ['counter'],
+    );
+
+    const snap = cache.getSnapshot<{ count: number }>(key);
+    expect(snap.data?.count).toBe(20);
+  });
+
+  it('preserves active subscribers via Active Pinning and evicts beyond 50 inactive entries via LRU', () => {
+    const cache = createDataCache({ maxInactiveEntries: 50 });
+
+    const activeKey = 'active:key';
+    cache.setEntryData(activeKey, { active: true });
+    cache.subscribeKey(activeKey, () => {});
+
+    for (let i = 0; i < 60; i++) {
+      cache.setEntryData(`inactive:${i}`, { i });
+    }
+
+    expect(cache.getSnapshot(activeKey).status).toBe('resolved');
+    expect(cache.getSnapshot('inactive:0').status).toBe('pending');
+    expect(cache.getSnapshot('inactive:59').status).toBe('resolved');
+  });
+
+  it('purges inactive entries after gcTime timer expires', () => {
+    const cache = createDataCache({ defaultGcTimeMs: 10_000 });
+    const key = 'temp:key';
+
+    const unsub = cache.subscribeKey(key, () => {});
+    cache.setEntryData(key, { temp: true });
+    expect(cache.getSnapshot(key).status).toBe('resolved');
+
+    unsub();
+    vi.advanceTimersByTime(11_000);
+
+    expect(cache.getSnapshot(key).status).toBe('pending');
+  });
+
+  it('purges all private cache entries when userScope changes', () => {
+    const cache = createDataCache({ userScope: 'user_1' });
+
+    cache.setEntryData('pub:1', { pub: true }, { scope: 'public' });
+    cache.setEntryData('priv:1', { priv: true }, { scope: 'private' });
+
+    expect(cache.getSnapshot('pub:1').status).toBe('resolved');
+    expect(cache.getSnapshot('priv:1').status).toBe('resolved');
+
+    cache.clearPrivateCache('user_2');
+
+    expect(cache.getSnapshot('pub:1').status).toBe('resolved');
+    expect(cache.getSnapshot('priv:1').status).toBe('pending');
+    expect(cache.getUserScope()).toBe('user_2');
+  });
+
+  it('marks matching entries stale and revalidates on invalidate', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      data: { id: '1', name: 'Bob' },
+      status: 200,
+    });
+    const cache = createDataCache({ fetcher });
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '1' });
+
+    cache.setEntryData(key, { id: '1', name: 'Alice' }, { tags: ['article:1'] });
+    cache.subscribeKey(key, () => {});
+
+    await cache.invalidate('article:1' as CacheTag);
+
+    expect(fetcher).toHaveBeenCalled();
+  });
+});

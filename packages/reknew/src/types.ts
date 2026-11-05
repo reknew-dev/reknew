@@ -142,3 +142,94 @@ export interface ErrorEnvelope {
 }
 
 export type ControlEnvelope = RedirectEnvelope | NotFoundEnvelope | ErrorEnvelope;
+
+export interface OptimisticOverlay<TData = unknown> {
+  readonly id: string;
+  readonly updater: (prev: TData | undefined) => TData;
+}
+
+export interface DataCacheOptions {
+  userScope?: string;
+  maxInactiveEntries?: number;
+  defaultGcTimeMs?: number;
+  onUserScopeChange?: (newScope: string, prevScope?: string) => void;
+  fetcher?: (
+    loaderId: string,
+    args: unknown,
+    opts: { etag?: string; scope: 'public' | 'private' },
+  ) => Promise<{
+    data?: unknown;
+    etag?: string;
+    tags?: string[];
+    serverRemainingTtlMs?: number;
+    status: number;
+  }>;
+}
+
+export interface DataCache extends CacheClient {
+  getMemoizedKey(loaderId: string, args: unknown): CacheKey;
+  getSnapshot<TData = unknown>(key: CacheKey): CacheSnapshot<TData>;
+  subscribeKey(key: CacheKey, listener: () => void): () => void;
+  getOrCreatePromise<TData = unknown>(
+    loader: LoaderClientProxy<unknown, TData>,
+    args: unknown,
+    key: CacheKey,
+  ): Promise<TData>;
+  checkAndRevalidateIfStale<TArgs, TData>(
+    loader: LoaderClientProxy<TArgs, TData>,
+    args: TArgs,
+    key: CacheKey,
+  ): void;
+  applyOptimistic<TData = unknown>(
+    key: CacheKey,
+    updater: (prev: TData | undefined) => TData,
+  ): () => void;
+  applyActionSuccess(
+    updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
+    invalidatedTags: string[],
+  ): void;
+  touchEntry(key: CacheKey, serverRemainingTtlMs?: number): void;
+  setEntryData<TData = unknown>(
+    key: CacheKey,
+    data: TData,
+    meta?: {
+      etag?: string;
+      tags?: string[];
+      serverRemainingTtlMs?: number;
+      scope?: 'public' | 'private';
+    },
+  ): void;
+  setEntryError(key: CacheKey, error: Error): void;
+  clearPrivateCache(newUserScope?: string): void;
+  getUserScope(): string | undefined;
+  setUserScope(scope: string): void;
+  dumpInitialData(
+    entries: Array<{
+      key: CacheKey;
+      data: unknown;
+      etag?: string;
+      tags?: string[];
+      staleAt?: number;
+      scope?: 'public' | 'private';
+    }>,
+  ): void;
+}
+
+export interface BatchRequestItem {
+  loaderId: string;
+  args: unknown;
+  etag?: string;
+}
+
+export interface BatchResponsePayload {
+  userScope?: string;
+  notModified?: string[];
+  updated?: Record<
+    string,
+    {
+      data: unknown;
+      etag?: string;
+      tags?: string[];
+    }
+  >;
+}
