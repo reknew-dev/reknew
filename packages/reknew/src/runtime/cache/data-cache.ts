@@ -1,5 +1,712 @@
-import type { DataCache, DataCacheOptions } from '../../types';
+import type {
+  CacheClient,
+  CacheEntry,
+  CacheKey,
+  CacheSnapshot,
+  CacheTag,
+  DataCache,
+  DataCacheOptions,
+  Loader,
+  LoaderClientProxy,
+  OptimisticOverlay,
+} from '../../types';
+import { canonicalJson } from './canonical-json';
 
-export function createDataCache(_options: DataCacheOptions = {}): DataCache {
-  throw new Error('Not implemented');
+export function createDataCache(options: DataCacheOptions = {}): DataCache {
+  const maxInactiveEntries = options.maxInactiveEntries ?? 50;
+  const defaultGcTimeMs = options.defaultGcTimeMs ?? 300_000;
+  let currentUserScope = options.userScope;
+
+  const entries = new Map<CacheKey, CacheEntry<unknown>>();
+  const subscribersByKey = new Map<CacheKey, Set<() => void>>();
+  const overlaysByKey = new Map<CacheKey, OptimisticOverlay<unknown>[]>();
+  const inFlightPromises = new Map<CacheKey, Promise<unknown>>();
+  const memoizedKeys = new Map<string, { lastArgs: unknown; key: CacheKey }>();
+  const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
+  const inactiveKeys: CacheKey[] = [];
+  let overlayIdCounter = 0;
+
+  function getMemoizedKey(loaderId: string, args: unknown): CacheKey {
+    const memo = memoizedKeys.get(loaderId);
+    if (memo && memo.lastArgs === args) {
+      return memo.key;
+    }
+    const serialized = canonicalJson(args);
+    const key = `${loaderId}:${serialized}`;
+    memoizedKeys.set(loaderId, { lastArgs: args, key });
+    return key;
+  }
+
+  function computeSnapshot<TData>(
+    key: CacheKey,
+    entry?: CacheEntry<unknown>,
+    prevRevision = 0,
+  ): CacheSnapshot<TData> {
+    const nextRev = prevRevision + 1;
+
+    if (!entry || entry.status === 'pending') {
+      const overlays = overlaysByKey.get(key);
+      if (overlays && overlays.length > 0) {
+        let optimisticData: unknown;
+        for (const overlay of overlays) {
+          optimisticData = overlay.updater(optimisticData);
+        }
+        return {
+          status: 'resolved',
+          data: optimisticData as TData,
+          error: undefined,
+          revision: nextRev,
+        };
+      }
+      return {
+        status: 'pending',
+        data: undefined,
+        error: undefined,
+        revision: entry ? nextRev : 0,
+      };
+    }
+
+    if (entry.status === 'error') {
+      return {
+        status: 'error',
+        data: undefined,
+        error: entry.error,
+        revision: nextRev,
+      };
+    }
+
+    let resolvedData = entry.baseData;
+    const overlays = overlaysByKey.get(key);
+    if (overlays && overlays.length > 0) {
+      for (const overlay of overlays) {
+        resolvedData = overlay.updater(resolvedData);
+      }
+    }
+
+    return {
+      status: 'resolved',
+      data: resolvedData as TData,
+      error: undefined,
+      revision: nextRev,
+    };
+  }
+
+  function notifySubscribers(key: CacheKey): void {
+    const listeners = subscribersByKey.get(key);
+    if (listeners) {
+      for (const listener of listeners) {
+        listener();
+      }
+    }
+  }
+
+  function getSnapshot<TData = unknown>(key: CacheKey): CacheSnapshot<TData> {
+    const entry = entries.get(key);
+    if (!entry) {
+      const overlays = overlaysByKey.get(key);
+      if (overlays && overlays.length > 0) {
+        let optimisticData: unknown;
+        for (const overlay of overlays) {
+          optimisticData = overlay.updater(optimisticData);
+        }
+        return {
+          status: 'resolved',
+          data: optimisticData as TData,
+          error: undefined,
+          revision: 1,
+        };
+      }
+      return {
+        status: 'pending',
+        data: undefined,
+        error: undefined,
+        revision: 0,
+      };
+    }
+    return entry.snapshot as CacheSnapshot<TData>;
+  }
+
+  function touchEntry(key: CacheKey, serverRemainingTtlMs?: number): void {
+    const entry = entries.get(key);
+    if (!entry) {
+      return;
+    }
+    const effectiveTtl =
+      entry.scope === 'public'
+        ? serverRemainingTtlMs !== undefined
+          ? entry.staleTimeMs > 0
+            ? Math.min(entry.staleTimeMs, serverRemainingTtlMs)
+            : serverRemainingTtlMs
+          : entry.staleTimeMs
+        : entry.staleTimeMs;
+    entry.staleAt = performance.now() + effectiveTtl;
+    entry.isRevalidating = false;
+  }
+
+  function scheduleGc(key: CacheKey, gcTimeMs: number): void {
+    const existing = gcTimers.get(key);
+    if (existing) {
+      clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+      gcTimers.delete(key);
+      const subs = subscribersByKey.get(key);
+      if (!subs || subs.size === 0) {
+        entries.delete(key);
+        overlaysByKey.delete(key);
+        const idx = inactiveKeys.indexOf(key);
+        if (idx !== -1) {
+          inactiveKeys.splice(idx, 1);
+        }
+        notifySubscribers(key);
+      }
+    }, gcTimeMs);
+    gcTimers.set(key, timer);
+  }
+
+  function markInactive(key: CacheKey, gcTimeMs: number): void {
+    const existingTimer = gcTimers.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      gcTimers.delete(key);
+    }
+
+    const idx = inactiveKeys.indexOf(key);
+    if (idx !== -1) {
+      inactiveKeys.splice(idx, 1);
+    }
+    inactiveKeys.push(key);
+
+    while (inactiveKeys.length > maxInactiveEntries) {
+      const oldestKey = inactiveKeys.shift();
+      if (oldestKey) {
+        const subs = subscribersByKey.get(oldestKey);
+        if (!subs || subs.size === 0) {
+          entries.delete(oldestKey);
+          overlaysByKey.delete(oldestKey);
+          const t = gcTimers.get(oldestKey);
+          if (t) {
+            clearTimeout(t);
+            gcTimers.delete(oldestKey);
+          }
+          notifySubscribers(oldestKey);
+        }
+      }
+    }
+
+    scheduleGc(key, gcTimeMs);
+  }
+
+  function subscribeKey(key: CacheKey, listener: () => void): () => void {
+    let listeners = subscribersByKey.get(key);
+    if (!listeners) {
+      listeners = new Set();
+      subscribersByKey.set(key, listeners);
+    }
+    listeners.add(listener);
+
+    const timer = gcTimers.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      gcTimers.delete(key);
+    }
+
+    const inactiveIdx = inactiveKeys.indexOf(key);
+    if (inactiveIdx !== -1) {
+      inactiveKeys.splice(inactiveIdx, 1);
+    }
+
+    return () => {
+      listeners?.delete(listener);
+      if (listeners && listeners.size === 0) {
+        const entry = entries.get(key);
+        const gcMs = entry?.gcTimeMs ?? defaultGcTimeMs;
+        markInactive(key, gcMs);
+      }
+    };
+  }
+
+  function setEntryData<TData = unknown>(
+    key: CacheKey,
+    data: TData,
+    meta?: {
+      etag?: string;
+      tags?: string[];
+      serverRemainingTtlMs?: number;
+      scope?: 'public' | 'private';
+      staleTime?: number;
+      gcTime?: number;
+    },
+  ): void {
+    const existing = entries.get(key);
+    const scope = meta?.scope ?? existing?.scope ?? 'public';
+    const staleTimeMs = meta?.staleTime ?? existing?.staleTimeMs ?? meta?.serverRemainingTtlMs ?? 0;
+    const gcTimeMs = meta?.gcTime ?? existing?.gcTimeMs ?? defaultGcTimeMs;
+    const effectiveTtl =
+      scope === 'public'
+        ? meta?.serverRemainingTtlMs !== undefined
+          ? staleTimeMs > 0
+            ? Math.min(staleTimeMs, meta.serverRemainingTtlMs)
+            : meta.serverRemainingTtlMs
+          : staleTimeMs
+        : staleTimeMs;
+
+    const prevRev = existing?.snapshot?.revision ?? 0;
+
+    const entry: CacheEntry<unknown> = {
+      key,
+      status: 'resolved',
+      baseData: data,
+      error: undefined,
+      etag: meta?.etag ?? existing?.etag,
+      tags: meta?.tags ?? existing?.tags ?? [],
+      scope,
+      staleAt: performance.now() + effectiveTtl,
+      staleTimeMs,
+      gcTimeMs,
+      isRevalidating: false,
+      lastRevalidateErrorAt: 0,
+      inFlightPromise: undefined,
+      snapshot: {
+        status: 'pending',
+        data: undefined,
+        error: undefined,
+        revision: prevRev,
+      },
+    };
+
+    entry.snapshot = computeSnapshot(key, entry, prevRev);
+    entries.set(key, entry);
+
+    const subs = subscribersByKey.get(key);
+    if (!subs || subs.size === 0) {
+      markInactive(key, gcTimeMs);
+    }
+
+    notifySubscribers(key);
+  }
+
+  function setEntryError(key: CacheKey, error: Error): void {
+    const existing = entries.get(key);
+    const prevRev = existing?.snapshot?.revision ?? 0;
+
+    const entry: CacheEntry<unknown> = {
+      key,
+      status: 'error',
+      baseData: existing?.baseData,
+      error,
+      etag: existing?.etag,
+      tags: existing?.tags ?? [],
+      scope: existing?.scope ?? 'public',
+      staleAt: 0,
+      staleTimeMs: existing?.staleTimeMs ?? 0,
+      gcTimeMs: existing?.gcTimeMs ?? defaultGcTimeMs,
+      isRevalidating: false,
+      lastRevalidateErrorAt: performance.now(),
+      inFlightPromise: undefined,
+      snapshot: {
+        status: 'pending',
+        data: undefined,
+        error: undefined,
+        revision: prevRev,
+      },
+    };
+
+    entry.snapshot = computeSnapshot(key, entry, prevRev);
+    entries.set(key, entry);
+
+    const subs = subscribersByKey.get(key);
+    if (!subs || subs.size === 0) {
+      markInactive(key, entry.gcTimeMs);
+    }
+
+    notifySubscribers(key);
+  }
+
+  function applyOptimistic<TData = unknown>(
+    key: CacheKey,
+    updater: (prev: TData | undefined) => TData,
+  ): () => void {
+    const overlayId = `ov_${++overlayIdCounter}`;
+    let overlays = overlaysByKey.get(key);
+    if (!overlays) {
+      overlays = [];
+      overlaysByKey.set(key, overlays);
+    }
+    overlays.push({ id: overlayId, updater: updater as (prev: unknown) => unknown });
+
+    const entry = entries.get(key);
+    const prevRev = entry?.snapshot?.revision ?? 0;
+    if (entry) {
+      entry.snapshot = computeSnapshot(key, entry, prevRev);
+    }
+    notifySubscribers(key);
+
+    return () => {
+      const current = overlaysByKey.get(key);
+      if (current) {
+        const filtered = current.filter((o) => o.id !== overlayId);
+        if (filtered.length === 0) {
+          overlaysByKey.delete(key);
+        } else {
+          overlaysByKey.set(key, filtered);
+        }
+      }
+      const existingEntry = entries.get(key);
+      if (existingEntry) {
+        const rev = existingEntry.snapshot.revision;
+        existingEntry.snapshot = computeSnapshot(key, existingEntry, rev);
+      }
+      notifySubscribers(key);
+    };
+  }
+
+  function applyActionSuccess(
+    updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
+    invalidatedTags: string[],
+  ): void {
+    for (const [key, update] of Object.entries(updatedLoaders)) {
+      overlaysByKey.delete(key);
+      const existing = entries.get(key);
+      const prevRev = existing?.snapshot?.revision ?? 0;
+      const gcTimeMs = existing?.gcTimeMs ?? defaultGcTimeMs;
+
+      const entry: CacheEntry<unknown> = {
+        key,
+        status: 'resolved',
+        baseData: update.data,
+        error: undefined,
+        etag: update.etag ?? existing?.etag,
+        tags: update.tags ?? existing?.tags ?? [],
+        scope: existing?.scope ?? 'public',
+        staleAt: performance.now() + (existing?.staleTimeMs ?? 0),
+        staleTimeMs: existing?.staleTimeMs ?? 0,
+        gcTimeMs,
+        isRevalidating: false,
+        lastRevalidateErrorAt: 0,
+        inFlightPromise: undefined,
+        snapshot: {
+          status: 'pending',
+          data: undefined,
+          error: undefined,
+          revision: prevRev,
+        },
+      };
+      entry.snapshot = computeSnapshot(key, entry, prevRev);
+      entries.set(key, entry);
+
+      const subs = subscribersByKey.get(key);
+      if (!subs || subs.size === 0) {
+        markInactive(key, gcTimeMs);
+      }
+
+      notifySubscribers(key);
+    }
+
+    if (invalidatedTags.length > 0) {
+      const tagSet = new Set(invalidatedTags);
+      for (const [key, entry] of entries.entries()) {
+        if (!updatedLoaders[key] && entry.tags.some((tag) => tagSet.has(tag))) {
+          const subs = subscribersByKey.get(key);
+          if (!subs || subs.size === 0) {
+            entries.delete(key);
+            overlaysByKey.delete(key);
+          } else {
+            entry.staleAt = 0;
+          }
+          notifySubscribers(key);
+        }
+      }
+    }
+  }
+
+  async function invalidate(
+    target: CacheTag | Loader<unknown, unknown>,
+    args?: unknown,
+  ): Promise<void> {
+    const promises: Promise<unknown>[] = [];
+
+    if (typeof target === 'string') {
+      const tag = target;
+      for (const [key, entry] of entries.entries()) {
+        if (entry.tags.includes(tag)) {
+          entry.staleAt = 0;
+          const subs = subscribersByKey.get(key);
+          if (subs && subs.size > 0 && options.fetcher) {
+            const separatorIdx = key.indexOf(':');
+            const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+            const promise = options
+              .fetcher(loaderId, args, { etag: entry.etag, scope: entry.scope })
+              .then((res) => {
+                if (res.status === 200 && res.data !== undefined) {
+                  setEntryData(key, res.data, {
+                    etag: res.etag,
+                    tags: res.tags,
+                    serverRemainingTtlMs: res.serverRemainingTtlMs,
+                    scope: entry.scope,
+                  });
+                } else if (res.status === 304) {
+                  touchEntry(key, res.serverRemainingTtlMs);
+                }
+              })
+              .catch((err: unknown) => {
+                if (err instanceof Error) {
+                  setEntryError(key, err);
+                }
+              });
+            promises.push(promise);
+          }
+        }
+      }
+    } else {
+      const loader = target;
+      const key = getMemoizedKey(loader.id, args);
+      const entry = entries.get(key);
+      if (entry) {
+        entry.staleAt = 0;
+        const subs = subscribersByKey.get(key);
+        if (subs && subs.size > 0 && options.fetcher) {
+          const promise = options
+            .fetcher(loader.id, args, { etag: entry.etag, scope: entry.scope })
+            .then((res) => {
+              if (res.status === 200 && res.data !== undefined) {
+                setEntryData(key, res.data, {
+                  etag: res.etag,
+                  tags: res.tags,
+                  serverRemainingTtlMs: res.serverRemainingTtlMs,
+                  scope: entry.scope,
+                });
+              } else if (res.status === 304) {
+                touchEntry(key, res.serverRemainingTtlMs);
+              }
+            })
+            .catch((err: unknown) => {
+              if (err instanceof Error) {
+                setEntryError(key, err);
+              }
+            });
+          promises.push(promise);
+        }
+      }
+    }
+
+    await Promise.all(promises);
+  }
+
+  function clearPrivateCache(newUserScope?: string): void {
+    const prevScope = currentUserScope;
+    currentUserScope = newUserScope;
+
+    for (const [key, entry] of entries.entries()) {
+      if (entry.scope === 'private') {
+        entries.delete(key);
+        overlaysByKey.delete(key);
+        const timer = gcTimers.get(key);
+        if (timer) {
+          clearTimeout(timer);
+          gcTimers.delete(key);
+        }
+        notifySubscribers(key);
+      }
+    }
+
+    if (newUserScope !== undefined && newUserScope !== prevScope && options.onUserScopeChange) {
+      options.onUserScopeChange(newUserScope, prevScope);
+    }
+  }
+
+  function getUserScope(): string | undefined {
+    return currentUserScope;
+  }
+
+  function setUserScope(scope: string): void {
+    const prev = currentUserScope;
+    currentUserScope = scope;
+    if (scope !== prev && options.onUserScopeChange) {
+      options.onUserScopeChange(scope, prev);
+    }
+  }
+
+  function dumpInitialData(
+    initialEntries: Array<{
+      key: CacheKey;
+      data: unknown;
+      etag?: string;
+      tags?: string[];
+      staleAt?: number;
+      scope?: 'public' | 'private';
+    }>,
+  ): void {
+    for (const item of initialEntries) {
+      setEntryData(item.key, item.data, {
+        etag: item.etag,
+        tags: item.tags,
+        scope: item.scope,
+      });
+      if (item.staleAt !== undefined) {
+        const entry = entries.get(item.key);
+        if (entry) {
+          entry.staleAt = item.staleAt;
+        }
+      }
+    }
+  }
+
+  function getEntry<TArgs, TData>(
+    loader: Loader<TArgs, TData>,
+    args: TArgs,
+  ): CacheEntry<TData> | undefined {
+    const key = getMemoizedKey(loader.id, args);
+    return entries.get(key) as CacheEntry<TData> | undefined;
+  }
+
+  function getData<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): TData | undefined {
+    const key = getMemoizedKey(loader.id, args);
+    return getSnapshot<TData>(key).data;
+  }
+
+  function setData<TArgs, TData>(
+    loader: Loader<TArgs, TData>,
+    args: TArgs,
+    updater: TData | ((prev: TData | undefined) => TData),
+  ): void {
+    const key = getMemoizedKey(loader.id, args);
+    const prevData = getData(loader, args);
+    const nextData =
+      typeof updater === 'function'
+        ? (updater as (prev: TData | undefined) => TData)(prevData)
+        : updater;
+    setEntryData(key, nextData, {
+      scope: loader.options.scope,
+      staleTime: loader.options.staleTime,
+      gcTime: loader.options.gcTime,
+    });
+  }
+
+  function getOrCreatePromise<TData = unknown>(
+    loader: LoaderClientProxy<unknown, TData>,
+    args: unknown,
+    key: CacheKey,
+  ): Promise<TData> {
+    const existing = inFlightPromises.get(key);
+    if (existing) {
+      return existing as Promise<TData>;
+    }
+
+    if (!options.fetcher) {
+      const errPromise = Promise.reject(new Error(`No fetcher configured for ${key}`));
+      return errPromise as Promise<TData>;
+    }
+
+    const currentEntry = entries.get(key);
+    const fetcherPromise = options
+      .fetcher(loader.id, args, {
+        etag: currentEntry?.etag,
+        scope: loader.options.scope,
+      })
+      .then((res) => {
+        inFlightPromises.delete(key);
+        if (res.status === 200 && res.data !== undefined) {
+          setEntryData(key, res.data, {
+            etag: res.etag,
+            tags: res.tags,
+            serverRemainingTtlMs: res.serverRemainingTtlMs,
+            scope: loader.options.scope,
+            staleTime: loader.options.staleTime,
+            gcTime: loader.options.gcTime,
+          });
+          return res.data as TData;
+        }
+        if (res.status === 304) {
+          touchEntry(key, res.serverRemainingTtlMs);
+          return currentEntry?.baseData as TData;
+        }
+        throw new Error(`Fetcher returned status ${res.status}`);
+      })
+      .catch((err: unknown) => {
+        inFlightPromises.delete(key);
+        const error = err instanceof Error ? err : new Error(String(err));
+        setEntryError(key, error);
+        throw error;
+      });
+
+    inFlightPromises.set(key, fetcherPromise);
+    return fetcherPromise as Promise<TData>;
+  }
+
+  function checkAndRevalidateIfStale<TArgs, TData>(
+    loader: LoaderClientProxy<TArgs, TData>,
+    args: TArgs,
+    key: CacheKey,
+  ): void {
+    const entry = entries.get(key);
+    if (!entry) {
+      return;
+    }
+    if (entry.isRevalidating || inFlightPromises.has(key)) {
+      return;
+    }
+    if (performance.now() >= entry.staleAt) {
+      entry.isRevalidating = true;
+      void getOrCreatePromise(
+        loader as unknown as LoaderClientProxy<unknown, TData>,
+        args,
+        key,
+      ).catch(() => {});
+    }
+  }
+
+  function fetch<TArgs, TData>(
+    loader: Loader<TArgs, TData>,
+    args: TArgs,
+    opts?: { force?: boolean },
+  ): Promise<TData> {
+    const key = getMemoizedKey(loader.id, args);
+    const entry = entries.get(key);
+    if (!opts?.force && entry && entry.status === 'resolved' && performance.now() < entry.staleAt) {
+      return Promise.resolve(entry.snapshot.data as TData);
+    }
+    return getOrCreatePromise(loader, args, key);
+  }
+
+  function prefetch<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): void {
+    void fetch(loader, args).catch(() => {});
+  }
+
+  function subscribe<TArgs>(
+    loader: Loader<TArgs, unknown>,
+    args: TArgs,
+    listener: () => void,
+  ): () => void {
+    const key = getMemoizedKey(loader.id, args);
+    return subscribeKey(key, listener);
+  }
+
+  const client: CacheClient = {
+    getEntry,
+    getData,
+    setData,
+    fetch,
+    prefetch,
+    invalidate,
+    subscribe,
+  };
+
+  return {
+    ...client,
+    getMemoizedKey,
+    getSnapshot,
+    subscribeKey,
+    getOrCreatePromise,
+    checkAndRevalidateIfStale,
+    applyOptimistic,
+    applyActionSuccess,
+    touchEntry,
+    setEntryData,
+    setEntryError,
+    clearPrivateCache,
+    getUserScope,
+    setUserScope,
+    dumpInitialData,
+  };
 }
