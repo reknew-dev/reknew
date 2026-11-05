@@ -21,5 +21,11 @@
     "lefthook": "^2.2.2",
     "typescript": "^6.0.3",
     "vitest": "^3.2.7"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "lefthook"
+    ]
   }
 }
