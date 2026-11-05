@@ -1,0 +1,67 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createBatchScheduler } from '../../packages/reknew/src/runtime/cache/batch-scheduler';
+
+describe('BatchScheduler', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('batches multiple requests scheduled within window into a single batch call', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      updated: {
+        'loaderA:{"id":"1"}': { data: { a: 1 } },
+        'loaderB:{"id":"2"}': { data: { b: 2 } },
+      },
+      notModified: [],
+    });
+
+    const scheduler = createBatchScheduler(fetcher, { delayMs: 4 });
+
+    const p1 = scheduler.schedule({ loaderId: 'loaderA', args: { id: '1' } });
+    const p2 = scheduler.schedule({ loaderId: 'loaderB', args: { id: '2' } });
+
+    expect(fetcher).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(4);
+    await Promise.resolve();
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith([
+      { loaderId: 'loaderA', args: { id: '1' } },
+      { loaderId: 'loaderB', args: { id: '2' } },
+    ]);
+
+    const res1 = await p1;
+    const res2 = await p2;
+
+    expect(res1).toEqual({ a: 1 });
+    expect(res2).toEqual({ b: 2 });
+  });
+
+  it('caps batches at maximum batch size of 25', async () => {
+    const fetcher = vi.fn().mockImplementation((items) => {
+      const updated: Record<string, { data: unknown }> = {};
+      for (const item of items) {
+        updated[`${item.loaderId}:${JSON.stringify(item.args)}`] = { data: item.args };
+      }
+      return Promise.resolve({ updated, notModified: [] });
+    });
+
+    const scheduler = createBatchScheduler(fetcher, { maxBatchSize: 25, delayMs: 4 });
+
+    for (let i = 0; i < 30; i++) {
+      scheduler.schedule({ loaderId: 'loaderX', args: { i } });
+    }
+
+    vi.advanceTimersByTime(4);
+    await Promise.resolve();
+
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0]?.[0]?.length).toBe(25);
+    expect(fetcher.mock.calls[1]?.[0]?.length).toBe(5);
+  });
+});
