@@ -3,3 +3,7 @@ packages:
   - docs
   - examples/*
   - tests/*
+
+onlyBuiltDependencies:
+  - esbuild
+  - lefthook
