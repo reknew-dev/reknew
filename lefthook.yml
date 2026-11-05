@@ -1,0 +1,11 @@
+pre-commit:
+  commands:
+    biome:
+      glob: "*.{js,jsx,ts,tsx,json,jsonc}"
+      run: pnpm exec biome check --staged --no-errors-on-unmatched
+
+pre-push:
+  commands:
+    typecheck:
+      run: pnpm typecheck
+
