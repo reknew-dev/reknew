@@ -1,8 +1,13 @@
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const packageJson = JSON.parse(
-  readFileSync(new URL('../../packages/reknew/package.json', import.meta.url), 'utf8'),
+  readFileSync(
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../packages/reknew/package.json'),
+    'utf8',
+  ),
 );
 
 describe('reknew package contract', () => {
@@ -29,5 +34,12 @@ describe('reknew package contract', () => {
 
   it('publishes only dist, README and LICENSE', () => {
     expect(packageJson.files).toEqual(['dist', 'README.md', 'LICENSE']);
+  });
+
+  it('declares React 19.2+ peerDependencies', () => {
+    expect(packageJson.peerDependencies).toEqual({
+      react: '^19.2.0',
+      'react-dom': '^19.2.0',
+    });
   });
 });
