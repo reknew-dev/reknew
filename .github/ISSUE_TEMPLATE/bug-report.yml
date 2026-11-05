@@ -1,0 +1,54 @@
+name: "Bug Report"
+description: "Report a bug or unexpected behavior (requires a minimal reproduction based on examples/ or unit tests)"
+title: "[Bug] Short summary of the issue"
+labels: ["type: bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Note:** Bug reports must include a minimal reproduction link or code snippet based on the `examples/` projects or a failing Vitest test case.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Affected Area"
+      options:
+        - "area: cache (DataCache, TTL, ETag, Optimistic Overlay, LRU+GC)"
+        - "area: react (loader.read, useAction, useCache, <Link>, <Image>)"
+        - "area: server (SSR Streaming, public-loader, private-batch, action-handler)"
+        - "area: compiler (Vite Plugin, AST Stripping, route-manifest.json, .server.ts Guard)"
+        - "area: types (TypeScript Type Inference & Interfaces)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "1. Bug Description"
+      description: "Clearly describe the current behavior versus the expected behavior."
+      placeholder: |
+        - **Current behavior:** ...
+        - **Expected behavior:** ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: "2. Minimal Reproduction (Required)"
+      description: "Provide a reproduction link or minimal snippet based on `examples/basic-blog`, `examples/fsd-ecommerce`, or `tests/unit/`."
+      placeholder: "Link to reproduction repository/branch or failing test case snippet"
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: "3. Environment"
+      value: |
+        - Reknew Version:
+        - Runtime Mode (`stateful` | `serverless`):
+        - Node.js / Runtime Version:
+        - Browser (if applicable):
+    validations:
+      required: true

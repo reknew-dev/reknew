@@ -1,0 +1,50 @@
+name: 'Feature Proposal (RFC)'
+description: 'Propose a new feature or architectural enhancement (requires motivation, public API spec, and impact analysis)'
+title: '[RFC] Feature proposal summary'
+labels: ['type: feat']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Note:** Feature proposals (RFCs) must include **1. Motivation**, **2. Public API Specification**, and **3. Cache, Routing & Bundle Impact Analysis**.
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: '1. Motivation'
+      description: 'Describe the problem you are trying to solve and the limitations of the current design.'
+    validations:
+      required: true
+
+  - type: textarea
+    id: public-api
+    attributes:
+      label: '2. Public API Specification'
+      description: 'Specify which of the 4 subpath exports (`reknew`, `reknew/server`, `reknew/vite`, `reknew/types`) exposes this API, along with exact TypeScript signatures and usage examples.'
+      placeholder: |
+        ```ts
+        // Proposed TypeScript interfaces and developer usage example
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact-analysis
+    attributes:
+      label: '3. Cache, Routing & Bundle Impact Analysis'
+      description: 'Analyze the impact on DataCache (immutable snapshots, performance.now() TTL, ETag 304), app/ file routing, FSD (src/) compatibility, client bundle size, and Web Standards runtime neutrality.'
+      placeholder: |
+        - **DataCache / ETag Impact:**
+        - **Routing (`app/`) & FSD (`src/`) Impact:**
+        - **`stateful` vs `serverless` Mode Impact:**
+        - **Client Bundle Size Impact:**
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: '4. Alternatives Considered'
+      description: 'Describe any alternative approaches considered and their trade-offs.'
+    validations:
+      required: false

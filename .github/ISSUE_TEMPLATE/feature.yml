@@ -1,0 +1,49 @@
+name: "Feature / Task"
+description: "Propose a new feature, implementation task, or enhancement"
+title: "feat: <short description>"
+labels: ["type: feat"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: "1. Overview & Motivation"
+      description: "Describe the feature or task to be implemented and why it is needed."
+      placeholder: "Add support for..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: "Scope / Area"
+      description: "Select the primary architectural scope for this feature."
+      options:
+        - "scope: cache (DataCache, monotonic TTL, Weak ETag, optimistic overlays)"
+        - "scope: react (React hooks, components, client runtime)"
+        - "scope: server (Streaming SSR, RPC handlers, server utilities)"
+        - "scope: compiler (Vite plugin, AST transformation, manifest generator)"
+        - "scope: types (Core TypeScript interfaces & type utilities)"
+        - "scope: infra (Toolchain, build scripts, workspace configuration)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "2. Technical Details & Specification"
+      description: "Describe the technical approach, public API signatures, or expected behavior."
+      placeholder: "Detailed implementation plan, proposed APIs, or file changes..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: "3. Acceptance Criteria"
+      description: "Checklist of requirements and test criteria needed to consider this task complete."
+      value: |
+        - [ ] Strict TypeScript types defined with zero typecheck errors
+        - [ ] Unit / integration tests written and passing
+        - [ ] Code formatted and checked via Biome (`pnpm lint`)
+    validations:
+      required: true
