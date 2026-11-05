@@ -10,6 +10,9 @@ import type {
   LoaderClientProxy,
   OptimisticOverlay,
 } from '../../types';
+
+export type { DataCache } from '../../types';
+
 import { canonicalJson } from './canonical-json';
 
 export function createDataCache(options: DataCacheOptions = {}): DataCache {
