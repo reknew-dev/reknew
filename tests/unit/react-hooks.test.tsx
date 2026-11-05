@@ -3,10 +3,16 @@ import { Component, type ErrorInfo, type ReactNode, Suspense } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
+import { __createActionProxy, useAction } from '../../packages/reknew/src/runtime/react/use-action';
 import { useCache } from '../../packages/reknew/src/runtime/react/use-cache';
 import { useHydrated } from '../../packages/reknew/src/runtime/react/use-hydrated';
 import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
-import type { LoaderClientProxy } from '../../packages/reknew/src/types';
+import type {
+  ActionClientProxy,
+  CacheClient,
+  DataCache,
+  LoaderClientProxy,
+} from '../../packages/reknew/src/types';
 
 class TestErrorBoundary extends Component<
   { children: ReactNode; fallback: (error: Error) => ReactNode },
@@ -57,6 +63,45 @@ function HelloView({ loader }: { loader: LoaderClientProxy<void, { message: stri
 function FailingView({ loader }: { loader: LoaderClientProxy<void, { data: string }> }) {
   loader.read();
   return <div>unreachable</div>;
+}
+
+function LikeComponent({
+  actionProxy,
+  cache,
+  postKey,
+}: {
+  actionProxy: ActionClientProxy<{ id: string }, { ok: boolean }>;
+  cache: DataCache;
+  postKey: string;
+}) {
+  const { execute, isPending } = useAction(actionProxy, {
+    optimistic: (_args, c: CacheClient) => {
+      c.setData(
+        {
+          id: 'postLoader',
+          options: { scope: 'public', staleTime: 0, gcTime: 300000, revalidateOnFocus: true },
+          read: () => ({ id: '1', likes: 11 }),
+        },
+        { id: '1' },
+        (prev) => {
+          const p = prev as { id: string; likes: number } | undefined;
+          return { id: '1', likes: (p?.likes ?? 0) + 1 };
+        },
+      );
+    },
+  });
+
+  const entry = cache.getSnapshot<{ id: string; likes: number }>(postKey);
+
+  return (
+    <div>
+      <span>likes:{entry.data?.likes}</span>
+      <span>pending:{String(isPending)}</span>
+      <button type="button" onClick={() => execute({ id: '1' })}>
+        Like
+      </button>
+    </div>
+  );
 }
 
 describe('React runtime hooks & DataCacheProvider', () => {
@@ -173,5 +218,38 @@ describe('React runtime hooks & DataCacheProvider', () => {
     );
 
     expect(screen.getByText('caught:Boom in loader')).toBeDefined();
+  });
+
+  it('executes useAction with optimistic update and applies server action response', async () => {
+    const cache = createDataCache();
+    const postKey = 'postLoader:{"id":"1"}';
+    cache.setEntryData(postKey, { id: '1', likes: 10 });
+
+    const actionProxy = __createActionProxy<{ id: string }, { ok: boolean }>(
+      'likeAction',
+      async () => {
+        return {
+          actionResult: { ok: true },
+          updatedLoaders: {
+            [postKey]: { data: { id: '1', likes: 15 }, etag: 'W/"v2"' },
+          },
+        };
+      },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <LikeComponent actionProxy={actionProxy} cache={cache} postKey={postKey} />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByText('likes:10')).toBeDefined();
+
+    const button = screen.getByRole('button', { name: 'Like' });
+    await act(async () => {
+      button.click();
+    });
+
+    expect(screen.getByText('likes:15')).toBeDefined();
   });
 });
