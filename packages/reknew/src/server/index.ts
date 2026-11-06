@@ -1,5 +1,23 @@
 export { generateWeakEtag, matchesIfNoneMatch, parseIfNoneMatch } from './etag';
 export {
+  type ActionHandlerOptions,
+  type AnyServerAction,
+  handleAction,
+} from './handlers/action-handler';
+export {
+  handlePrivateBatch,
+  type PrivateBatchHandlerOptions,
+} from './handlers/private-batch';
+export {
+  type AnyServerLoader,
+  handlePublicLoader,
+  type PublicLoaderHandlerOptions,
+} from './handlers/public-loader';
+export {
+  handleRpcRequest,
+  type RpcDispatcherOptions,
+} from './handlers/rpc-dispatcher';
+export {
   createTag,
   invalidate,
   notFound,
