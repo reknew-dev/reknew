@@ -10,9 +10,19 @@ export {
 } from './runtime/cache/canonical-json';
 export { createDataCache, type DataCache } from './runtime/cache/data-cache';
 export {
+  type HydrateClientOptions,
+  hydrateClient,
+  ingestInitialCache,
+} from './runtime/client-entry';
+export {
   DataCacheContext,
   type DataCacheContextValue,
 } from './runtime/react/context';
+export {
+  createHead,
+  escapeHtml,
+  renderHeadElements,
+} from './runtime/react/head';
 export {
   DataCacheProvider,
   type DataCacheProviderProps,
