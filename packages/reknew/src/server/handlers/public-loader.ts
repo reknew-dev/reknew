@@ -1,17 +1,168 @@
+import { canonicalJson } from '../../runtime/cache/canonical-json';
+import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import type { ServerLoader } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
-import type { RequestContextOptions } from '../request-context';
+import {
+  createRequestContext,
+  type RequestContextOptions,
+  runWithRequestContext,
+} from '../request-context';
+
+// biome-ignore lint/suspicious/noExplicitAny: heterogeneous server loader registry
+export type AnyServerLoader = ServerLoader<any, any>;
 
 export interface PublicLoaderHandlerOptions {
-  loaders: Record<string, ServerLoader<unknown, unknown>>;
+  loaders: Record<string, AnyServerLoader>;
   buildId?: string;
   memoryCache?: ServerMemoryCache;
   contextInit?: RequestContextOptions;
 }
 
 export async function handlePublicLoader(
-  _request: Request,
-  _options: PublicLoaderHandlerOptions,
+  request: Request,
+  options: PublicLoaderHandlerOptions,
 ): Promise<Response> {
-  throw new Error('Not implemented');
+  const url = new URL(request.url);
+  const match = url.pathname.match(/\/loader\/([^/?#]+)/);
+  if (!match?.[1]) {
+    return new Response('Not Found', { status: 404 });
+  }
+
+  const loaderId = match[1];
+  const clientBuildId = url.searchParams.get('v') ?? request.headers.get('x-build-id');
+  const isReloadRequired =
+    options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
+
+  const argsParam = url.searchParams.get('args');
+  if (argsParam && argsParam.length > 1024) {
+    return new Response('URI Too Long', { status: 414 });
+  }
+
+  let args: unknown = {};
+  if (argsParam) {
+    try {
+      args = JSON.parse(argsParam);
+    } catch {
+      return new Response('Invalid JSON arguments', { status: 400 });
+    }
+  }
+
+  const loader = options.loaders[loaderId];
+  if (!loader) {
+    return new Response('Loader not found', { status: 404 });
+  }
+
+  if (loader.scope !== 'public') {
+    return new Response('Loader is not public', { status: 403 });
+  }
+
+  let validatedArgs = args;
+  if (loader.options.schema) {
+    try {
+      validatedArgs = loader.options.schema.parse(args);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return new Response(`Schema validation failed: ${message}`, {
+        status: 400,
+      });
+    }
+  }
+
+  const sMaxAge = Math.floor((loader.options.serverStaleTime ?? 0) / 1000);
+  const ifNoneMatch = request.headers.get('if-none-match');
+
+  function buildHeaders(etag: string): Headers {
+    const headers = new Headers();
+    headers.set('Content-Type', 'application/json');
+    headers.set('ETag', etag);
+    headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
+    if (isReloadRequired) {
+      headers.set('X-Reload-Required', 'true');
+    }
+    return headers;
+  }
+
+  const cacheKey = `${loader.id}:${canonicalJson(validatedArgs)}`;
+
+  if (options.memoryCache) {
+    const cached = await options.memoryCache.get(cacheKey);
+    if (cached) {
+      if (matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
+        return new Response(null, {
+          status: 304,
+          headers: buildHeaders(cached.etag),
+        });
+      }
+      return new Response(cached.jsonPayload, {
+        status: 200,
+        headers: buildHeaders(cached.etag),
+      });
+    }
+  }
+
+  const ctx = createRequestContext({
+    ...options.contextInit,
+    currentScope: 'public',
+  });
+
+  const compute = async () => {
+    const data = await runWithRequestContext(ctx, () => loader(validatedArgs));
+    const evaluatedTags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
+    const dummyPayload = JSON.stringify(data);
+    const etag = generateWeakEtag(dummyPayload);
+    const bodyObj = {
+      data,
+      etag,
+      tags: evaluatedTags,
+      serverStaleTime: loader.options.serverStaleTime ?? 0,
+    };
+    const jsonPayload = JSON.stringify(bodyObj);
+    return {
+      data,
+      etag,
+      tags: evaluatedTags,
+      jsonPayload,
+    };
+  };
+
+  let entryData: {
+    data: unknown;
+    etag: string;
+    tags: string[];
+    jsonPayload: string;
+  };
+
+  if (options.memoryCache) {
+    const memoryCache = options.memoryCache;
+    const cachedEntry = await memoryCache.fetchOrSet(cacheKey, async () => {
+      const computed = await compute();
+      return {
+        jsonPayload: computed.jsonPayload,
+        etag: computed.etag,
+        tags: computed.tags,
+        createdAt: Date.now(),
+        ttlMs: loader.options.serverStaleTime ?? 60000,
+      };
+    });
+    entryData = {
+      data: (JSON.parse(cachedEntry.jsonPayload) as { data: unknown }).data,
+      etag: cachedEntry.etag,
+      tags: cachedEntry.tags,
+      jsonPayload: cachedEntry.jsonPayload,
+    };
+  } else {
+    entryData = await compute();
+  }
+
+  if (matchesIfNoneMatch(ifNoneMatch, entryData.etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: buildHeaders(entryData.etag),
+    });
+  }
+
+  return new Response(entryData.jsonPayload, {
+    status: 200,
+    headers: buildHeaders(entryData.etag),
+  });
 }
