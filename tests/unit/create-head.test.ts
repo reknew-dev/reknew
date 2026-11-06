@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { createHead, renderHeadElements } from '../../packages/reknew/src/runtime/react/head';
+import { serverLoader } from '../../packages/reknew/src/server/loader-action';
+
+describe('createHead and renderHeadElements', () => {
+  it('creates head definition with server loader and resolves metadata', async () => {
+    const postLoader = serverLoader(
+      async (args: { id: string }) => {
+        return {
+          title: `Post ${args.id}`,
+          summary: 'A wonderful article',
+          cover: '/images/cover.jpg',
+        };
+      },
+      {
+        id: 'postLoader',
+        scope: 'public',
+        schema: {
+          parse: (d: { id: string }) => d,
+        },
+      },
+    );
+
+    const head = createHead(
+      postLoader,
+      ({ params }) => ({ id: params.id ?? '' }),
+      ({ data, params }) => ({
+        title: `${data.title} | Blog`,
+        meta: [
+          { name: 'description', content: data.summary },
+          { property: 'og:title', content: data.title },
+        ],
+        links: [
+          {
+            rel: 'canonical',
+            href: `https://example.com/posts/${params.id}`,
+          },
+        ],
+        preloadImages: data.cover ? [data.cover] : [],
+      }),
+    );
+
+    expect(head.loader).toBe(postLoader);
+    expect(typeof head.getArgs).toBe('function');
+    expect(typeof head.resolve).toBe('function');
+
+    const args = head.getArgs?.({
+      params: { id: '42' },
+      searchParams: new URLSearchParams(),
+    });
+    expect(args).toEqual({ id: '42' });
+
+    const metadata = await head.resolve({
+      data: {
+        title: 'Post 42',
+        summary: 'A wonderful article',
+        cover: '/images/cover.jpg',
+      },
+      params: { id: '42' },
+      searchParams: new URLSearchParams(),
+    });
+
+    expect(metadata.title).toBe('Post 42 | Blog');
+    expect(metadata.preloadImages).toEqual(['/images/cover.jpg']);
+
+    const html = renderHeadElements(metadata);
+    expect(html).toContain('<title>Post 42 | Blog</title>');
+    expect(html).toContain('<meta name="description" content="A wonderful article"/>');
+    expect(html).toContain('<meta property="og:title" content="Post 42"/>');
+    expect(html).toContain('<link rel="canonical" href="https://example.com/posts/42"/>');
+    expect(html).toContain(
+      '<link rel="preload" as="image" href="/images/cover.jpg" fetchpriority="high"/>',
+    );
+  });
+
+  it('creates static/params-only head definition without server loader', async () => {
+    const head = createHead(({ params, searchParams }) => ({
+      title: `Search: ${searchParams.get('q')} in ${params.category}`,
+      meta: [{ name: 'robots', content: 'noindex' }],
+    }));
+
+    expect(head.loader).toBeUndefined();
+    expect(head.getArgs).toBeUndefined();
+
+    const metadata = await head.resolve({
+      params: { category: 'books' },
+      searchParams: new URLSearchParams('q=react'),
+    });
+
+    expect(metadata.title).toBe('Search: react in books');
+    expect(metadata.meta).toEqual([{ name: 'robots', content: 'noindex' }]);
+
+    const html = renderHeadElements(metadata);
+    expect(html).toContain('<title>Search: react in books</title>');
+    expect(html).toContain('<meta name="robots" content="noindex"/>');
+  });
+
+  it('escapes HTML special characters in title and attributes to prevent XSS', () => {
+    const metadata = {
+      title: '<script>alert(1)</script> & "Dangerous"',
+      meta: [
+        {
+          name: 'description',
+          content: '"><script>attack()</script>',
+        },
+      ],
+      links: [
+        {
+          rel: 'alternate',
+          href: 'https://example.com?a=1&b=2',
+        },
+      ],
+    };
+
+    const html = renderHeadElements(metadata);
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;Dangerous&quot;');
+    expect(html).toContain('content="&quot;&gt;&lt;script&gt;attack()&lt;/script&gt;"');
+    expect(html).toContain('href="https://example.com?a=1&amp;b=2"');
+  });
+});

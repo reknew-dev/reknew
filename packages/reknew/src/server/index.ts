@@ -5,6 +5,15 @@ export {
   handleAction,
 } from './handlers/action-handler';
 export {
+  type ClosingHtmlOptions,
+  createCspHeader,
+  type EarlyHeadOptions,
+  generateClosingHtml,
+  generateCspNonce,
+  generateEarlyHeadHtml,
+  generatePushScript,
+} from './handlers/early-head';
+export {
   handlePrivateBatch,
   type PrivateBatchHandlerOptions,
 } from './handlers/private-batch';
@@ -17,6 +26,11 @@ export {
   handleRpcRequest,
   type RpcDispatcherOptions,
 } from './handlers/rpc-dispatcher';
+export {
+  handleSsr,
+  handleSsr as ssrHandler,
+  type SsrHandlerOptions,
+} from './handlers/ssr-handler';
 export {
   createTag,
   invalidate,

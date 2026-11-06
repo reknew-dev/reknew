@@ -6,11 +6,26 @@ import { DataCacheContext, type DataCacheContextValue } from './context';
 
 export interface DataCacheProviderProps {
   cache?: DataCache;
-  children: React.ReactNode;
+  initialData?: Record<string, { data: unknown; etag?: string; tags?: string[] }>;
+  children?: React.ReactNode;
 }
 
 export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Element {
-  const defaultCache = useMemo(() => props.cache ?? createDataCache(), [props.cache]);
+  const defaultCache = useMemo(() => {
+    if (props.cache) {
+      return props.cache;
+    }
+    const cache = createDataCache();
+    if (props.initialData) {
+      for (const [key, entry] of Object.entries(props.initialData)) {
+        cache.setEntryData(key, entry.data, {
+          etag: entry.etag,
+          tags: entry.tags,
+        });
+      }
+    }
+    return cache;
+  }, [props.cache, props.initialData]);
   const activeLoadersMap = useRef<Map<string, { loaderId: string; args: unknown }>>(new Map());
 
   const registerActiveLoader = useCallback((loaderId: string, args: unknown) => {

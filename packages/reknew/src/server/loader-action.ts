@@ -1,30 +1,21 @@
 import { canonicalJson } from '../runtime/cache/canonical-json';
 import { __createLoaderProxy } from '../runtime/react/use-loader-data';
-import type { CacheTag, LoaderOptions, NotFoundEnvelope, RedirectEnvelope, Schema } from '../types';
+import type {
+  CacheTag,
+  LoaderOptions,
+  NotFoundEnvelope,
+  RedirectEnvelope,
+  ServerAction,
+  ServerActionOptions,
+  ServerLoader,
+} from '../types';
 import {
   getRequestContext,
   type RequestContextData,
   runWithRequestContext,
 } from './request-context';
 
-export interface ServerLoader<TArgs = unknown, TData = unknown> {
-  (args: TArgs): Promise<TData>;
-  readonly id: string;
-  readonly scope: 'public' | 'private';
-  readonly options: LoaderOptions<TArgs>;
-  read(args: TArgs): TData;
-}
-
-export interface ServerActionOptions<TArgs = unknown> {
-  id?: string;
-  schema?: Schema<TArgs>;
-}
-
-export interface ServerAction<TArgs = unknown, TResult = unknown> {
-  (args: TArgs): Promise<TResult>;
-  readonly id: string;
-  readonly schema?: Schema<TArgs>;
-}
+export type { ServerAction, ServerActionOptions, ServerLoader };
 
 let loaderCounter = 0;
 let actionCounter = 0;

@@ -51,6 +51,10 @@ describe('reknew package contract', () => {
     expect(typeof rootIndex.invalidate).toBe('function');
     expect(typeof rootIndex.redirect).toBe('function');
     expect(typeof rootIndex.notFound).toBe('function');
+    expect(typeof rootIndex.createHead).toBe('function');
+    expect(typeof rootIndex.renderHeadElements).toBe('function');
+    expect(typeof rootIndex.hydrateClient).toBe('function');
+    expect(typeof rootIndex.ingestInitialCache).toBe('function');
   });
 
   it('exports server core utilities from src/server/index', async () => {
@@ -67,5 +71,12 @@ describe('reknew package contract', () => {
     expect(typeof serverIndex.handlePrivateBatch).toBe('function');
     expect(typeof serverIndex.handleAction).toBe('function');
     expect(typeof serverIndex.handleRpcRequest).toBe('function');
+    expect(typeof serverIndex.handleSsr).toBe('function');
+    expect(typeof serverIndex.ssrHandler).toBe('function');
+    expect(typeof serverIndex.generateCspNonce).toBe('function');
+    expect(typeof serverIndex.createCspHeader).toBe('function');
+    expect(typeof serverIndex.generateEarlyHeadHtml).toBe('function');
+    expect(typeof serverIndex.generateClosingHtml).toBe('function');
+    expect(typeof serverIndex.generatePushScript).toBe('function');
   });
 });
