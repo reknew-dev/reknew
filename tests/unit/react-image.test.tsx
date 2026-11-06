@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import { createRef } from 'react';
 import * as reactDom from 'react-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,10 +44,29 @@ describe('<Image> component', () => {
     const img = container.querySelector('img');
     expect(img).not.toBeNull();
     const srcset = img?.getAttribute('srcset');
-    expect(srcset).toContain('/images/banner.jpg?w=640&q=80 640w');
-    expect(srcset).toContain('/images/banner.jpg?w=1200&q=80 1200w');
-    expect(srcset).toContain('/images/banner.jpg?w=1920&q=80 1920w');
+    expect(srcset).toBe(
+      '/images/banner.jpg?w=384&q=80 384w, /images/banner.jpg?w=640&q=80 640w, /images/banner.jpg?w=750&q=80 750w, /images/banner.jpg?w=1080&q=80 1080w, /images/banner.jpg?w=1200&q=80 1200w, /images/banner.jpg?w=1920&q=80 1920w',
+    );
     expect(img?.getAttribute('sizes')).toBe('(max-width: 768px) 100vw, 50vw');
+  });
+
+  it('supports custom loader function for srcset generation', () => {
+    const { container } = render(
+      <Image
+        src="/assets/photo.png"
+        alt="Custom CDN photo"
+        width={300}
+        quality={90}
+        loader={({ src, width, quality }) =>
+          `https://cdn.example.com${src}?width=${width}&q=${quality}`
+        }
+      />,
+    );
+
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('srcset')).toBe(
+      'https://cdn.example.com/assets/photo.png?width=300&q=90 1x, https://cdn.example.com/assets/photo.png?width=600&q=90 2x',
+    );
   });
 
   it('invokes react-dom preload() and sets high priority when priority is true (Rule 3)', () => {
@@ -75,11 +94,18 @@ describe('<Image> component', () => {
     expect(ref.current?.getAttribute('src')).toBe('/images/ref.jpg');
   });
 
-  it('reuses previous resource entry background when placeholder="reuse"', () => {
+  it('reuses previous resource entry background when placeholder="reuse" and clears it on load', () => {
     const mockEntries: Partial<PerformanceResourceTiming>[] = [
       { name: '/images/thumbnail.jpg?w=100&q=50' },
       { name: '/images/gallery.jpg?w=80' },
     ];
+
+    const bufferSpy = vi.fn();
+    Object.defineProperty(window.performance, 'setResourceTimingBufferSize', {
+      value: bufferSpy,
+      configurable: true,
+      writable: true,
+    });
 
     vi.spyOn(window.performance, 'getEntriesByType').mockReturnValue(
       mockEntries as PerformanceEntryList,
@@ -89,8 +115,15 @@ describe('<Image> component', () => {
       <Image src="/images/gallery.jpg?w=1200" alt="Gallery detail" placeholder="reuse" />,
     );
 
+    expect(bufferSpy).toHaveBeenCalledWith(1000);
     const img = container.querySelector('img');
+    expect(img).not.toBeNull();
     expect(img?.style.backgroundImage).toContain('/images/gallery.jpg?w=80');
     expect(img?.style.backgroundSize).toBe('cover');
+
+    if (img) {
+      fireEvent.load(img);
+    }
+    expect(img?.style.backgroundImage).toBe('');
   });
 });
