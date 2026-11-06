@@ -1,5 +1,13 @@
-import type { AnchorHTMLAttributes, MouseEvent, ReactNode, Ref, RefCallback } from 'react';
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type {
+  AnchorHTMLAttributes,
+  ComponentType,
+  MouseEvent,
+  ReactNode,
+  Ref,
+  RefCallback,
+} from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { ErrorEnvelope, NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
 import { createPrefetchQueue } from './prefetch-queue';
 
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
@@ -20,6 +28,7 @@ export interface RouterContextValue {
 }
 
 const RouterContext = createContext<RouterContextValue | null>(null);
+const ParamsContext = createContext<Record<string, string>>({});
 
 let reloadRequired = false;
 
@@ -41,14 +50,124 @@ export function useRouter(): RouterContextValue {
   return context;
 }
 
+export function useParams<T extends Record<string, string> = Record<string, string>>(): T {
+  const params = useContext(ParamsContext);
+  return params as T;
+}
+
+function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<string, unknown>).$type === 'redirect' &&
+    typeof (value as Record<string, unknown>).location === 'string'
+  );
+}
+
+function isNotFoundEnvelope(value: unknown): value is NotFoundEnvelope {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<string, unknown>).$type === 'notFound'
+  );
+}
+
+function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<string, unknown>).$type === 'error'
+  );
+}
+
+interface RouteErrorBoundaryProps {
+  onRedirect: (location: string) => void;
+  onNotFound: () => void;
+  notFoundComponent?: ComponentType<unknown>;
+  errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
+  children: ReactNode;
+}
+
+interface RouteErrorBoundaryState {
+  hasError: boolean;
+  error: unknown;
+}
+
+class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  constructor(props: RouteErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: unknown): RouteErrorBoundaryState {
+    return { hasError: true, error };
+  }
+
+  override componentDidCatch(error: unknown) {
+    if (isRedirectEnvelope(error)) {
+      this.props.onRedirect(error.location);
+    } else if (isNotFoundEnvelope(error)) {
+      this.props.onNotFound();
+    }
+  }
+
+  reset = () => {
+    this.setState({ hasError: false, error: null });
+  };
+
+  override render() {
+    if (this.state.hasError) {
+      if (isRedirectEnvelope(this.state.error)) {
+        return null;
+      }
+
+      if (isNotFoundEnvelope(this.state.error)) {
+        const NotFound = this.props.notFoundComponent ?? DefaultNotFound;
+        return <NotFound />;
+      }
+
+      if (this.props.errorComponent) {
+        const ErrorComponent = this.props.errorComponent;
+        return <ErrorComponent error={this.state.error} reset={this.reset} />;
+      }
+      const message = isErrorEnvelope(this.state.error)
+        ? this.state.error.message
+        : String(this.state.error);
+      return <div>Error: {message}</div>;
+    }
+
+    return this.props.children;
+  }
+}
+
+function DefaultNotFound() {
+  return <div>404 Not Found</div>;
+}
+
 export interface RouterRootProps {
   initialPath?: string;
+  manifest?: RouteManifest;
+  notFoundComponent?: ComponentType<unknown>;
+  errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
   children?: ReactNode;
 }
 
-export function RouterRoot({ initialPath = '/', children }: RouterRootProps) {
+export function RouterRoot({
+  initialPath = '/',
+  manifest,
+  notFoundComponent,
+  errorComponent,
+  children,
+}: RouterRootProps) {
   const [pathname, setPathname] = useState(() => {
-    if (typeof window !== 'undefined' && window.location?.pathname) {
+    if (initialPath && initialPath !== '/') {
+      return initialPath;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      window.location?.pathname &&
+      window.location.pathname !== '/'
+    ) {
       return window.location.pathname;
     }
     return initialPath;
@@ -62,11 +181,13 @@ export function RouterRoot({ initialPath = '/', children }: RouterRootProps) {
   });
 
   const [isNavigating, setIsNavigating] = useState(false);
+  const [notFoundTriggered, setNotFoundTriggered] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const onPopState = () => {
+      setNotFoundTriggered(false);
       setPathname(window.location.pathname);
       setSearchParams(new URLSearchParams(window.location.search));
     };
@@ -83,6 +204,7 @@ export function RouterRoot({ initialPath = '/', children }: RouterRootProps) {
       return;
     }
 
+    setNotFoundTriggered(false);
     setIsNavigating(true);
 
     if (options?.replace) {
@@ -103,14 +225,50 @@ export function RouterRoot({ initialPath = '/', children }: RouterRootProps) {
     }
   }, []);
 
-  const value: RouterContextValue = {
+  const matched = manifest ? manifest.match(pathname) : null;
+  const currentParams = matched?.params ?? {};
+
+  let routeElement: ReactNode = null;
+  if (manifest) {
+    if (!matched || notFoundTriggered) {
+      const NotFound = notFoundComponent ?? DefaultNotFound;
+      routeElement = <NotFound />;
+    } else {
+      const Component = matched.component;
+      const Layout = matched.layout;
+      routeElement = Layout ? (
+        <Layout>
+          <Component />
+        </Layout>
+      ) : (
+        <Component />
+      );
+    }
+  }
+
+  const routerValue: RouterContextValue = {
     pathname,
     searchParams,
     navigate,
     isNavigating,
   };
 
-  return <RouterContext value={value}>{children}</RouterContext>;
+  return (
+    <RouterContext value={routerValue}>
+      <ParamsContext value={currentParams}>
+        <RouteErrorBoundary
+          key={pathname}
+          onRedirect={(location) => navigate(location, { replace: true })}
+          onNotFound={() => setNotFoundTriggered(true)}
+          notFoundComponent={notFoundComponent}
+          errorComponent={errorComponent}
+        >
+          {children}
+          {routeElement}
+        </RouteErrorBoundary>
+      </ParamsContext>
+    </RouterContext>
+  );
 }
 
 export function Link({
