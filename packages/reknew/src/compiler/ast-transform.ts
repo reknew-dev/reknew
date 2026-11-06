@@ -18,6 +18,21 @@ interface ExtractedLoaderMeta {
   meta: ClientLoaderMeta;
 }
 
+interface ImportSpecifierInfo {
+  start: number;
+  end: number;
+  localName: string;
+}
+
+interface ImportDeclarationInfo {
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node
+  node: any;
+  source: string;
+  start: number;
+  end: number;
+  specifiers: ImportSpecifierInfo[];
+}
+
 // biome-ignore lint/suspicious/noExplicitAny: generic AST traversal helper
 function walkAst(node: any, visitor: (node: any, parent: any) => void, parent?: any): void {
   if (!node || typeof node !== 'object') {
@@ -49,13 +64,93 @@ function walkAst(node: any, visitor: (node: any, parent: any) => void, parent?: 
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+function isVariableReference(node: any, parent: any): boolean {
+  if (!parent) {
+    return true;
+  }
+  const pt = parent.type;
+  if (
+    pt === 'ImportSpecifier' ||
+    pt === 'ImportDefaultSpecifier' ||
+    pt === 'ImportNamespaceSpecifier' ||
+    pt === 'ImportDeclaration'
+  ) {
+    return false;
+  }
+  if (pt === 'MemberExpression' && parent.property === node && !parent.computed) {
+    return false;
+  }
+  if (pt === 'OptionalMemberExpression' && parent.property === node && !parent.computed) {
+    return false;
+  }
+  if (pt === 'ObjectProperty' && parent.key === node && !parent.computed && !parent.shorthand) {
+    return false;
+  }
+  if (
+    (pt === 'ObjectMethod' ||
+      pt === 'ClassMethod' ||
+      pt === 'ClassProperty' ||
+      pt === 'ClassAccessorProperty') &&
+    parent.key === node &&
+    !parent.computed
+  ) {
+    return false;
+  }
+  if (
+    (pt === 'LabeledStatement' || pt === 'BreakStatement' || pt === 'ContinueStatement') &&
+    parent.label === node
+  ) {
+    return false;
+  }
+  if (pt === 'ExportSpecifier' && parent.exported === node && parent.local !== node) {
+    return false;
+  }
+  if (typeof pt === 'string' && pt.startsWith('TS')) {
+    return false;
+  }
+  return true;
+}
+
+function removeImportSpecifier(
+  s: MagicString,
+  code: string,
+  spec: { start: number; end: number },
+): void {
+  let forwardIndex = spec.end;
+  while (
+    forwardIndex < code.length &&
+    (code[forwardIndex] === ' ' || code[forwardIndex] === '\t')
+  ) {
+    forwardIndex++;
+  }
+  if (code[forwardIndex] === ',') {
+    forwardIndex++;
+    while (
+      forwardIndex < code.length &&
+      (code[forwardIndex] === ' ' || code[forwardIndex] === '\t')
+    ) {
+      forwardIndex++;
+    }
+    s.remove(spec.start, forwardIndex);
+    return;
+  }
+
+  let backwardIndex = spec.start - 1;
+  while (backwardIndex >= 0 && (code[backwardIndex] === ' ' || code[backwardIndex] === '\t')) {
+    backwardIndex--;
+  }
+  if (code[backwardIndex] === ',') {
+    s.remove(backwardIndex, spec.end);
+    return;
+  }
+
+  s.remove(spec.start, spec.end);
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
 function extractObjectProperties(objectNode: any): Record<string, unknown> {
   const result: Record<string, unknown> = {};
-  if (
-    !objectNode ||
-    objectNode.type !== 'ObjectExpression' ||
-    !Array.isArray(objectNode.properties)
-  ) {
+  if (objectNode?.type !== 'ObjectExpression' || !Array.isArray(objectNode.properties)) {
     return result;
   }
 
@@ -116,36 +211,69 @@ export function transformServerCode(
   const s = new MagicString(code);
   let hasTransformedLoader = false;
   let hasTransformedAction = false;
-  let importServerLoaderSpecifier: { start: number; end: number; localName: string } | null = null;
-  let importServerActionSpecifier: { start: number; end: number; localName: string } | null = null;
+  const serverImports = {
+    loaderSpecifier: null as ImportSpecifierInfo | null,
+    actionSpecifier: null as ImportSpecifierInfo | null,
+  };
   let reknewImportStart = -1;
 
+  const transformedRanges: { start: number; end: number }[] = [];
+  const allImports: ImportDeclarationInfo[] = [];
+  const candidateReferences: { name: string; start: number; end: number }[] = [];
+
   walkAst(ast, (node, parent) => {
-    if (
-      node.type === 'ImportDeclaration' &&
-      (node.source.value === 'reknew' || node.source.value === 'reknew/server')
-    ) {
-      reknewImportStart = node.start;
+    if (node.type === 'ImportDeclaration') {
+      const specifiers: ImportSpecifierInfo[] = [];
       for (const specifier of node.specifiers) {
-        if (specifier.type === 'ImportSpecifier' && specifier.imported) {
-          const importedName =
-            specifier.imported.type === 'Identifier'
-              ? specifier.imported.name
-              : specifier.imported.value;
-          if (importedName === 'serverLoader') {
-            importServerLoaderSpecifier = {
-              start: specifier.start,
-              end: specifier.end,
-              localName: specifier.local.name,
-            };
-          } else if (importedName === 'serverAction') {
-            importServerActionSpecifier = {
-              start: specifier.start,
-              end: specifier.end,
-              localName: specifier.local.name,
-            };
+        if (specifier.local && typeof specifier.local.name === 'string') {
+          specifiers.push({
+            start: specifier.start,
+            end: specifier.end,
+            localName: specifier.local.name,
+          });
+        }
+      }
+      allImports.push({
+        node,
+        source: node.source.value,
+        start: node.start,
+        end: node.end,
+        specifiers,
+      });
+
+      if (node.source.value === 'reknew' || node.source.value === 'reknew/server') {
+        reknewImportStart = node.start;
+        for (const specifier of node.specifiers) {
+          if (specifier.type === 'ImportSpecifier' && specifier.imported) {
+            const importedName =
+              specifier.imported.type === 'Identifier'
+                ? specifier.imported.name
+                : specifier.imported.value;
+            if (importedName === 'serverLoader') {
+              serverImports.loaderSpecifier = {
+                start: specifier.start,
+                end: specifier.end,
+                localName: specifier.local.name,
+              };
+            } else if (importedName === 'serverAction') {
+              serverImports.actionSpecifier = {
+                start: specifier.start,
+                end: specifier.end,
+                localName: specifier.local.name,
+              };
+            }
           }
         }
+      }
+    }
+
+    if (node.type === 'Identifier') {
+      if (isVariableReference(node, parent)) {
+        candidateReferences.push({
+          name: node.name,
+          start: node.start,
+          end: node.end,
+        });
       }
     }
 
@@ -153,8 +281,9 @@ export function transformServerCode(
       const callee = node.callee;
       const calleeName = callee.type === 'Identifier' ? callee.name : null;
 
-      if (calleeName === (importServerLoaderSpecifier?.localName ?? 'serverLoader')) {
+      if (calleeName === (serverImports.loaderSpecifier?.localName ?? 'serverLoader')) {
         hasTransformedLoader = true;
+        transformedRanges.push({ start: node.start, end: node.end });
         const secondArg = node.arguments[1];
         const extracted = extractLoaderMeta(secondArg);
 
@@ -173,8 +302,9 @@ export function transformServerCode(
         const replacement = `__createLoaderProxy(${JSON.stringify(id)}, ${JSON.stringify(extracted.meta)})`;
 
         s.overwrite(node.start, node.end, replacement);
-      } else if (calleeName === (importServerActionSpecifier?.localName ?? 'serverAction')) {
+      } else if (calleeName === (serverImports.actionSpecifier?.localName ?? 'serverAction')) {
         hasTransformedAction = true;
+        transformedRanges.push({ start: node.start, end: node.end });
         const secondArg = node.arguments[1];
         const props = extractObjectProperties(secondArg);
         const explicitId = typeof props.id === 'string' ? props.id : undefined;
@@ -198,11 +328,57 @@ export function transformServerCode(
     }
   });
 
+  if (hasTransformedLoader || hasTransformedAction) {
+    const outsideReferences = new Set<string>();
+    for (const ref of candidateReferences) {
+      let isInsideTransformed = false;
+      for (const range of transformedRanges) {
+        if (ref.start >= range.start && ref.end <= range.end) {
+          isInsideTransformed = true;
+          break;
+        }
+      }
+      if (!isInsideTransformed) {
+        outsideReferences.add(ref.name);
+      }
+    }
+
+    for (const importDecl of allImports) {
+      if (
+        importDecl.source === 'reknew' ||
+        importDecl.source === 'reknew/server' ||
+        importDecl.specifiers.length === 0
+      ) {
+        continue;
+      }
+
+      const activeSpecifiers = importDecl.specifiers.filter((spec) =>
+        outsideReferences.has(spec.localName),
+      );
+
+      if (activeSpecifiers.length === 0) {
+        let end = importDecl.end;
+        if (code[end] === '\r' && code[end + 1] === '\n') {
+          end += 2;
+        } else if (code[end] === '\n') {
+          end += 1;
+        }
+        s.remove(importDecl.start, end);
+      } else if (activeSpecifiers.length < importDecl.specifiers.length) {
+        for (const spec of importDecl.specifiers) {
+          if (!outsideReferences.has(spec.localName)) {
+            removeImportSpecifier(s, code, spec);
+          }
+        }
+      }
+    }
+  }
+
   if (hasTransformedLoader) {
-    if (importServerLoaderSpecifier) {
+    if (serverImports.loaderSpecifier) {
       s.overwrite(
-        importServerLoaderSpecifier.start,
-        importServerLoaderSpecifier.end,
+        serverImports.loaderSpecifier.start,
+        serverImports.loaderSpecifier.end,
         '__createLoaderProxy',
       );
     } else if (reknewImportStart !== -1) {
@@ -213,10 +389,10 @@ export function transformServerCode(
   }
 
   if (hasTransformedAction) {
-    if (importServerActionSpecifier) {
+    if (serverImports.actionSpecifier) {
       s.overwrite(
-        importServerActionSpecifier.start,
-        importServerActionSpecifier.end,
+        serverImports.actionSpecifier.start,
+        serverImports.actionSpecifier.end,
         '__createActionProxy',
       );
     } else if (reknewImportStart !== -1) {
