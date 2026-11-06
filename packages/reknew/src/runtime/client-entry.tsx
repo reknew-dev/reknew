@@ -52,9 +52,7 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
             }
           }
         }
-      } catch {
-        // Ignored
-      }
+      } catch {}
     }
   }
 
