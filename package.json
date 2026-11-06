@@ -15,6 +15,7 @@
     "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
+    "@babel/parser": "^8.1.0",
     "@biomejs/biome": "^2.6.5",
     "@changesets/cli": "^3.0.3",
     "@testing-library/react": "^16.3.3",
@@ -23,9 +24,11 @@
     "@types/react-dom": "^19.0.0",
     "happy-dom": "^21.0.4",
     "lefthook": "^2.2.2",
+    "magic-string": "^1.4.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "typescript": "^6.0.3",
+    "vite": "^8.3.6",
     "vitest": "^5.1.0"
   },
   "pnpm": {
