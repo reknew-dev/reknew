@@ -1,0 +1,104 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createRequestContext,
+  getRequestContext,
+  PublicLoaderSecurityError,
+  runWithRequestContext,
+} from '../../packages/reknew/src/server/request-context';
+
+describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
+  it('provides and isolates request context via AsyncLocalStorage', async () => {
+    expect(getRequestContext()).toBeUndefined();
+
+    const ctx = createRequestContext({ requestId: 'req_1' });
+    const result = await runWithRequestContext(ctx, async () => {
+      const current = getRequestContext();
+      expect(current?.requestId).toBe('req_1');
+      return 42;
+    });
+
+    expect(result).toBe(42);
+    expect(getRequestContext()).toBeUndefined();
+  });
+
+  it('memoizes loader execution within the same request context', async () => {
+    const ctx = createRequestContext({ requestId: 'req_2' });
+    const computeFn = vi.fn(async (id: string) => ({ id, calculatedAt: Date.now() }));
+
+    await runWithRequestContext(ctx, async () => {
+      const p1 = ctx.memoizeLoader('userLoader', { id: 'u1' }, () => computeFn('u1'));
+      const p2 = ctx.memoizeLoader('userLoader', { id: 'u1' }, () => computeFn('u1'));
+      const p3 = ctx.memoizeLoader('userLoader', { id: 'u2' }, () => computeFn('u2'));
+
+      const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+
+      expect(r1).toBe(r2);
+      expect(r3.id).toBe('u2');
+      expect(computeFn).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('memoizes GET fetch responses and returns distinct cloned bodies', async () => {
+    const originalFetch = globalThis.fetch;
+    const mockFetch = vi.fn(async (_url: string) => {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const ctx = createRequestContext({ requestId: 'req_3' });
+
+      await runWithRequestContext(ctx, async () => {
+        const res1 = await ctx.fetch('https://api.example.com/data');
+        const res2 = await ctx.fetch('https://api.example.com/data');
+
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+
+        const json1 = await res1.json();
+        const json2 = await res2.json();
+
+        expect(json1).toEqual({ ok: true });
+        expect(json2).toEqual({ ok: true });
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('throws PublicLoaderSecurityError when public scope attempts to access private data', async () => {
+    const ctx = createRequestContext({
+      requestId: 'req_4',
+      currentScope: 'public',
+      cookies: { session: 'secret_token' },
+      headers: new Headers({ authorization: 'Bearer 123' }),
+      sessionUser: { id: 'admin' },
+    });
+
+    await runWithRequestContext(ctx, async () => {
+      expect(() => ctx.getCookies()).toThrow(PublicLoaderSecurityError);
+      expect(() => ctx.getHeaders()).toThrow(PublicLoaderSecurityError);
+      expect(() => ctx.getSessionUser()).toThrow(PublicLoaderSecurityError);
+      expect(() => ctx.assertCanAccessPrivate('privateLoader')).toThrow(PublicLoaderSecurityError);
+    });
+  });
+
+  it('allows access to cookies, headers, and session user in private scope', async () => {
+    const ctx = createRequestContext({
+      requestId: 'req_5',
+      currentScope: 'private',
+      cookies: { session: 'user_cookie' },
+      headers: new Headers({ authorization: 'Bearer user' }),
+      sessionUser: { id: 'user_1' },
+    });
+
+    await runWithRequestContext(ctx, async () => {
+      expect(ctx.getCookies()).toEqual({ session: 'user_cookie' });
+      expect(ctx.getHeaders().get('authorization')).toBe('Bearer user');
+      expect(ctx.getSessionUser()).toEqual({ id: 'user_1' });
+      expect(() => ctx.assertCanAccessPrivate('privateLoader')).not.toThrow();
+    });
+  });
+});
