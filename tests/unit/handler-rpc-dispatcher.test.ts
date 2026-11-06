@@ -6,6 +6,7 @@ describe('Unified RPC Request Dispatcher (handleRpcRequest)', () => {
   const testLoader = serverLoader(async () => ({ message: 'public' }), {
     id: 'testLoader',
     scope: 'public',
+    schema: { parse: (d) => d },
   });
 
   const testAction = serverAction(async () => ({ done: true }), {
