@@ -43,8 +43,8 @@ describe('routes.d.ts generator', () => {
     expect(dts).toContain('export type ValidRoutePath =');
     expect(dts).toContain("'/'");
     expect(dts).toContain("'/posts'");
-    expect(dts).toContain('`/posts/${string}`');
-    expect(dts).toContain('`/blog/${string}`');
+    expect(dts).toContain(['`', '/posts/', '$', '{string}', '`'].join(''));
+    expect(dts).toContain(['`', '/blog/', '$', '{string}', '`'].join(''));
 
     expect(dts).toContain('export interface RouteParams {');
     expect(dts).toContain("'/': Record<string, never>;");

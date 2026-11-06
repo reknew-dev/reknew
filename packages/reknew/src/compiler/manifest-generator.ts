@@ -162,7 +162,44 @@ export function scanRouteTree(appDir: string, projectRoot: string): RouteRecord[
 /**
  * Generates .reknew/routes.d.ts type declaration content.
  */
-export function generateRoutesDeclaration(_routes: RouteRecord[]): string {
-  return '';
+export function generateRoutesDeclaration(routes: RouteRecord[]): string {
+  const pathTypes: string[] = [];
+  const paramsEntries: string[] = [];
+
+  const stringPlaceholder = ['$', '{string}'].join('');
+  for (const route of routes) {
+    if (route.paramNames.length === 0) {
+      pathTypes.push(`  | '${route.path}'`);
+      paramsEntries.push(`  '${route.path}': Record<string, never>;`);
+    } else {
+      let pattern = route.path;
+      for (const param of route.paramNames) {
+        pattern = pattern
+          .replace(`/:${param}`, `/${stringPlaceholder}`)
+          .replace(`/*${param}`, `/${stringPlaceholder}`);
+      }
+      pathTypes.push(`  | \`${pattern}\``);
+
+      const paramsShape = route.paramNames.map((p) => `${p}: string`).join('; ');
+      paramsEntries.push(`  '${route.path}': { ${paramsShape} };`);
+    }
+  }
+
+  const uniquePaths = Array.from(new Set(pathTypes));
+  const validPaths = uniquePaths.length > 0 ? uniquePaths.join('\n') : "  | '/'";
+  const paramsBody =
+    paramsEntries.length > 0 ? paramsEntries.join('\n') : "  '/': Record<string, never>;";
+
+  return `export type ValidRoutePath =
+${validPaths};
+
+export interface RouteParams {
+${paramsBody}
 }
 
+declare module 'reknew' {
+  export interface ReknewRouteMap extends RouteParams {}
+  export type AppRoutePath = ValidRoutePath;
+}
+`;
+}
