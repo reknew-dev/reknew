@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import { handlePrivateBatch } from '../../packages/reknew/src/server/handlers/private-batch';
+import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { getRequestContext } from '../../packages/reknew/src/server/request-context';
+
+describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
+  const cartTag = createTag((id: string) => `cart:${id}`);
+
+  const profileLoader = serverLoader(
+    async () => {
+      const ctx = getRequestContext();
+      const user = ctx?.getSessionUser<{ id: string; name: string }>();
+      return { id: user?.id ?? 'guest', name: user?.name ?? 'Guest User' };
+    },
+    {
+      id: 'profileLoader',
+      scope: 'private',
+      schema: { parse: (d) => d as Record<string, never> },
+    },
+  );
+
+  const cartLoader = serverLoader(
+    async ({ userId }: { userId: string }) => {
+      return { userId, items: ['item_1', 'item_2'] };
+    },
+    {
+      id: 'cartLoader',
+      scope: 'private',
+      schema: { parse: (d) => d as { userId: string } },
+      cacheTag: ({ userId }) => [cartTag(userId)],
+    },
+  );
+
+  const options = {
+    loaders: {
+      profileLoader,
+      cartLoader,
+    },
+    buildId: 'build_v1',
+    userScope: 'hmac_user_1',
+    contextInit: {
+      sessionUser: { id: 'u1', name: 'Alice' },
+    },
+  };
+
+  it('rejects request with 403 when X-Reknew-Request header is missing', async () => {
+    const req = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ loaders: [] }),
+    });
+
+    const res = await handlePrivateBatch(req, options);
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects request with 403 when Origin does not match Host', async () => {
+    const req = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://evil.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ loaders: [] }),
+    });
+
+    const res = await handlePrivateBatch(req, options);
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects payload exceeding 64KB with 413 Payload Too Large', async () => {
+    const hugePadding = 'x'.repeat(66000);
+    const req = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ loaders: [], padding: hugePadding }),
+    });
+
+    const res = await handlePrivateBatch(req, options);
+    expect(res.status).toBe(413);
+  });
+
+  it('rejects batch exceeding 25 loaders with 400 Bad Request', async () => {
+    const loaders = Array.from({ length: 26 }, (_, i) => ({
+      loaderId: 'cartLoader',
+      args: { userId: `u_${i}` },
+    }));
+
+    const req = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ loaders }),
+    });
+
+    const res = await handlePrivateBatch(req, options);
+    expect(res.status).toBe(400);
+  });
+
+  it('processes batch in parallel and returns userScope, notModified, and updated', async () => {
+    const initialReq = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        loaders: [
+          { loaderId: 'profileLoader', args: {} },
+          { loaderId: 'cartLoader', args: { userId: 'u1' } },
+        ],
+      }),
+    });
+
+    const initialRes = await handlePrivateBatch(initialReq, options);
+    expect(initialRes.status).toBe(200);
+    expect(initialRes.headers.get('cache-control')).toBe('private, no-store');
+
+    const initialJson = await initialRes.json();
+    expect(initialJson.userScope).toBe('hmac_user_1');
+    expect(initialJson.notModified).toEqual([]);
+    expect(initialJson.updated['profileLoader:{}'].data).toEqual({
+      id: 'u1',
+      name: 'Alice',
+    });
+    expect(initialJson.updated['cartLoader:{"userId":"u1"}'].tags).toEqual(['cart:u1']);
+
+    const profileEtag = initialJson.updated['profileLoader:{}'].etag;
+
+    const secondReq = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        loaders: [
+          { loaderId: 'profileLoader', args: {}, etag: profileEtag },
+          { loaderId: 'cartLoader', args: { userId: 'u1' }, etag: 'W/"old_cart"' },
+        ],
+      }),
+    });
+
+    const secondRes = await handlePrivateBatch(secondReq, options);
+    const secondJson = await secondRes.json();
+
+    expect(secondJson.notModified).toContain('profileLoader:{}');
+    expect(secondJson.updated['cartLoader:{"userId":"u1"}']).toBeDefined();
+    expect(secondJson.updated['profileLoader:{}']).toBeUndefined();
+  });
+
+  it('attaches X-Reload-Required: true header when buildId mismatches', async () => {
+    const req = new Request('https://example.com/_reknew/private-batch?v=old_build', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ loaders: [] }),
+    });
+
+    const res = await handlePrivateBatch(req, options);
+    expect(res.headers.get('x-reload-required')).toBe('true');
+  });
+});
