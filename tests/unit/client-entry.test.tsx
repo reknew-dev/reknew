@@ -1,11 +1,26 @@
-import React, { use } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { hydrateClient, ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
 import {
-  hydrateClient,
-  ingestInitialCache,
-} from '../../packages/reknew/src/runtime/client-entry';
-import { useLoaderData } from '../../packages/reknew/src/runtime/react/use-loader-data';
+  __createLoaderProxy,
+  useLoaderData,
+} from '../../packages/reknew/src/runtime/react/use-loader-data';
+
+const articleLoader = __createLoaderProxy<{ id: string }, { title: string }>('articleLoader', {
+  scope: 'public',
+  staleTime: 0,
+  gcTime: 300_000,
+  revalidateOnFocus: true,
+});
+
+function ArticleApp() {
+  const data = useLoaderData(articleLoader, { id: '1' });
+  return (
+    <main>
+      <h1>{data.title}</h1>
+    </main>
+  );
+}
 
 describe('client-entry hydration and streaming queue', () => {
   beforeEach(() => {
@@ -23,9 +38,7 @@ describe('client-entry hydration and streaming queue', () => {
     });
     document.body.appendChild(script);
 
-    window.__REKNEW_Q__ = [
-      ['post:2', { data: { title: 'Post 2' }, etag: 'W/"tag2"' }],
-    ];
+    window.__REKNEW_Q__ = [['post:2', { data: { title: 'Post 2' }, etag: 'W/"tag2"' }]];
 
     const cache = createDataCache();
     ingestInitialCache(cache, document, window);
@@ -61,25 +74,16 @@ describe('client-entry hydration and streaming queue', () => {
     script.id = '__REKNEW_CACHE__';
     script.type = 'application/json';
     script.textContent = JSON.stringify({
-      'article:1': { data: { title: 'Article 1' } },
+      'articleLoader:{"id":"1"}': { data: { title: 'Article 1' } },
     });
     document.body.appendChild(script);
-
-    function ArticleApp() {
-      const data = useLoaderData<{ title: string }>('article:1');
-      return (
-        <main>
-          <h1>{data.title}</h1>
-        </main>
-      );
-    }
 
     const { cache, root } = hydrateClient({
       rootElement: rootEl,
       element: <ArticleApp />,
     });
 
-    expect(cache.getSnapshot('article:1').data).toEqual({ title: 'Article 1' });
+    expect(cache.getSnapshot('articleLoader:{"id":"1"}').data).toEqual({ title: 'Article 1' });
     expect(root).toBeDefined();
   });
 });
