@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import type { DataCache } from '../../types';
+import type { DataCache, LoaderClientProxy } from '../../types';
 import { createDataCache } from '../cache/data-cache';
 import { DataCacheContext, type DataCacheContextValue } from './context';
 
@@ -26,18 +26,33 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
     }
     return cache;
   }, [props.cache, props.initialData]);
-  const activeLoadersMap = useRef<Map<string, { loaderId: string; args: unknown }>>(new Map());
+  const activeLoadersMap = useRef<
+    Map<
+      string,
+      {
+        loaderId: string;
+        args: unknown;
+        key: string;
+        loader?: LoaderClientProxy<unknown, unknown>;
+      }
+    >
+  >(new Map());
 
-  const registerActiveLoader = useCallback((loaderId: string, args: unknown) => {
-    const key = `${loaderId}:${JSON.stringify(args)}`;
-    activeLoadersMap.current.set(key, { loaderId, args });
-    return () => {
-      activeLoadersMap.current.delete(key);
-    };
-  }, []);
+  const registerActiveLoader = useCallback(
+    (loaderId: string, args: unknown, loader?: LoaderClientProxy<unknown, unknown>) => {
+      const key = defaultCache.getMemoizedKey(loaderId, args);
+      activeLoadersMap.current.set(key, { loaderId, args, key, loader });
+      return () => {
+        activeLoadersMap.current.delete(key);
+      };
+    },
+    [defaultCache],
+  );
 
   const getActiveLoaders = useCallback(() => {
-    return Array.from(activeLoadersMap.current.values()).slice(0, 10);
+    return Array.from(activeLoadersMap.current.values())
+      .slice(0, 10)
+      .map(({ loaderId, args }) => ({ loaderId, args }));
   }, []);
 
   useEffect(() => {
@@ -81,7 +96,13 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
         if (timer) {
           clearTimeout(timer);
         }
-        timer = setTimeout(() => {}, 300);
+        timer = setTimeout(() => {
+          for (const item of activeLoadersMap.current.values()) {
+            if (item.loader && item.loader.options.revalidateOnFocus !== false) {
+              defaultCache.checkAndRevalidateIfStale(item.loader, item.args, item.key);
+            }
+          }
+        }, 300);
       }
     }
 
@@ -97,7 +118,7 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, []);
+  }, [defaultCache]);
 
   const value = useMemo<DataCacheContextValue>(() => {
     return {

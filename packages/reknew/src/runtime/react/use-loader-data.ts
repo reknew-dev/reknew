@@ -27,8 +27,12 @@ export function useLoaderData<TArgs, TData>(
   const cacheKey = cache.getMemoizedKey(loader.id, args);
 
   useEffect(() => {
-    return context?.registerActiveLoader(loader.id, args);
-  }, [context, loader.id, args]);
+    return context?.registerActiveLoader(
+      loader.id,
+      args,
+      loader as unknown as LoaderClientProxy<unknown, unknown>,
+    );
+  }, [context, loader, args]);
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => cache.subscribeKey(cacheKey, onStoreChange),

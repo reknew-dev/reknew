@@ -424,11 +424,45 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             entries.delete(key);
             overlaysByKey.delete(key);
             pendingOverlaySnapshots.delete(key);
+            notifySubscribers(key);
           } else {
             entry.staleAt = 0;
             entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
+            notifySubscribers(key);
+            if (options.fetcher && !inFlightPromises.has(key)) {
+              const separatorIdx = key.indexOf(':');
+              const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+              let parsedArgs: unknown;
+              if (separatorIdx !== -1) {
+                try {
+                  parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
+                } catch {
+                  parsedArgs = undefined;
+                }
+              }
+              void options
+                .fetcher(loaderId, parsedArgs, { etag: entry.etag, scope: entry.scope })
+                .then((res) => {
+                  if (res.status === 200 && res.data !== undefined) {
+                    setEntryData(key, res.data, {
+                      etag: res.etag,
+                      tags: res.tags,
+                      serverRemainingTtlMs: res.serverRemainingTtlMs,
+                      scope: entry.scope,
+                      staleTime: entry.staleTimeMs,
+                      gcTime: entry.gcTimeMs,
+                    });
+                  } else if (res.status === 304) {
+                    touchEntry(key, res.serverRemainingTtlMs);
+                  }
+                })
+                .catch((err: unknown) => {
+                  if (err instanceof Error) {
+                    setEntryError(key, err);
+                  }
+                });
+            }
           }
-          notifySubscribers(key);
         }
       }
     }
