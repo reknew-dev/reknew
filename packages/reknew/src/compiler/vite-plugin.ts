@@ -1,5 +1,6 @@
 import { isBuiltin } from 'node:module';
 import type { Plugin } from 'vite';
+import { transformServerCode } from './ast-transform';
 
 export interface ReknewPluginOptions {
   security?: {
@@ -12,7 +13,7 @@ export interface ClientBoundaryCheckOptions {
   serverOnlyPackages?: string[];
 }
 
-const SERVER_MODULE_REGEX = /\.server\.(?:ts|tsx|js|jsx|mjs|cjs)(?:\?.*)?$/;
+const SERVER_MODULE_REGEX = /\.server(?:\.(?:ts|tsx|js|jsx|mjs|cjs))?(?:\?.*)?$/;
 
 /**
  * Checks whether a module identifier is a Node.js built-in module.
@@ -94,6 +95,28 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       if (!isSsr && importer) {
         assertClientBoundary(source, importer, { ssr: isSsr, serverOnlyPackages });
       }
+      return null;
+    },
+    transform(code, id, transformOptions) {
+      const isSsr = Boolean(
+        typeof transformOptions === 'boolean' ? transformOptions : transformOptions?.ssr,
+      );
+      if (isSsr) {
+        return null;
+      }
+
+      if (id.includes('node_modules')) {
+        return null;
+      }
+
+      if (code.includes('serverLoader') || code.includes('serverAction')) {
+        const result = transformServerCode(code, { id, ssr: false });
+        return {
+          code: result.code,
+          map: result.map,
+        };
+      }
+
       return null;
     },
   };

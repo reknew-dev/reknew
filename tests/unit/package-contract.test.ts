@@ -79,4 +79,14 @@ describe('reknew package contract', () => {
     expect(typeof serverIndex.generateClosingHtml).toBe('function');
     expect(typeof serverIndex.generatePushScript).toBe('function');
   });
+
+  it('exports compiler utilities from src/compiler/index', async () => {
+    const viteIndex = await import('../../packages/reknew/src/compiler/index');
+    expect(typeof viteIndex.reknew).toBe('function');
+    expect(typeof viteIndex.default).toBe('function');
+    expect(typeof viteIndex.transformServerCode).toBe('function');
+    expect(typeof viteIndex.assertClientBoundary).toBe('function');
+    expect(typeof viteIndex.isNodeBuiltin).toBe('function');
+    expect(typeof viteIndex.isServerOnlyModule).toBe('function');
+  });
 });

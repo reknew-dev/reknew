@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
 import * as viteEntry from '../../packages/reknew/src/compiler/index';
+import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
 
 describe('Vite Plugin integration (reknew)', () => {
   it('returns a Vite plugin object with pre enforcement and hooks', () => {
@@ -31,17 +31,17 @@ describe('Vite Plugin integration (reknew)', () => {
       options?: { ssr?: boolean },
     ) => unknown;
 
-    expect(() =>
-      resolve('node:fs', '/src/app/page.tsx', { ssr: false }),
-    ).toThrowError(/Node\.js built-in module "node:fs" cannot be imported in client code/);
+    expect(() => resolve('node:fs', '/src/app/page.tsx', { ssr: false })).toThrowError(
+      /Node\.js built-in module "node:fs" cannot be imported in client code/,
+    );
 
-    expect(() =>
-      resolve('./db.server', '/src/app/page.tsx', { ssr: false }),
-    ).toThrowError(/Server-only module "\.\/db\.server" cannot be imported in client code/);
+    expect(() => resolve('./db.server', '/src/app/page.tsx', { ssr: false })).toThrowError(
+      /Server-only module "\.\/db\.server" cannot be imported in client code/,
+    );
 
-    expect(() =>
-      resolve('@prisma/client', '/src/app/page.tsx', { ssr: false }),
-    ).toThrowError(/Server-only package "@prisma\/client" cannot be imported in client code/);
+    expect(() => resolve('@prisma/client', '/src/app/page.tsx', { ssr: false })).toThrowError(
+      /Server-only package "@prisma\/client" cannot be imported in client code/,
+    );
 
     expect(resolve('node:fs', '/src/app/page.tsx', { ssr: true })).toBeNull();
     expect(resolve('./db.server', '/src/app/page.tsx', { ssr: true })).toBeNull();
@@ -81,11 +81,9 @@ export const updateArticleAction = serverAction(
 );
 `;
 
-    const clientResult = await transform(
-      sourceCode,
-      '/src/entities/article/model.ts',
-      { ssr: false },
-    );
+    const clientResult = await transform(sourceCode, '/src/entities/article/model.ts', {
+      ssr: false,
+    });
 
     expect(clientResult).not.toBeNull();
     expect(clientResult?.code).toContain('__createLoaderProxy("article_detail"');
@@ -97,11 +95,7 @@ export const updateArticleAction = serverAction(
     expect(clientResult?.code).not.toContain('./db.server');
     expect(clientResult?.code).not.toContain('marked');
 
-    const ssrResult = await transform(
-      sourceCode,
-      '/src/entities/article/model.ts',
-      { ssr: true },
-    );
+    const ssrResult = await transform(sourceCode, '/src/entities/article/model.ts', { ssr: true });
     expect(ssrResult).toBeNull();
   });
 

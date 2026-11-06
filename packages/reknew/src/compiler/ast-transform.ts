@@ -1,5 +1,5 @@
 import { parse } from '@babel/parser';
-import MagicString from 'magic-string';
+import MagicString, { type SourceMap } from 'magic-string';
 import { xxHash64 } from '../server/etag';
 import type { ClientLoaderMeta } from '../types';
 
@@ -10,7 +10,7 @@ export interface TransformServerCodeOptions {
 
 export interface TransformResult {
   code: string;
-  map?: unknown;
+  map?: SourceMap | null;
 }
 
 interface ExtractedLoaderMeta {
