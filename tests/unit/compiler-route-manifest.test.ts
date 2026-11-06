@@ -77,8 +77,43 @@ export default function PostPage({ params }: { params: { id: string } }) {
     const postRoute = manifest.routes.find((r) => r.path === '/posts/:id');
     expect(postRoute).toBeDefined();
     expect(postRoute?.hasHead).toBe(true);
+    expect(postRoute?.headChunk).toBe('app/posts/[id]/page.tsx?reknew-head');
+    expect(postRoute?.componentChunks).toEqual(['app/layout.tsx', 'app/posts/[id]/page.tsx']);
     expect(postRoute?.paramNames).toEqual(['id']);
     expect(postRoute?.hoistedLoaders.some((l) => l.loaderName === 'postDetailLoader')).toBe(true);
+  });
+
+  it('traverses static relative imports from app/page.tsx into src/pages/* slices to collect hoisted loaders', () => {
+    const appDir = join(tempDir, 'app');
+    const fsdPageDir = join(tempDir, 'src', 'pages', 'catalog', 'ui');
+    mkdirSync(appDir, { recursive: true });
+    mkdirSync(fsdPageDir, { recursive: true });
+
+    writeFileSync(
+      join(fsdPageDir, 'CatalogView.tsx'),
+      `
+import { catalogItemsLoader } from '../../../entities/catalog.server';
+export function CatalogView() {
+  const items = catalogItemsLoader.read({});
+  return <div>{items.length}</div>;
+}
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'page.tsx'),
+      `
+import { CatalogView } from '../src/pages/catalog/ui/CatalogView';
+export default function Page() {
+  return <CatalogView />;
+}
+`,
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const homeRoute = manifest.routes.find((r) => r.path === '/');
+    expect(homeRoute).toBeDefined();
+    expect(homeRoute?.hoistedLoaders.some((l) => l.loaderName === 'catalogItemsLoader')).toBe(true);
   });
 
   it('matches incoming URLs against manifest routes and extracts params', () => {
