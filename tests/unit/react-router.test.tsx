@@ -262,7 +262,9 @@ describe('RouterRoot & hooks', () => {
     );
 
     expect(screen.getByTestId('nav-button').textContent).toBe('Go');
-    fireEvent.click(screen.getByTestId('nav-button'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
 
     expect(screen.getByTestId('custom-loading').textContent).toBe('Loading route...');
     expect(screen.getByTestId('nav-button').textContent).toBe('Navigating...');

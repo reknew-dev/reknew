@@ -6,8 +6,19 @@ import type {
   Ref,
   RefCallback,
 } from 'react';
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { preload } from 'react-dom';
 import type { ErrorEnvelope, NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
+import { DataCacheContext } from './context';
 import { createPrefetchQueue } from './prefetch-queue';
 
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
@@ -25,6 +36,7 @@ export interface RouterContextValue {
   searchParams: URLSearchParams;
   navigate: (to: string, options?: { replace?: boolean }) => void;
   isNavigating: boolean;
+  manifest?: RouteManifest;
 }
 
 const RouterContext = createContext<RouterContextValue | null>(null);
@@ -144,9 +156,24 @@ function DefaultNotFound() {
   return <div>404 Not Found</div>;
 }
 
+function RouteResolvedMarker({
+  pathname,
+  onResolved,
+}: {
+  pathname: string;
+  onResolved: () => void;
+}) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: pathname triggers resolution callback on route commit
+  useLayoutEffect(() => {
+    onResolved();
+  }, [pathname, onResolved]);
+  return null;
+}
+
 export interface RouterRootProps {
   initialPath?: string;
   manifest?: RouteManifest;
+  loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
   children?: ReactNode;
@@ -155,10 +182,13 @@ export interface RouterRootProps {
 export function RouterRoot({
   initialPath = '/',
   manifest,
+  loadingComponent,
   notFoundComponent,
   errorComponent,
   children,
 }: RouterRootProps) {
+  const cacheContext = useContext(DataCacheContext);
+
   const [pathname, setPathname] = useState(() => {
     if (initialPath && initialPath !== '/') {
       return initialPath;
@@ -182,6 +212,10 @@ export function RouterRoot({
 
   const [isNavigating, setIsNavigating] = useState(false);
   const [notFoundTriggered, setNotFoundTriggered] = useState(false);
+
+  const handleRouteResolved = useCallback(() => {
+    setIsNavigating(false);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -220,28 +254,71 @@ export function RouterRoot({
     } catch {
       setPathname(to);
       setSearchParams(new URLSearchParams());
-    } finally {
-      setIsNavigating(false);
     }
   }, []);
 
   const matched = manifest ? manifest.match(pathname) : null;
   const currentParams = matched?.params ?? {};
 
+  useEffect(() => {
+    if (typeof document === 'undefined' || !matched?.head) {
+      return;
+    }
+    let cancelled = false;
+    const headDef = matched.head;
+    let headData: unknown;
+    if (headDef.loader && cacheContext) {
+      const args = headDef.getArgs
+        ? headDef.getArgs({ params: currentParams, searchParams })
+        : currentParams;
+      headData = cacheContext.cache.getData(headDef.loader, args);
+    }
+    Promise.resolve(
+      headDef.resolve({
+        data: headData,
+        params: currentParams,
+        searchParams,
+      }),
+    )
+      .then((meta) => {
+        if (!cancelled && meta?.title) {
+          document.title = meta.title;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [matched, currentParams, searchParams, cacheContext]);
+
+  const EffectiveNotFound = matched?.notFound ?? notFoundComponent ?? DefaultNotFound;
+  const EffectiveError = matched?.error ?? errorComponent;
+  const EffectiveLoading = matched?.loading ?? loadingComponent;
+
   let routeElement: ReactNode = null;
   if (manifest) {
     if (!matched || notFoundTriggered) {
-      const NotFound = notFoundComponent ?? DefaultNotFound;
-      routeElement = <NotFound />;
+      routeElement = (
+        <>
+          <EffectiveNotFound />
+          <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
+        </>
+      );
     } else {
       const Component = matched.component;
       const Layout = matched.layout;
+      const innerPage = (
+        <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
+          <Component params={currentParams} searchParams={searchParams} />
+          <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
+        </Suspense>
+      );
       routeElement = Layout ? (
-        <Layout>
-          <Component />
+        <Layout params={currentParams} searchParams={searchParams}>
+          {innerPage}
         </Layout>
       ) : (
-        <Component />
+        innerPage
       );
     }
   }
@@ -251,6 +328,7 @@ export function RouterRoot({
     searchParams,
     navigate,
     isNavigating,
+    manifest,
   };
 
   return (
@@ -260,8 +338,8 @@ export function RouterRoot({
           key={pathname}
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundTriggered(true)}
-          notFoundComponent={notFoundComponent}
-          errorComponent={errorComponent}
+          notFoundComponent={EffectiveNotFound}
+          errorComponent={EffectiveError}
         >
           {children}
           {routeElement}
@@ -283,7 +361,8 @@ export function Link({
   children,
   ...restProps
 }: LinkProps) {
-  const { navigate } = useRouter();
+  const { navigate, manifest } = useRouter();
+  const cacheContext = useContext(DataCacheContext);
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
 
   const mergedRef: RefCallback<HTMLAnchorElement> = useCallback(
@@ -298,10 +377,65 @@ export function Link({
     [ref],
   );
 
+  const executePrefetch = useCallback(
+    async (trigger: 'viewport' | 'intent') => {
+      if (!manifest) {
+        return;
+      }
+      const targetPath = to.split('?')[0] || '/';
+      const matched = manifest.match(targetPath);
+      if (!matched) {
+        return;
+      }
+
+      if (matched.preloadChunk) {
+        await matched.preloadChunk();
+      }
+
+      if (cacheContext && matched.loaders) {
+        for (const loader of matched.loaders) {
+          const scope = loader.scope ?? (loader.options as { scope?: string })?.scope ?? 'private';
+          if (trigger === 'viewport') {
+            if (prefetch === 'all' || (prefetch === 'public' && scope === 'public')) {
+              cacheContext.cache.prefetch(loader, matched.params);
+            }
+          } else {
+            if (
+              prefetch === 'intent' ||
+              prefetch === 'all' ||
+              (prefetch === 'public' && scope === 'private')
+            ) {
+              cacheContext.cache.prefetch(loader, matched.params);
+            }
+          }
+        }
+      }
+
+      if ((trigger === 'intent' || prefetch === 'all') && matched.head) {
+        try {
+          const meta = await matched.head.resolve({
+            data: undefined,
+            params: matched.params,
+            searchParams: new URLSearchParams(to.split('?')[1] ?? ''),
+          });
+          if (meta?.preloadImages) {
+            for (const imgUrl of meta.preloadImages) {
+              preload(imgUrl, { as: 'image' });
+            }
+          }
+        } catch {
+          return;
+        }
+      }
+    },
+    [manifest, cacheContext, to, prefetch],
+  );
+
   useEffect(() => {
     if (
       !anchorRef.current ||
       prefetch === 'none' ||
+      prefetch === 'intent' ||
       typeof window === 'undefined' ||
       !('IntersectionObserver' in window)
     ) {
@@ -311,26 +445,26 @@ export function Link({
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (entry.isIntersecting) {
-          defaultPrefetchQueue.enqueue(async () => {}, `viewport:${to}`);
+          void defaultPrefetchQueue.enqueue(() => executePrefetch('viewport'), `viewport:${to}`);
         }
       }
     });
 
     observer.observe(anchorRef.current);
     return () => observer.disconnect();
-  }, [to, prefetch]);
+  }, [to, prefetch, executePrefetch]);
 
   const handleMouseEnter = (event: MouseEvent<HTMLAnchorElement>) => {
     onMouseEnter?.(event);
     if (prefetch === 'intent' || prefetch === 'public' || prefetch === 'all') {
-      defaultPrefetchQueue.enqueue(async () => {}, `intent:${to}`);
+      void defaultPrefetchQueue.enqueue(() => executePrefetch('intent'), `intent:${to}`);
     }
   };
 
   const handleTouchStart = (event: React.TouchEvent<HTMLAnchorElement>) => {
     onTouchStart?.(event);
     if (prefetch === 'intent' || prefetch === 'public' || prefetch === 'all') {
-      defaultPrefetchQueue.enqueue(async () => {}, `intent:${to}`);
+      void defaultPrefetchQueue.enqueue(() => executePrefetch('intent'), `intent:${to}`);
     }
   };
 
