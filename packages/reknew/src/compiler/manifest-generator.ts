@@ -158,3 +158,11 @@ export function scanRouteTree(appDir: string, projectRoot: string): RouteRecord[
 
   return sortRoutes(routes);
 }
+
+/**
+ * Generates .reknew/routes.d.ts type declaration content.
+ */
+export function generateRoutesDeclaration(_routes: RouteRecord[]): string {
+  return '';
+}
+
