@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { parse } from '@babel/parser';
 
 export interface RouteRecord {
   id: string;
@@ -217,13 +218,173 @@ export interface RouteModuleAnalysis {
   hoistedLoaders: HoistedLoaderAnalysis[];
 }
 
+// biome-ignore lint/suspicious/noExplicitAny: generic AST traversal helper
+function walkAst(node: any, visitor: (node: any) => void): void {
+  if (!node || typeof node !== 'object') {
+    return;
+  }
+  visitor(node);
+  for (const key of Object.keys(node)) {
+    if (
+      key === 'loc' ||
+      key === 'start' ||
+      key === 'end' ||
+      key === 'comments' ||
+      key === 'leadingComments' ||
+      key === 'trailingComments'
+    ) {
+      continue;
+    }
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item && typeof item === 'object' && typeof item.type === 'string') {
+          walkAst(item, visitor);
+        }
+      }
+    } else if (val && typeof val === 'object' && typeof val.type === 'string') {
+      walkAst(val, visitor);
+    }
+  }
+}
+
 /**
  * Analyzes route module AST for createHead presence and hoistable loader calls.
  */
-export function analyzeRouteModule(_code: string, _filePath: string): RouteModuleAnalysis {
+export function analyzeRouteModule(code: string, _filePath: string): RouteModuleAnalysis {
+  let hasHead = false;
+  const hoistedLoaders: HoistedLoaderAnalysis[] = [];
+  const seenLoaders = new Set<string>();
+
+  const ast = parse(code, {
+    sourceType: 'module',
+    plugins: ['typescript', 'jsx'],
+  });
+
+  walkAst(ast, (node) => {
+    if (node.type === 'CallExpression') {
+      const callee = node.callee;
+      if (callee.type === 'Identifier' && callee.name === 'createHead') {
+        hasHead = true;
+      }
+
+      let loaderName: string | null = null;
+      if (
+        callee.type === 'MemberExpression' &&
+        callee.property.type === 'Identifier' &&
+        callee.property.name === 'read' &&
+        callee.object.type === 'Identifier'
+      ) {
+        loaderName = callee.object.name;
+      } else if (callee.type === 'Identifier' && callee.name.endsWith('Loader')) {
+        loaderName = callee.name;
+      }
+
+      if (loaderName && !seenLoaders.has(loaderName)) {
+        seenLoaders.add(loaderName);
+        const argsNode = node.arguments[0];
+
+        if (!argsNode) {
+          hoistedLoaders.push({
+            loaderName,
+            argsSource: 'none',
+          });
+        } else if (argsNode.type === 'Identifier') {
+          if (argsNode.name === 'params') {
+            hoistedLoaders.push({ loaderName, argsSource: 'params' });
+          } else if (argsNode.name === 'searchParams') {
+            hoistedLoaders.push({ loaderName, argsSource: 'searchParams' });
+          }
+        } else if (argsNode.type === 'ObjectExpression') {
+          if (argsNode.properties.length === 0) {
+            hoistedLoaders.push({
+              loaderName,
+              argsSource: 'none',
+            });
+          } else {
+            let allLiteral = true;
+            let allParams = true;
+            let allSearchParams = true;
+            const literals: Record<string, unknown> = {};
+            const paramMap: Record<string, string> = {};
+            const searchParamMap: Record<string, string> = {};
+
+            for (const prop of argsNode.properties) {
+              if (prop.type !== 'ObjectProperty' || !prop.key) {
+                allLiteral = false;
+                allParams = false;
+                allSearchParams = false;
+                break;
+              }
+
+              const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
+              if (typeof keyName !== 'string') {
+                allLiteral = false;
+                allParams = false;
+                allSearchParams = false;
+                break;
+              }
+
+              const val = prop.value;
+              if (
+                val.type === 'StringLiteral' ||
+                val.type === 'NumericLiteral' ||
+                val.type === 'BooleanLiteral' ||
+                val.type === 'NullLiteral'
+              ) {
+                literals[keyName] = val.type === 'NullLiteral' ? null : val.value;
+                allParams = false;
+                allSearchParams = false;
+              } else if (
+                val.type === 'MemberExpression' &&
+                val.object.type === 'Identifier' &&
+                val.property.type === 'Identifier'
+              ) {
+                allLiteral = false;
+                if (val.object.name === 'params') {
+                  paramMap[keyName] = val.property.name;
+                  allSearchParams = false;
+                } else if (val.object.name === 'searchParams') {
+                  searchParamMap[keyName] = val.property.name;
+                  allParams = false;
+                } else {
+                  allParams = false;
+                  allSearchParams = false;
+                }
+              } else {
+                allLiteral = false;
+                allParams = false;
+                allSearchParams = false;
+              }
+            }
+
+            if (allLiteral) {
+              hoistedLoaders.push({
+                loaderName,
+                argsSource: 'literal',
+                literalArgs: literals,
+              });
+            } else if (allParams && Object.keys(paramMap).length > 0) {
+              hoistedLoaders.push({
+                loaderName,
+                argsSource: 'params',
+                paramKeyMap: paramMap,
+              });
+            } else if (allSearchParams && Object.keys(searchParamMap).length > 0) {
+              hoistedLoaders.push({
+                loaderName,
+                argsSource: 'searchParams',
+                searchParamKeyMap: searchParamMap,
+              });
+            }
+          }
+        }
+      }
+    }
+  });
+
   return {
-    hasHead: false,
-    hoistedLoaders: [],
+    hasHead,
+    hoistedLoaders,
   };
 }
-
