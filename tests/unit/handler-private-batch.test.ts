@@ -63,12 +63,12 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
       method: 'POST',
       headers: {
         'X-Reknew-Request': '1',
-        Origin: 'https://evil.com',
-        Host: 'example.com',
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ loaders: [] }),
     });
+    req.headers.set('Origin', 'https://evil.com');
+    req.headers.set('Host', 'example.com');
 
     const res = await handlePrivateBatch(req, options);
     expect(res.status).toBe(403);

@@ -1,4 +1,10 @@
-import type { RequestContextOptions } from '../request-context';
+import { canonicalJson } from '../../runtime/cache/canonical-json';
+import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
+import {
+  createRequestContext,
+  type RequestContextOptions,
+  runWithRequestContext,
+} from '../request-context';
 import type { AnyServerLoader } from './public-loader';
 
 export interface PrivateBatchHandlerOptions {
@@ -9,8 +15,120 @@ export interface PrivateBatchHandlerOptions {
 }
 
 export async function handlePrivateBatch(
-  _request: Request,
-  _options: PrivateBatchHandlerOptions,
+  request: Request,
+  options: PrivateBatchHandlerOptions,
 ): Promise<Response> {
-  throw new Error('Not implemented');
+  if (request.method !== 'POST') {
+    return new Response('Method Not Allowed', { status: 405 });
+  }
+
+  if (request.headers.get('x-reknew-request') !== '1') {
+    return new Response('Forbidden: Missing X-Reknew-Request header', {
+      status: 403,
+    });
+  }
+
+  const origin = request.headers.get('origin');
+  const host =
+    request.headers.get('host') ??
+    request.headers.get('x-forwarded-host') ??
+    new URL(request.url).host;
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost !== host) {
+        return new Response('Forbidden: Origin mismatch', { status: 403 });
+      }
+    } catch {
+      return new Response('Forbidden: Invalid Origin', { status: 403 });
+    }
+  }
+
+  const url = new URL(request.url);
+  const clientBuildId = url.searchParams.get('v') ?? request.headers.get('x-build-id');
+  const isReloadRequired =
+    options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
+
+  const contentLength = request.headers.get('content-length');
+  if (contentLength && Number(contentLength) > 65536) {
+    return new Response('Payload Too Large', { status: 413 });
+  }
+
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).length > 65536) {
+    return new Response('Payload Too Large', { status: 413 });
+  }
+
+  let payload: {
+    loaders?: Array<{ loaderId: string; args: unknown; etag?: string }>;
+  };
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return new Response('Invalid JSON payload', { status: 400 });
+  }
+
+  if (!payload || !Array.isArray(payload.loaders)) {
+    return new Response('Invalid batch format', { status: 400 });
+  }
+
+  if (payload.loaders.length > 25) {
+    return new Response('Too many loaders in batch (max 25)', { status: 400 });
+  }
+
+  const ctx = createRequestContext({
+    ...options.contextInit,
+    currentScope: 'private',
+  });
+
+  const notModified: string[] = [];
+  const updated: Record<string, { data: unknown; etag: string; tags: string[] }> = {};
+
+  await Promise.all(
+    payload.loaders.map(async (item) => {
+      const loader = options.loaders[item.loaderId];
+      if (!loader) {
+        return;
+      }
+
+      let validatedArgs = item.args;
+      if (loader.options.schema) {
+        try {
+          validatedArgs = loader.options.schema.parse(item.args);
+        } catch {
+          return;
+        }
+      }
+
+      const key = `${loader.id}:${canonicalJson(validatedArgs)}`;
+      const data = await runWithRequestContext(ctx, () => loader(validatedArgs));
+      const etag = generateWeakEtag(JSON.stringify(data));
+      const tags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
+
+      if (item.etag && matchesIfNoneMatch(item.etag, etag)) {
+        notModified.push(key);
+      } else {
+        updated[key] = { data, etag, tags };
+      }
+    }),
+  );
+
+  const headers = new Headers();
+  headers.set('Content-Type', 'application/json');
+  headers.set('Cache-Control', 'private, no-store');
+  if (isReloadRequired) {
+    headers.set('X-Reload-Required', 'true');
+  }
+
+  const userScope = options.userScope ?? 'guest';
+  const responseBody = JSON.stringify({
+    userScope,
+    notModified,
+    updated,
+  });
+
+  return new Response(responseBody, {
+    status: 200,
+    headers,
+  });
 }
