@@ -1,0 +1,176 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import type { ServerCacheEntry, ServerCacheStoreAdapter } from '../../packages/reknew/src/types';
+
+describe('ServerMemoryCache and stampede coalescing', () => {
+  it('stores and retrieves cache entries within TTL', async () => {
+    const cache = createServerMemoryCache();
+    const entry: ServerCacheEntry = {
+      jsonPayload: JSON.stringify({ message: 'hello' }),
+      etag: 'W/"hash1"',
+      tags: ['greeting'],
+      createdAt: Date.now(),
+      ttlMs: 5000,
+    };
+
+    await cache.set('k1', entry);
+    const retrieved = await cache.get('k1');
+
+    expect(retrieved).toEqual(entry);
+    expect(cache.getEntryCount()).toBe(1);
+    expect(cache.getByteSize()).toBeGreaterThan(0);
+  });
+
+  it('returns null for expired entries and removes them', async () => {
+    const cache = createServerMemoryCache();
+    const entry: ServerCacheEntry = {
+      jsonPayload: JSON.stringify({ expired: true }),
+      etag: 'W/"hash2"',
+      tags: [],
+      createdAt: Date.now() - 1000,
+      ttlMs: 500,
+    };
+
+    await cache.set('k_expired', entry);
+    const retrieved = await cache.get('k_expired');
+
+    expect(retrieved).toBeNull();
+  });
+
+  it('evicts least recently used entries when byte limit is exceeded', async () => {
+    const cache = createServerMemoryCache({ maxMemoryBytes: 300 });
+
+    const entry1: ServerCacheEntry = {
+      jsonPayload: JSON.stringify({ payload: 'a'.repeat(60) }),
+      etag: 'W/"e1"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    };
+    const entry2: ServerCacheEntry = {
+      jsonPayload: JSON.stringify({ payload: 'b'.repeat(60) }),
+      etag: 'W/"e2"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    };
+    const entry3: ServerCacheEntry = {
+      jsonPayload: JSON.stringify({ payload: 'c'.repeat(60) }),
+      etag: 'W/"e3"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    };
+
+    await cache.set('k1', entry1);
+    await cache.set('k2', entry2);
+
+    await cache.get('k1');
+
+    await cache.set('k3', entry3);
+
+    expect(await cache.get('k1')).not.toBeNull();
+    expect(await cache.get('k3')).not.toBeNull();
+    expect(await cache.get('k2')).toBeNull();
+  });
+
+  it('invalidates entries associated with specified tags', async () => {
+    const cache = createServerMemoryCache();
+
+    await cache.set('post:1', {
+      jsonPayload: JSON.stringify({ id: 1 }),
+      etag: 'W/"p1"',
+      tags: ['posts', 'post:1'],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    });
+
+    await cache.set('post:2', {
+      jsonPayload: JSON.stringify({ id: 2 }),
+      etag: 'W/"p2"',
+      tags: ['posts', 'post:2'],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    });
+
+    await cache.set('user:1', {
+      jsonPayload: JSON.stringify({ user: 'alice' }),
+      etag: 'W/"u1"',
+      tags: ['users', 'user:1'],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    });
+
+    await cache.invalidateTags(['post:1']);
+
+    expect(await cache.get('post:1')).toBeNull();
+    expect(await cache.get('post:2')).not.toBeNull();
+    expect(await cache.get('user:1')).not.toBeNull();
+
+    await cache.invalidateTags(['posts']);
+
+    expect(await cache.get('post:2')).toBeNull();
+    expect(await cache.get('user:1')).not.toBeNull();
+  });
+
+  it('coalesces 50 concurrent requests into a single execution via inFlightMap', async () => {
+    const cache = createServerMemoryCache();
+    const compute = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return {
+        jsonPayload: JSON.stringify({ generated: 123 }),
+        etag: 'W/"stampede"',
+        tags: ['counter'],
+        createdAt: Date.now(),
+        ttlMs: 60000,
+      };
+    });
+
+    const requests = Array.from({ length: 50 }, () => cache.fetchOrSet('popular-key', compute));
+
+    const results = await Promise.all(requests);
+
+    expect(compute).toHaveBeenCalledTimes(1);
+    expect(results).toHaveLength(50);
+    for (const result of results) {
+      expect(result.etag).toBe('W/"stampede"');
+      expect(result.jsonPayload).toBe(JSON.stringify({ generated: 123 }));
+    }
+
+    const cached = await cache.get('popular-key');
+    expect(cached?.etag).toBe('W/"stampede"');
+  });
+
+  it('forwards operations to external storeAdapter when configured', async () => {
+    const adapterGet = vi.fn(async (_k: string) => null);
+    const adapterSet = vi.fn(async (_k: string, _e: ServerCacheEntry) => {});
+    const adapterDelete = vi.fn(async (_k: string) => {});
+    const adapterInvalidateTags = vi.fn(async (_t: string[]) => {});
+
+    const mockAdapter: ServerCacheStoreAdapter = {
+      get: adapterGet,
+      set: adapterSet,
+      delete: adapterDelete,
+      invalidateTags: adapterInvalidateTags,
+    };
+
+    const cache = createServerMemoryCache({ storeAdapter: mockAdapter });
+
+    const entry: ServerCacheEntry = {
+      jsonPayload: JSON.stringify({ adapter: true }),
+      etag: 'W/"adapter"',
+      tags: ['ext'],
+      createdAt: Date.now(),
+      ttlMs: 30000,
+    };
+
+    await cache.set('k_adapter', entry);
+    expect(adapterSet).toHaveBeenCalledWith('k_adapter', entry);
+
+    await cache.delete('k_adapter');
+    expect(adapterDelete).toHaveBeenCalledWith('k_adapter');
+
+    await cache.invalidateTags(['ext']);
+    expect(adapterInvalidateTags).toHaveBeenCalledWith(['ext']);
+  });
+});

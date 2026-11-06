@@ -1,0 +1,152 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { canonicalJson } from '../runtime/cache/canonical-json';
+
+export class PublicLoaderSecurityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PublicLoaderSecurityError';
+  }
+}
+
+export interface RequestContextOptions {
+  requestId?: string;
+  currentScope?: 'public' | 'private';
+  cookies?: Record<string, string>;
+  headers?: Headers;
+  sessionUser?: unknown;
+  invalidatedTags?: Set<string>;
+}
+
+export interface RequestContextData {
+  requestId: string;
+  currentScope?: 'public' | 'private';
+  invalidatedTags: Set<string>;
+  memoizeLoader<T>(loaderId: string, args: unknown, executor: () => Promise<T>): Promise<T>;
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  getCookies(): Record<string, string>;
+  getHeaders(): Headers;
+  getSessionUser<T = unknown>(): T | undefined;
+  assertCanAccessPrivate(resourceName: string): void;
+}
+
+const storage = new AsyncLocalStorage<RequestContextData>();
+
+interface CachedResponseData {
+  body: ArrayBuffer;
+  status: number;
+  statusText: string;
+  headers: Headers;
+}
+
+export function runWithRequestContext<T>(
+  context: RequestContextData,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  return storage.run(context, () => Promise.resolve(fn()));
+}
+
+export function getRequestContext(): RequestContextData | undefined {
+  return storage.getStore();
+}
+
+export function createRequestContext(init?: RequestContextOptions): RequestContextData {
+  const requestId =
+    init?.requestId ??
+    (typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `req_${Math.random().toString(36).slice(2)}`);
+  const currentScope = init?.currentScope;
+  const cookies = init?.cookies ?? {};
+  const headers = init?.headers ?? new Headers();
+  const sessionUser = init?.sessionUser;
+  const invalidatedTags = init?.invalidatedTags ?? new Set<string>();
+
+  const loaderCache = new Map<string, Promise<unknown>>();
+  const fetchCache = new Map<string, Promise<CachedResponseData>>();
+
+  function assertCanAccessPrivate(resourceName: string): void {
+    if (currentScope === 'public') {
+      throw new PublicLoaderSecurityError(
+        `Access to ${resourceName} is forbidden in public scope.`,
+      );
+    }
+  }
+
+  function memoizeLoader<T>(
+    loaderId: string,
+    args: unknown,
+    executor: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${loaderId}:${canonicalJson(args)}`;
+    const existing = loaderCache.get(key);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+    const promise = executor();
+    loaderCache.set(key, promise);
+    return promise;
+  }
+
+  async function memoizedFetch(
+    input: RequestInfo | URL,
+    fetchInit?: RequestInit,
+  ): Promise<Response> {
+    const method = (
+      fetchInit?.method ?? (input instanceof Request ? input.method : 'GET')
+    ).toUpperCase();
+    if (method !== 'GET') {
+      return globalThis.fetch(input, fetchInit);
+    }
+
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+
+    let cached = fetchCache.get(url);
+    if (!cached) {
+      cached = (async () => {
+        const response = await globalThis.fetch(input, fetchInit);
+        const arrayBuffer = await response.arrayBuffer();
+        return {
+          body: arrayBuffer,
+          status: response.status,
+          statusText: response.statusText,
+          headers: new Headers(response.headers),
+        };
+      })();
+      fetchCache.set(url, cached);
+    }
+
+    const data = await cached;
+    return new Response(data.body.slice(0), {
+      status: data.status,
+      statusText: data.statusText,
+      headers: new Headers(data.headers),
+    });
+  }
+
+  function getCookies(): Record<string, string> {
+    assertCanAccessPrivate('cookies');
+    return cookies;
+  }
+
+  function getHeaders(): Headers {
+    assertCanAccessPrivate('headers');
+    return headers;
+  }
+
+  function getSessionUser<T = unknown>(): T | undefined {
+    assertCanAccessPrivate('session user');
+    return sessionUser as T | undefined;
+  }
+
+  return {
+    requestId,
+    currentScope,
+    invalidatedTags,
+    memoizeLoader,
+    fetch: memoizedFetch,
+    getCookies,
+    getHeaders,
+    getSessionUser,
+    assertCanAccessPrivate,
+  };
+}
