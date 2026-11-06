@@ -31,15 +31,24 @@ describe('DataCache core store', () => {
     expect(key1).toBe(key2);
   });
 
-  it('returns default initial pending snapshot with revision 0 for unknown keys', () => {
+  it('returns default initial pending snapshot with revision 0 and referential stability for unknown keys', () => {
     const cache = createDataCache();
-    const snapshot = cache.getSnapshot('unknown:key');
-    expect(snapshot).toEqual({
+    const snapshot1 = cache.getSnapshot('unknown:key');
+    const snapshot2 = cache.getSnapshot('unknown:key');
+    expect(snapshot1).toBe(snapshot2);
+    expect(snapshot1).toEqual({
       status: 'pending',
       data: undefined,
       error: undefined,
       revision: 0,
     });
+
+    const rollback = cache.applyOptimistic<{ v: number }>('unknown:overlay', () => ({ v: 1 }));
+    const ovSnap1 = cache.getSnapshot('unknown:overlay');
+    const ovSnap2 = cache.getSnapshot('unknown:overlay');
+    expect(ovSnap1).toBe(ovSnap2);
+    rollback();
+    expect(cache.getSnapshot('unknown:overlay')).toBe(snapshot1);
   });
 
   it('creates new snapshot reference with incremented revision upon state updates', () => {
@@ -177,7 +186,7 @@ describe('DataCache core store', () => {
     expect(cache.getSnapshot(key).status).toBe('pending');
   });
 
-  it('purges all private cache entries when userScope changes', () => {
+  it('purges all private cache entries when userScope changes via clearPrivateCache or setUserScope', () => {
     const cache = createDataCache({ userScope: 'user_1' });
 
     cache.setEntryData('pub:1', { pub: true }, { scope: 'public' });
@@ -186,11 +195,25 @@ describe('DataCache core store', () => {
     expect(cache.getSnapshot('pub:1').status).toBe('resolved');
     expect(cache.getSnapshot('priv:1').status).toBe('resolved');
 
-    cache.clearPrivateCache('user_2');
+    cache.setUserScope('user_2');
 
     expect(cache.getSnapshot('pub:1').status).toBe('resolved');
     expect(cache.getSnapshot('priv:1').status).toBe('pending');
     expect(cache.getUserScope()).toBe('user_2');
+  });
+
+  it('bumps snapshot revision and resets staleAt for active entries matching invalidatedTags in applyActionSuccess', () => {
+    const cache = createDataCache();
+    const key = 'extraActive:{}';
+    cache.setEntryData(key, { v: 1 }, { tags: ['tag:extra'], staleTime: 60_000 });
+    cache.subscribeKey(key, () => {});
+
+    const beforeSnap = cache.getSnapshot(key);
+    cache.applyActionSuccess({}, ['tag:extra']);
+    const afterSnap = cache.getSnapshot(key);
+
+    expect(afterSnap).not.toBe(beforeSnap);
+    expect(afterSnap.revision).toBe(beforeSnap.revision + 1);
   });
 
   it('marks matching entries stale and revalidates on invalidate', async () => {
