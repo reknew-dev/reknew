@@ -17,9 +17,16 @@ import type { AnyServerLoader, RouteManifest } from '../../packages/reknew/src/t
 function PostDetailView({ postId }: { postId: string }) {
   const post = articleLoader.read({ postId });
   const { execute: onLike, isPending } = useAction(likeArticleAction, {
-    optimistic: ({ postId }, cache) => {
-      cache.setData(articleLoader, { postId }, (prev) =>
-        prev ? { ...prev, likeCount: prev.likeCount + 1 } : prev,
+    optimistic: (args, cache) => {
+      const { postId: id } = args as { postId: string };
+      const fallback = mockDb[id] ?? {
+        id,
+        title: '',
+        contentHtml: '',
+        likeCount: 0,
+      };
+      cache.setData(articleLoader, { postId: id }, (prev) =>
+        prev ? { ...prev, likeCount: prev.likeCount + 1 } : fallback,
       );
     },
   });
