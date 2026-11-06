@@ -23,10 +23,29 @@ export {
   escapeHtml,
   renderHeadElements,
 } from './runtime/react/head';
+export { Image, type ImageProps } from './runtime/react/image';
+export {
+  createPrefetchQueue,
+  type PrefetchQueue,
+  type PrefetchQueueOptions,
+} from './runtime/react/prefetch-queue';
 export {
   DataCacheProvider,
   type DataCacheProviderProps,
 } from './runtime/react/provider';
+export {
+  defaultPrefetchQueue,
+  isReloadRequired,
+  Link,
+  type LinkProps,
+  type PrefetchStrategy,
+  type RouterContextValue,
+  RouterRoot,
+  type RouterRootProps,
+  setReloadRequired,
+  useParams,
+  useRouter,
+} from './runtime/react/router';
 export { __createActionProxy, useAction } from './runtime/react/use-action';
 export { useCache } from './runtime/react/use-cache';
 export { useHydrated } from './runtime/react/use-hydrated';

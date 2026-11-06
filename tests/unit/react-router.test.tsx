@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RouterRoot, useParams, useRouter } from '../../packages/reknew/src/runtime/react/router';
 import type {
   NotFoundEnvelope,
@@ -40,7 +40,7 @@ const redirectEnvelope: RedirectEnvelope = {
   location: '/users/redirected-user',
 };
 
-function ComponentThrowingRedirect() {
+function ComponentThrowingRedirect(): ReactNode {
   throw redirectEnvelope;
 }
 
@@ -48,7 +48,7 @@ const notFoundEnvelope: NotFoundEnvelope = {
   $type: 'notFound',
 };
 
-function ComponentThrowingNotFound() {
+function ComponentThrowingNotFound(): ReactNode {
   throw notFoundEnvelope;
 }
 
@@ -71,7 +71,7 @@ const mockManifest: RouteManifest = {
       return {
         id: 'home',
         pattern: '^/$',
-        params: {},
+        params: {} as Record<string, string>,
         component: () => <div data-testid="home-page">Home Page</div>,
       };
     }
@@ -80,7 +80,7 @@ const mockManifest: RouteManifest = {
       return {
         id: 'user-profile',
         pattern: '^/users/([^/]+)/?$',
-        params: { username: match[1] },
+        params: { username: match[1] } as Record<string, string>,
         component: TestProfilePage,
         layout: TestLayout,
       };
@@ -92,6 +92,10 @@ const mockManifest: RouteManifest = {
 describe('RouterRoot & hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it('provides route params via useParams()', () => {
@@ -134,7 +138,7 @@ describe('RouterRoot & hooks', () => {
           return {
             id: 'legacy',
             pattern: '^/legacy-path$',
-            params: {},
+            params: {} as Record<string, string>,
             component: ComponentThrowingRedirect,
           };
         }
@@ -155,7 +159,7 @@ describe('RouterRoot & hooks', () => {
           return {
             id: 'missing',
             pattern: '^/missing-item$',
-            params: {},
+            params: {} as Record<string, string>,
             component: ComponentThrowingNotFound,
           };
         }
