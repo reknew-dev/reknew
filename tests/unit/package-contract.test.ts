@@ -42,4 +42,26 @@ describe('reknew package contract', () => {
       'react-dom': '^19.2.0',
     });
   });
+
+  it('exports root client and server utilities from src/index', async () => {
+    const rootIndex = await import('../../packages/reknew/src/index');
+    expect(typeof rootIndex.serverLoader).toBe('function');
+    expect(typeof rootIndex.serverAction).toBe('function');
+    expect(typeof rootIndex.createTag).toBe('function');
+    expect(typeof rootIndex.invalidate).toBe('function');
+    expect(typeof rootIndex.redirect).toBe('function');
+    expect(typeof rootIndex.notFound).toBe('function');
+  });
+
+  it('exports server core utilities from src/server/index', async () => {
+    const serverIndex = await import('../../packages/reknew/src/server/index');
+    expect(typeof serverIndex.generateWeakEtag).toBe('function');
+    expect(typeof serverIndex.parseIfNoneMatch).toBe('function');
+    expect(typeof serverIndex.matchesIfNoneMatch).toBe('function');
+    expect(typeof serverIndex.createRequestContext).toBe('function');
+    expect(typeof serverIndex.runWithRequestContext).toBe('function');
+    expect(typeof serverIndex.getRequestContext).toBe('function');
+    expect(typeof serverIndex.createServerMemoryCache).toBe('function');
+    expect(typeof serverIndex.PublicLoaderSecurityError).toBe('function');
+  });
 });
