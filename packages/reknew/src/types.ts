@@ -100,6 +100,34 @@ export interface LoaderClientProxy<TArgs = unknown, TData = unknown> {
   read(args: TArgs): TData;
 }
 
+/**
+ * Server-side loader with client reading capability.
+ */
+export interface ServerLoader<TArgs = unknown, TData = unknown> {
+  (args: TArgs): Promise<TData>;
+  readonly id: string;
+  readonly scope: 'public' | 'private';
+  readonly options: LoaderOptions<TArgs>;
+  read(args: TArgs): TData;
+}
+
+/**
+ * Options for declaring a server action.
+ */
+export interface ServerActionOptions<TArgs = unknown> {
+  id?: string;
+  schema?: Schema<TArgs>;
+}
+
+/**
+ * Server-side action function with metadata.
+ */
+export interface ServerAction<TArgs = unknown, TResult = unknown> {
+  (args: TArgs): Promise<TResult>;
+  readonly id: string;
+  readonly schema?: Schema<TArgs>;
+}
+
 export interface ActionClientProxy<TArgs = unknown, TResult = unknown> {
   readonly id: string;
   (args: TArgs): Promise<TResult>;
@@ -265,4 +293,55 @@ export interface BatchResponsePayload {
       tags?: string[];
     }
   >;
+}
+
+/**
+ * Metadata tags for the document head.
+ */
+export interface HeadMetadata {
+  title?: string;
+  meta?: Array<Record<string, string | undefined>>;
+  links?: Array<Record<string, string | undefined>>;
+  preloadImages?: string[];
+}
+
+/**
+ * Head declaration created by createHead.
+ */
+export interface HeadDefinition<TArgs = unknown, TData = unknown> {
+  loader?: ServerLoader<TArgs, TData>;
+  getArgs?: (context: { params: Record<string, string>; searchParams: URLSearchParams }) => TArgs;
+  resolve: (context: {
+    data?: TData;
+    params: Record<string, string>;
+    searchParams: URLSearchParams;
+  }) => HeadMetadata | Promise<HeadMetadata>;
+}
+
+/**
+ * Matched route information in the SSR router.
+ */
+export interface MatchedRoute {
+  id: string;
+  pattern: string;
+  params: Record<string, string>;
+  component: React.ComponentType<Record<string, unknown>>;
+  layout?: React.ComponentType<Record<string, unknown>>;
+  head?: HeadDefinition<unknown, unknown>;
+  loaders?: Array<ServerLoader<unknown, unknown>>;
+}
+
+/**
+ * Route manifest for SSR and routing.
+ */
+export interface RouteManifest {
+  routes: Array<{
+    id: string;
+    pattern: string;
+    component: React.ComponentType<Record<string, unknown>>;
+    layout?: React.ComponentType<Record<string, unknown>>;
+    head?: HeadDefinition<unknown, unknown>;
+    loaders?: Array<ServerLoader<unknown, unknown>>;
+  }>;
+  match: (pathname: string) => MatchedRoute | null;
 }

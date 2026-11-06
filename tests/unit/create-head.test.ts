@@ -12,7 +12,13 @@ describe('createHead and renderHeadElements', () => {
           cover: '/images/cover.jpg',
         };
       },
-      { id: 'postLoader', scope: 'public' },
+      {
+        id: 'postLoader',
+        scope: 'public',
+        schema: {
+          parse: (d: { id: string }) => d,
+        },
+      },
     );
 
     const head = createHead(
