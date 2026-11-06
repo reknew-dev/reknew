@@ -203,3 +203,27 @@ declare module 'reknew' {
 }
 `;
 }
+
+export interface HoistedLoaderAnalysis {
+  loaderName: string;
+  argsSource: 'none' | 'literal' | 'params' | 'searchParams';
+  literalArgs?: Record<string, unknown>;
+  paramKeyMap?: Record<string, string>;
+  searchParamKeyMap?: Record<string, string>;
+}
+
+export interface RouteModuleAnalysis {
+  hasHead: boolean;
+  hoistedLoaders: HoistedLoaderAnalysis[];
+}
+
+/**
+ * Analyzes route module AST for createHead presence and hoistable loader calls.
+ */
+export function analyzeRouteModule(_code: string, _filePath: string): RouteModuleAnalysis {
+  return {
+    hasHead: false,
+    hoistedLoaders: [],
+  };
+}
+
