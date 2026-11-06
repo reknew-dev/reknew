@@ -13,6 +13,7 @@ export type {
 } from './manifest-generator';
 export {
   analyzeRouteModule,
+  extractHeadModule,
   generateRouteManifest,
   generateRoutesDeclaration,
   matchRoute,

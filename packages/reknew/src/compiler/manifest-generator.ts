@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { parse } from '@babel/parser';
 
 export interface RouteRecord {
@@ -216,6 +216,7 @@ export interface HoistedLoaderAnalysis {
 export interface RouteModuleAnalysis {
   hasHead: boolean;
   hoistedLoaders: HoistedLoaderAnalysis[];
+  relativeImports?: string[];
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: generic AST traversal helper
@@ -248,12 +249,119 @@ function walkAst(node: any, visitor: (node: any) => void): void {
   }
 }
 
+// biome-ignore lint/suspicious/noExplicitAny: AST argument node inspection
+function parseHoistableArgsNode(argsNode: any, loaderName: string): HoistedLoaderAnalysis | null {
+  if (!argsNode) {
+    return {
+      loaderName,
+      argsSource: 'none',
+    };
+  }
+  if (argsNode.type === 'Identifier') {
+    if (argsNode.name === 'params') {
+      return { loaderName, argsSource: 'params' };
+    }
+    if (argsNode.name === 'searchParams') {
+      return { loaderName, argsSource: 'searchParams' };
+    }
+    return null;
+  }
+  if (argsNode.type === 'ObjectExpression') {
+    if (argsNode.properties.length === 0) {
+      return {
+        loaderName,
+        argsSource: 'none',
+      };
+    }
+
+    let allLiteral = true;
+    let allParams = true;
+    let allSearchParams = true;
+    const literals: Record<string, unknown> = {};
+    const paramMap: Record<string, string> = {};
+    const searchParamMap: Record<string, string> = {};
+
+    for (const prop of argsNode.properties) {
+      if (prop.type !== 'ObjectProperty' || !prop.key) {
+        allLiteral = false;
+        allParams = false;
+        allSearchParams = false;
+        break;
+      }
+
+      const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
+      if (typeof keyName !== 'string') {
+        allLiteral = false;
+        allParams = false;
+        allSearchParams = false;
+        break;
+      }
+
+      const val = prop.value;
+      if (
+        val.type === 'StringLiteral' ||
+        val.type === 'NumericLiteral' ||
+        val.type === 'BooleanLiteral' ||
+        val.type === 'NullLiteral'
+      ) {
+        literals[keyName] = val.type === 'NullLiteral' ? null : val.value;
+        allParams = false;
+        allSearchParams = false;
+      } else if (
+        val.type === 'MemberExpression' &&
+        val.object.type === 'Identifier' &&
+        val.property.type === 'Identifier'
+      ) {
+        allLiteral = false;
+        if (val.object.name === 'params') {
+          paramMap[keyName] = val.property.name;
+          allSearchParams = false;
+        } else if (val.object.name === 'searchParams') {
+          searchParamMap[keyName] = val.property.name;
+          allParams = false;
+        } else {
+          allParams = false;
+          allSearchParams = false;
+        }
+      } else {
+        allLiteral = false;
+        allParams = false;
+        allSearchParams = false;
+      }
+    }
+
+    if (allLiteral) {
+      return {
+        loaderName,
+        argsSource: 'literal',
+        literalArgs: literals,
+      };
+    }
+    if (allParams && Object.keys(paramMap).length > 0) {
+      return {
+        loaderName,
+        argsSource: 'params',
+        paramKeyMap: paramMap,
+      };
+    }
+    if (allSearchParams && Object.keys(searchParamMap).length > 0) {
+      return {
+        loaderName,
+        argsSource: 'searchParams',
+        searchParamKeyMap: searchParamMap,
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Analyzes route module AST for createHead presence and hoistable loader calls.
  */
 export function analyzeRouteModule(code: string, _filePath: string): RouteModuleAnalysis {
   let hasHead = false;
   const hoistedLoaders: HoistedLoaderAnalysis[] = [];
+  const relativeImports: string[] = [];
   const seenLoaders = new Set<string>();
 
   const ast = parse(code, {
@@ -262,10 +370,52 @@ export function analyzeRouteModule(code: string, _filePath: string): RouteModule
   });
 
   walkAst(ast, (node) => {
+    if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
+      const src: string = node.source.value;
+      if ((src.startsWith('.') || src.startsWith('@/')) && !/\.server(?:\.|$)/.test(src)) {
+        relativeImports.push(src);
+      }
+    }
+
     if (node.type === 'CallExpression') {
       const callee = node.callee;
       if (callee.type === 'Identifier' && callee.name === 'createHead') {
         hasHead = true;
+        if (node.arguments.length === 3 && node.arguments[0]?.type === 'Identifier') {
+          const headLoaderName: string = node.arguments[0].name;
+          const getArgsFn = node.arguments[1];
+          // biome-ignore lint/suspicious/noExplicitAny: AST expression node
+          let extractedArgsNode: any = null;
+          if (
+            getArgsFn?.type === 'ArrowFunctionExpression' ||
+            getArgsFn?.type === 'FunctionExpression'
+          ) {
+            if (
+              getArgsFn.body?.type === 'ObjectExpression' ||
+              getArgsFn.body?.type === 'Identifier'
+            ) {
+              extractedArgsNode = getArgsFn.body;
+            } else if (
+              getArgsFn.body?.type === 'BlockStatement' &&
+              Array.isArray(getArgsFn.body.body)
+            ) {
+              const ret = getArgsFn.body.body.find(
+                // biome-ignore lint/suspicious/noExplicitAny: AST statement node
+                (stmt: any) => stmt.type === 'ReturnStatement',
+              );
+              if (ret?.argument) {
+                extractedArgsNode = ret.argument;
+              }
+            }
+          }
+          if (!seenLoaders.has(headLoaderName)) {
+            const parsed = parseHoistableArgsNode(extractedArgsNode, headLoaderName);
+            if (parsed) {
+              seenLoaders.add(headLoaderName);
+              hoistedLoaders.push(parsed);
+            }
+          }
+        }
       }
 
       let loaderName: string | null = null;
@@ -281,103 +431,10 @@ export function analyzeRouteModule(code: string, _filePath: string): RouteModule
       }
 
       if (loaderName && !seenLoaders.has(loaderName)) {
-        seenLoaders.add(loaderName);
-        const argsNode = node.arguments[0];
-
-        if (!argsNode) {
-          hoistedLoaders.push({
-            loaderName,
-            argsSource: 'none',
-          });
-        } else if (argsNode.type === 'Identifier') {
-          if (argsNode.name === 'params') {
-            hoistedLoaders.push({ loaderName, argsSource: 'params' });
-          } else if (argsNode.name === 'searchParams') {
-            hoistedLoaders.push({ loaderName, argsSource: 'searchParams' });
-          }
-        } else if (argsNode.type === 'ObjectExpression') {
-          if (argsNode.properties.length === 0) {
-            hoistedLoaders.push({
-              loaderName,
-              argsSource: 'none',
-            });
-          } else {
-            let allLiteral = true;
-            let allParams = true;
-            let allSearchParams = true;
-            const literals: Record<string, unknown> = {};
-            const paramMap: Record<string, string> = {};
-            const searchParamMap: Record<string, string> = {};
-
-            for (const prop of argsNode.properties) {
-              if (prop.type !== 'ObjectProperty' || !prop.key) {
-                allLiteral = false;
-                allParams = false;
-                allSearchParams = false;
-                break;
-              }
-
-              const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
-              if (typeof keyName !== 'string') {
-                allLiteral = false;
-                allParams = false;
-                allSearchParams = false;
-                break;
-              }
-
-              const val = prop.value;
-              if (
-                val.type === 'StringLiteral' ||
-                val.type === 'NumericLiteral' ||
-                val.type === 'BooleanLiteral' ||
-                val.type === 'NullLiteral'
-              ) {
-                literals[keyName] = val.type === 'NullLiteral' ? null : val.value;
-                allParams = false;
-                allSearchParams = false;
-              } else if (
-                val.type === 'MemberExpression' &&
-                val.object.type === 'Identifier' &&
-                val.property.type === 'Identifier'
-              ) {
-                allLiteral = false;
-                if (val.object.name === 'params') {
-                  paramMap[keyName] = val.property.name;
-                  allSearchParams = false;
-                } else if (val.object.name === 'searchParams') {
-                  searchParamMap[keyName] = val.property.name;
-                  allParams = false;
-                } else {
-                  allParams = false;
-                  allSearchParams = false;
-                }
-              } else {
-                allLiteral = false;
-                allParams = false;
-                allSearchParams = false;
-              }
-            }
-
-            if (allLiteral) {
-              hoistedLoaders.push({
-                loaderName,
-                argsSource: 'literal',
-                literalArgs: literals,
-              });
-            } else if (allParams && Object.keys(paramMap).length > 0) {
-              hoistedLoaders.push({
-                loaderName,
-                argsSource: 'params',
-                paramKeyMap: paramMap,
-              });
-            } else if (allSearchParams && Object.keys(searchParamMap).length > 0) {
-              hoistedLoaders.push({
-                loaderName,
-                argsSource: 'searchParams',
-                searchParamKeyMap: searchParamMap,
-              });
-            }
-          }
+        const parsed = parseHoistableArgsNode(node.arguments[0], loaderName);
+        if (parsed) {
+          seenLoaders.add(loaderName);
+          hoistedLoaders.push(parsed);
         }
       }
     }
@@ -386,12 +443,74 @@ export function analyzeRouteModule(code: string, _filePath: string): RouteModule
   return {
     hasHead,
     hoistedLoaders,
+    relativeImports,
   };
+}
+
+/**
+ * Extracts a lightweight meta chunk containing only the exported head definition and its dependencies.
+ */
+export function extractHeadModule(code: string): string {
+  const ast = parse(code, {
+    sourceType: 'module',
+    plugins: ['typescript', 'jsx'],
+  });
+
+  // biome-ignore lint/suspicious/noExplicitAny: AST node
+  let headExportNode: any = null;
+  // biome-ignore lint/suspicious/noExplicitAny: AST node
+  const importNodes: any[] = [];
+
+  for (const stmt of ast.program.body) {
+    if (stmt.type === 'ImportDeclaration') {
+      importNodes.push(stmt);
+    } else if (
+      stmt.type === 'ExportNamedDeclaration' &&
+      stmt.declaration?.type === 'VariableDeclaration'
+    ) {
+      for (const decl of stmt.declaration.declarations) {
+        if (decl.id?.type === 'Identifier' && decl.id.name === 'head') {
+          headExportNode = stmt;
+        }
+      }
+    }
+  }
+
+  if (!headExportNode) {
+    return 'export const head = undefined;\n';
+  }
+
+  const usedIdentifiers = new Set<string>();
+  walkAst(headExportNode, (node) => {
+    if (node.type === 'Identifier' && node.name !== 'head') {
+      usedIdentifiers.add(node.name);
+    }
+  });
+
+  const retainedImports: string[] = [];
+  for (const imp of importNodes) {
+    const hasUsedSpecifier = imp.specifiers.some(
+      // biome-ignore lint/suspicious/noExplicitAny: AST specifier
+      (spec: any) => spec.local?.name && usedIdentifiers.has(spec.local.name),
+    );
+    if (hasUsedSpecifier && typeof imp.start === 'number' && typeof imp.end === 'number') {
+      retainedImports.push(code.slice(imp.start, imp.end));
+    }
+  }
+
+  const headDeclCode =
+    typeof headExportNode.start === 'number' && typeof headExportNode.end === 'number'
+      ? code.slice(headExportNode.start, headExportNode.end)
+      : 'export const head = undefined;';
+
+  return `${retainedImports.join('\n')}\n\n${headDeclCode}\n`;
 }
 
 export interface ManifestRouteEntry extends RouteRecord {
   pattern: string;
   hasHead: boolean;
+  headChunk?: string;
+  componentChunks: string[];
   hoistedLoaders: HoistedLoaderAnalysis[];
 }
 
@@ -422,15 +541,50 @@ function pathToRegex(path: string, paramNames: string[]): string {
   return `^${pattern}/?$`;
 }
 
+const RESOLVE_CANDIDATE_EXTS = [
+  '',
+  '.tsx',
+  '.ts',
+  '.jsx',
+  '.js',
+  '/index.tsx',
+  '/index.ts',
+  '/index.jsx',
+  '/index.js',
+];
+
+function resolveStaticImportPath(
+  projectRoot: string,
+  fromRelPath: string,
+  importSource: string,
+): string | null {
+  const fromDir = dirname(join(projectRoot, fromRelPath));
+  const baseTarget = importSource.startsWith('@/')
+    ? join(projectRoot, 'src', importSource.slice(2))
+    : resolve(fromDir, importSource);
+
+  for (const ext of RESOLVE_CANDIDATE_EXTS) {
+    const candidate = `${baseTarget}${ext}`;
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      const rel = normalizeRelativePath(projectRoot, candidate);
+      if (!/\.server\.(?:ts|tsx|js|jsx)$/.test(rel)) {
+        return rel;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * Generates full RouteManifest object by scanning app/ and analyzing AST.
  */
 export function generateRouteManifest(appDir: string, projectRoot: string): RouteManifest {
   const routes = scanRouteTree(appDir, projectRoot);
-  const layoutCache = new Map<string, RouteModuleAnalysis>();
+  const moduleCache = new Map<string, RouteModuleAnalysis>();
 
-  function getLayoutAnalysis(relPath: string): RouteModuleAnalysis {
-    const cached = layoutCache.get(relPath);
+  function getModuleAnalysis(relPath: string): RouteModuleAnalysis {
+    const cached = moduleCache.get(relPath);
     if (cached) {
       return cached;
     }
@@ -438,36 +592,62 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     if (existsSync(fullPath)) {
       const code = readFileSync(fullPath, 'utf8');
       const analysis = analyzeRouteModule(code, relPath);
-      layoutCache.set(relPath, analysis);
+      moduleCache.set(relPath, analysis);
       return analysis;
     }
-    const empty: RouteModuleAnalysis = { hasHead: false, hoistedLoaders: [] };
-    layoutCache.set(relPath, empty);
+    const empty: RouteModuleAnalysis = { hasHead: false, hoistedLoaders: [], relativeImports: [] };
+    moduleCache.set(relPath, empty);
     return empty;
+  }
+
+  function analyzeImportTree(entryRelPath: string): RouteModuleAnalysis {
+    const visited = new Set<string>();
+    const combinedLoaders: HoistedLoaderAnalysis[] = [];
+    let rootHasHead = false;
+
+    function visit(relPath: string, isEntry: boolean): void {
+      if (visited.has(relPath)) {
+        return;
+      }
+      visited.add(relPath);
+      const analysis = getModuleAnalysis(relPath);
+      if (isEntry && analysis.hasHead) {
+        rootHasHead = true;
+      }
+      combinedLoaders.push(...analysis.hoistedLoaders);
+
+      for (const imp of analysis.relativeImports ?? []) {
+        const resolvedRel = resolveStaticImportPath(projectRoot, relPath, imp);
+        if (resolvedRel) {
+          visit(resolvedRel, false);
+        }
+      }
+    }
+
+    visit(entryRelPath, true);
+    return {
+      hasHead: rootHasHead,
+      hoistedLoaders: combinedLoaders,
+    };
   }
 
   const manifestRoutes: ManifestRouteEntry[] = [];
 
   for (const route of routes) {
     const pattern = pathToRegex(route.path, route.paramNames);
-    const fullPagePath = join(projectRoot, route.pageFile);
-
-    let pageAnalysis: RouteModuleAnalysis = {
-      hasHead: false,
-      hoistedLoaders: [],
-    };
-    if (existsSync(fullPagePath)) {
-      const code = readFileSync(fullPagePath, 'utf8');
-      pageAnalysis = analyzeRouteModule(code, route.pageFile);
-    }
+    const pageAnalysis = analyzeImportTree(route.pageFile);
 
     let hasHead = pageAnalysis.hasHead;
+    let headChunk = pageAnalysis.hasHead ? `${route.pageFile}?reknew-head` : undefined;
     const combinedLoaders = [...pageAnalysis.hoistedLoaders];
 
     for (const layoutRel of route.layoutFiles) {
-      const lAnalysis = getLayoutAnalysis(layoutRel);
+      const lAnalysis = analyzeImportTree(layoutRel);
       if (lAnalysis.hasHead) {
         hasHead = true;
+        if (!headChunk) {
+          headChunk = `${layoutRel}?reknew-head`;
+        }
       }
       combinedLoaders.push(...lAnalysis.hoistedLoaders);
     }
@@ -485,6 +665,8 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
       ...route,
       pattern,
       hasHead,
+      headChunk,
+      componentChunks: [...route.layoutFiles, route.pageFile],
       hoistedLoaders: uniqueLoaders,
     });
   }

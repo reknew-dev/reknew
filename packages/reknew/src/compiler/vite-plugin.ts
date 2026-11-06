@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { transformServerCode } from './ast-transform';
 import {
+  extractHeadModule,
   generateRouteManifest,
   generateRoutesDeclaration,
   type RouteManifest,
@@ -182,6 +183,14 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           syncManifestAndTypes();
         }
         return `export default ${JSON.stringify(currentManifest ?? { version: 1, routes: [] })};`;
+      }
+      if (id.endsWith('?reknew-head')) {
+        const cleanPath = id.slice(0, -'?reknew-head'.length);
+        const fullPath = resolve(projectRoot, cleanPath);
+        if (existsSync(fullPath)) {
+          const rawCode = readFileSync(fullPath, 'utf8');
+          return extractHeadModule(rawCode);
+        }
       }
       return null;
     },
