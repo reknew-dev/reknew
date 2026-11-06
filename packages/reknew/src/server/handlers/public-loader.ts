@@ -1,4 +1,4 @@
-import { canonicalJson } from '../../runtime/cache/canonical-json';
+import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import type { ServerLoader } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
@@ -68,7 +68,8 @@ export async function handlePublicLoader(
     }
   }
 
-  const sMaxAge = Math.floor((loader.options.serverStaleTime ?? 0) / 1000);
+  const serverStaleTime = loader.options.serverStaleTime ?? 300_000;
+  const sMaxAge = Math.floor(serverStaleTime / 1000);
   const ifNoneMatch = request.headers.get('if-none-match');
 
   function buildHeaders(etag: string): Headers {
@@ -106,15 +107,15 @@ export async function handlePublicLoader(
   });
 
   const compute = async () => {
-    const data = await runWithRequestContext(ctx, () => loader(validatedArgs));
+    const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
+    const data = normalizeLoaderData(rawData);
     const evaluatedTags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
-    const dummyPayload = JSON.stringify(data);
-    const etag = generateWeakEtag(dummyPayload);
+    const etag = generateWeakEtag(canonicalJson(data));
     const bodyObj = {
       data,
       etag,
       tags: evaluatedTags,
-      serverStaleTime: loader.options.serverStaleTime ?? 0,
+      serverStaleTime,
     };
     const jsonPayload = JSON.stringify(bodyObj);
     return {
@@ -141,7 +142,7 @@ export async function handlePublicLoader(
         etag: computed.etag,
         tags: computed.tags,
         createdAt: Date.now(),
-        ttlMs: loader.options.serverStaleTime ?? 60000,
+        ttlMs: serverStaleTime,
       };
     });
     entryData = {
