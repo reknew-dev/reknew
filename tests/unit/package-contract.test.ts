@@ -55,6 +55,15 @@ describe('reknew package contract', () => {
     expect(typeof rootIndex.renderHeadElements).toBe('function');
     expect(typeof rootIndex.hydrateClient).toBe('function');
     expect(typeof rootIndex.ingestInitialCache).toBe('function');
+    expect(typeof rootIndex.Image).toBe('function');
+    expect(typeof rootIndex.Link).toBe('function');
+    expect(typeof rootIndex.RouterRoot).toBe('function');
+    expect(typeof rootIndex.useRouter).toBe('function');
+    expect(typeof rootIndex.useParams).toBe('function');
+    expect(typeof rootIndex.createPrefetchQueue).toBe('function');
+    expect(typeof rootIndex.setReloadRequired).toBe('function');
+    expect(typeof rootIndex.isReloadRequired).toBe('function');
+    expect(typeof rootIndex.defaultPrefetchQueue).toBe('object');
   });
 
   it('exports server core utilities from src/server/index', async () => {
