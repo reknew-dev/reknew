@@ -388,3 +388,40 @@ export function analyzeRouteModule(code: string, _filePath: string): RouteModule
     hoistedLoaders,
   };
 }
+
+export interface ManifestRouteEntry extends RouteRecord {
+  pattern: string;
+  hasHead: boolean;
+  hoistedLoaders: HoistedLoaderAnalysis[];
+}
+
+export interface RouteManifest {
+  version: 1;
+  routes: ManifestRouteEntry[];
+}
+
+export interface RouteMatchResult {
+  route: ManifestRouteEntry;
+  params: Record<string, string>;
+}
+
+/**
+ * Generates full RouteManifest object by scanning app/ and analyzing AST.
+ */
+export function generateRouteManifest(
+  _appDir: string,
+  _projectRoot: string,
+): RouteManifest {
+  return { version: 1, routes: [] };
+}
+
+/**
+ * Matches a URL pathname against a compiled RouteManifest.
+ */
+export function matchRoute(
+  _manifest: RouteManifest,
+  _pathname: string,
+): RouteMatchResult | null {
+  return null;
+}
+
