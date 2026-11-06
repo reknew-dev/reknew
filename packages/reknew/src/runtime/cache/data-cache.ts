@@ -15,6 +15,13 @@ export type { DataCache } from '../../types';
 
 import { canonicalJson } from './canonical-json';
 
+const PENDING_SNAPSHOT: CacheSnapshot<undefined> = Object.freeze({
+  status: 'pending',
+  data: undefined,
+  error: undefined,
+  revision: 0,
+});
+
 export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const maxInactiveEntries = options.maxInactiveEntries ?? 50;
   const defaultGcTimeMs = options.defaultGcTimeMs ?? 300_000;
@@ -23,6 +30,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const entries = new Map<CacheKey, CacheEntry<unknown>>();
   const subscribersByKey = new Map<CacheKey, Set<() => void>>();
   const overlaysByKey = new Map<CacheKey, OptimisticOverlay<unknown>[]>();
+  const pendingOverlaySnapshots = new Map<CacheKey, CacheSnapshot<unknown>>();
   const inFlightPromises = new Map<CacheKey, Promise<unknown>>();
   const memoizedKeys = new Map<string, { lastArgs: unknown; key: CacheKey }>();
   const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
@@ -106,25 +114,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   function getSnapshot<TData = unknown>(key: CacheKey): CacheSnapshot<TData> {
     const entry = entries.get(key);
     if (!entry) {
-      const overlays = overlaysByKey.get(key);
-      if (overlays && overlays.length > 0) {
-        let optimisticData: unknown;
-        for (const overlay of overlays) {
-          optimisticData = overlay.updater(optimisticData);
-        }
-        return {
-          status: 'resolved',
-          data: optimisticData as TData,
-          error: undefined,
-          revision: 1,
-        };
+      const pendingOverlay = pendingOverlaySnapshots.get(key);
+      if (pendingOverlay) {
+        return pendingOverlay as CacheSnapshot<TData>;
       }
-      return {
-        status: 'pending',
-        data: undefined,
-        error: undefined,
-        revision: 0,
-      };
+      return PENDING_SNAPSHOT as CacheSnapshot<TData>;
     }
     return entry.snapshot as CacheSnapshot<TData>;
   }
@@ -157,6 +151,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       if (!subs || subs.size === 0) {
         entries.delete(key);
         overlaysByKey.delete(key);
+        pendingOverlaySnapshots.delete(key);
         const idx = inactiveKeys.indexOf(key);
         if (idx !== -1) {
           inactiveKeys.splice(idx, 1);
@@ -187,6 +182,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         if (!subs || subs.size === 0) {
           entries.delete(oldestKey);
           overlaysByKey.delete(oldestKey);
+          pendingOverlaySnapshots.delete(oldestKey);
           const t = gcTimers.get(oldestKey);
           if (t) {
             clearTimeout(t);
@@ -241,6 +237,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       gcTime?: number;
     },
   ): void {
+    pendingOverlaySnapshots.delete(key);
     const existing = entries.get(key);
     const scope = meta?.scope ?? existing?.scope ?? 'public';
     const staleTimeMs = meta?.staleTime ?? existing?.staleTimeMs ?? meta?.serverRemainingTtlMs ?? 0;
@@ -290,6 +287,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   }
 
   function setEntryError(key: CacheKey, error: Error): void {
+    pendingOverlaySnapshots.delete(key);
     const existing = entries.get(key);
     const prevRev = existing?.snapshot?.revision ?? 0;
 
@@ -339,9 +337,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     overlays.push({ id: overlayId, updater: updater as (prev: unknown) => unknown });
 
     const entry = entries.get(key);
-    const prevRev = entry?.snapshot?.revision ?? 0;
     if (entry) {
+      const prevRev = entry.snapshot.revision;
       entry.snapshot = computeSnapshot(key, entry, prevRev);
+      pendingOverlaySnapshots.delete(key);
+    } else {
+      const prevRev = pendingOverlaySnapshots.get(key)?.revision ?? 0;
+      pendingOverlaySnapshots.set(key, computeSnapshot(key, undefined, prevRev));
     }
     notifySubscribers(key);
 
@@ -359,6 +361,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       if (existingEntry) {
         const rev = existingEntry.snapshot.revision;
         existingEntry.snapshot = computeSnapshot(key, existingEntry, rev);
+        pendingOverlaySnapshots.delete(key);
+      } else if (overlaysByKey.has(key)) {
+        const prevRev = pendingOverlaySnapshots.get(key)?.revision ?? 0;
+        pendingOverlaySnapshots.set(key, computeSnapshot(key, undefined, prevRev));
+      } else {
+        pendingOverlaySnapshots.delete(key);
       }
       notifySubscribers(key);
     };
@@ -370,6 +378,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   ): void {
     for (const [key, update] of Object.entries(updatedLoaders)) {
       overlaysByKey.delete(key);
+      pendingOverlaySnapshots.delete(key);
       const existing = entries.get(key);
       const prevRev = existing?.snapshot?.revision ?? 0;
       const gcTimeMs = existing?.gcTimeMs ?? defaultGcTimeMs;
@@ -414,8 +423,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           if (!subs || subs.size === 0) {
             entries.delete(key);
             overlaysByKey.delete(key);
+            pendingOverlaySnapshots.delete(key);
           } else {
             entry.staleAt = 0;
+            entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
           }
           notifySubscribers(key);
         }
@@ -504,6 +515,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       if (entry.scope === 'private') {
         entries.delete(key);
         overlaysByKey.delete(key);
+        pendingOverlaySnapshots.delete(key);
         const timer = gcTimers.get(key);
         if (timer) {
           clearTimeout(timer);
@@ -524,6 +536,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
   function setUserScope(scope: string): void {
     const prev = currentUserScope;
+    if (prev !== undefined && scope !== prev) {
+      clearPrivateCache(scope);
+      return;
+    }
     currentUserScope = scope;
     if (scope !== prev && options.onUserScopeChange) {
       options.onUserScopeChange(scope, prev);
