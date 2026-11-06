@@ -88,5 +88,10 @@ describe('reknew package contract', () => {
     expect(typeof viteIndex.assertClientBoundary).toBe('function');
     expect(typeof viteIndex.isNodeBuiltin).toBe('function');
     expect(typeof viteIndex.isServerOnlyModule).toBe('function');
+    expect(typeof viteIndex.scanRouteTree).toBe('function');
+    expect(typeof viteIndex.generateRoutesDeclaration).toBe('function');
+    expect(typeof viteIndex.generateRouteManifest).toBe('function');
+    expect(typeof viteIndex.matchRoute).toBe('function');
+    expect(typeof viteIndex.analyzeRouteModule).toBe('function');
   });
 });

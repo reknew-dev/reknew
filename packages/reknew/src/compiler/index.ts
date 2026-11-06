@@ -4,6 +4,21 @@ export type {
 } from './ast-transform';
 export { transformServerCode } from './ast-transform';
 export type {
+  HoistedLoaderAnalysis,
+  ManifestRouteEntry,
+  RouteManifest,
+  RouteMatchResult,
+  RouteModuleAnalysis,
+  RouteRecord,
+} from './manifest-generator';
+export {
+  analyzeRouteModule,
+  generateRouteManifest,
+  generateRoutesDeclaration,
+  matchRoute,
+  scanRouteTree,
+} from './manifest-generator';
+export type {
   ClientBoundaryCheckOptions,
   ReknewPluginOptions,
 } from './vite-plugin';

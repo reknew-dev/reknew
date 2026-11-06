@@ -1,6 +1,13 @@
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
+import { join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { transformServerCode } from './ast-transform';
+import {
+  generateRouteManifest,
+  generateRoutesDeclaration,
+  type RouteManifest,
+} from './manifest-generator';
 
 export interface ReknewPluginOptions {
   security?: {
@@ -87,13 +94,70 @@ export function assertClientBoundary(
 export function reknew(options: ReknewPluginOptions = {}): Plugin {
   const serverOnlyPackages = options.security?.serverOnlyPackages ?? [];
 
+  let projectRoot = process.cwd();
+  let appDir = resolve(projectRoot, 'app');
+  let dotReknewDir = resolve(projectRoot, '.reknew');
+  let currentManifest: RouteManifest | null = null;
+
+  function syncManifestAndTypes(): void {
+    if (!existsSync(appDir)) {
+      return;
+    }
+    currentManifest = generateRouteManifest(appDir, projectRoot);
+    const dts = generateRoutesDeclaration(currentManifest.routes);
+    if (!existsSync(dotReknewDir)) {
+      mkdirSync(dotReknewDir, { recursive: true });
+    }
+    writeFileSync(join(dotReknewDir, 'routes.d.ts'), dts, 'utf8');
+    writeFileSync(
+      join(dotReknewDir, 'route-manifest.json'),
+      JSON.stringify(currentManifest, null, 2),
+      'utf8',
+    );
+  }
+
   return {
     name: 'reknew',
     enforce: 'pre',
+    configResolved(resolvedConfig) {
+      projectRoot = resolvedConfig.root;
+      appDir = resolve(projectRoot, 'app');
+      dotReknewDir = resolve(projectRoot, '.reknew');
+    },
+    buildStart() {
+      syncManifestAndTypes();
+    },
+    configureServer(server) {
+      syncManifestAndTypes();
+      server.watcher.on('add', (file) => {
+        if (file.startsWith(appDir)) syncManifestAndTypes();
+      });
+      server.watcher.on('unlink', (file) => {
+        if (file.startsWith(appDir)) syncManifestAndTypes();
+      });
+      server.watcher.on('addDir', (dir) => {
+        if (dir.startsWith(appDir)) syncManifestAndTypes();
+      });
+      server.watcher.on('unlinkDir', (dir) => {
+        if (dir.startsWith(appDir)) syncManifestAndTypes();
+      });
+    },
     resolveId(source, importer, resolveOptions) {
+      if (source === 'virtual:reknew/manifest') {
+        return '\0virtual:reknew/manifest';
+      }
       const isSsr = resolveOptions?.ssr ?? false;
       if (!isSsr && importer) {
         assertClientBoundary(source, importer, { ssr: isSsr, serverOnlyPackages });
+      }
+      return null;
+    },
+    load(id) {
+      if (id === '\0virtual:reknew/manifest') {
+        if (!currentManifest) {
+          syncManifestAndTypes();
+        }
+        return `export default ${JSON.stringify(currentManifest ?? { version: 1, routes: [] })};`;
       }
       return null;
     },

@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import {
+  generateRoutesDeclaration,
+  type RouteRecord,
+} from '../../packages/reknew/src/compiler/manifest-generator';
+
+describe('routes.d.ts generator', () => {
+  it('generates ValidRoutePath and RouteParams declaration for static, dynamic and catch-all routes', () => {
+    const sampleRoutes: RouteRecord[] = [
+      {
+        id: 'root',
+        path: '/',
+        pageFile: 'app/page.tsx',
+        layoutFiles: ['app/layout.tsx'],
+        paramNames: [],
+      },
+      {
+        id: 'posts',
+        path: '/posts',
+        pageFile: 'app/posts/page.tsx',
+        layoutFiles: ['app/layout.tsx'],
+        paramNames: [],
+      },
+      {
+        id: 'posts_[postId]',
+        path: '/posts/:postId',
+        pageFile: 'app/posts/[postId]/page.tsx',
+        layoutFiles: ['app/layout.tsx'],
+        paramNames: ['postId'],
+      },
+      {
+        id: 'blog_[...slug]',
+        path: '/blog/*slug',
+        pageFile: 'app/blog/[...slug]/page.tsx',
+        layoutFiles: ['app/layout.tsx'],
+        paramNames: ['slug'],
+        isCatchAll: true,
+      },
+    ];
+
+    const dts = generateRoutesDeclaration(sampleRoutes);
+
+    expect(dts).toContain('export type ValidRoutePath =');
+    expect(dts).toContain("'/'");
+    expect(dts).toContain("'/posts'");
+    expect(dts).toContain(['`', '/posts/', '$', '{string}', '`'].join(''));
+    expect(dts).toContain(['`', '/blog/', '$', '{string}', '`'].join(''));
+
+    expect(dts).toContain('export interface RouteParams {');
+    expect(dts).toContain("'/': Record<string, never>;");
+    expect(dts).toContain("'/posts/:postId': { postId: string };");
+    expect(dts).toContain("'/blog/*slug': { slug: string };");
+
+    expect(dts).toContain("declare module 'reknew' {");
+    expect(dts).toContain('export interface ReknewRouteMap extends RouteParams {}');
+    expect(dts).toContain('export type AppRoutePath = ValidRoutePath;');
+  });
+});
