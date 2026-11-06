@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   articleLoader,
   likeArticleAction,
@@ -39,7 +39,9 @@ function PostDetailView({ postId }: { postId: string }) {
         type="button"
         data-testid="like-btn"
         disabled={isPending}
-        onClick={() => onLike({ postId })}
+        onClick={() => {
+          void onLike({ postId }).catch(() => {});
+        }}
       >
         Like ({post.likeCount})
       </button>
@@ -110,6 +112,10 @@ describe('E2E Integration: Basic Blog Lifecycle', () => {
       contentHtml: '<p>Fast 304 responses keep your app snappy.</p>',
       likeCount: 15,
     };
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it('Step 1: Hard Load SSR renders complete HTML and serializes cache', async () => {
@@ -204,5 +210,28 @@ describe('E2E Integration: Basic Blog Lifecycle', () => {
 
     expect(screen.getByTestId('post-title').textContent).toBe('ETag Cache Negotiation');
     expect(screen.getByTestId('like-btn').textContent).toContain('15');
+  });
+
+  it('Step 5: useAction optimistic update rolls back to baseData when action fails', async () => {
+    const cache = createDataCache();
+    cache.setData(articleLoader, { postId: '1' }, () => mockDb['1']);
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={basicBlogManifest} initialPath="/posts/1">
+          <BlogNav />
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByTestId('like-btn').textContent).toContain('42');
+
+    delete mockDb['1'];
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('like-btn'));
+    });
+
+    expect(screen.getByTestId('like-btn').textContent).toContain('42');
   });
 });
