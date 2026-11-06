@@ -8,4 +8,20 @@ export {
   normalizeLoaderData,
   safeJsonSerialize,
 } from './runtime/cache/canonical-json';
-export { createDataCache } from './runtime/cache/data-cache';
+export { createDataCache, type DataCache } from './runtime/cache/data-cache';
+export { DataCacheContext, type DataCacheContextValue } from './runtime/react/context';
+export {
+  DataCacheProvider,
+  type DataCacheProviderProps,
+} from './runtime/react/provider';
+export {
+  __createActionProxy,
+  useAction,
+} from './runtime/react/use-action';
+export { useCache } from './runtime/react/use-cache';
+export { useHydrated } from './runtime/react/use-hydrated';
+export {
+  __createLoaderProxy,
+  __useLoaderData,
+  useLoaderData,
+} from './runtime/react/use-loader-data';

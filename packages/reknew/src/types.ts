@@ -105,6 +105,39 @@ export interface ActionClientProxy<TArgs = unknown, TResult = unknown> {
   (args: TArgs): Promise<TResult>;
 }
 
+export interface UseActionOptions<TArgs = unknown, TResult = unknown> {
+  optimistic?: (args: TArgs, cache: CacheClient) => void;
+  onSuccess?: (result: TResult) => void;
+  onError?: (error: Error) => void;
+}
+
+export interface UseActionResult<TArgs = unknown, TResult = unknown> {
+  execute: (args: TArgs) => Promise<TResult>;
+  isPending: boolean;
+  data: TResult | undefined;
+  error: Error | undefined;
+  reset: () => void;
+}
+
+export interface ActionRequestPayload<TArgs = unknown> {
+  args: TArgs;
+  activeLoaders: Array<{ loaderId: string; args: unknown }>;
+}
+
+export interface ActionResponsePayload<TResult = unknown> {
+  userScope?: string;
+  actionResult?: TResult;
+  updatedLoaders?: Record<
+    string,
+    {
+      data: unknown;
+      etag?: string;
+      tags?: string[];
+    }
+  >;
+  invalidatedTags?: string[];
+}
+
 export type Loader<TArgs = unknown, TData = unknown> = LoaderClientProxy<TArgs, TData>;
 
 export interface CacheClient {
