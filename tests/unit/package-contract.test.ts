@@ -63,5 +63,9 @@ describe('reknew package contract', () => {
     expect(typeof serverIndex.getRequestContext).toBe('function');
     expect(typeof serverIndex.createServerMemoryCache).toBe('function');
     expect(typeof serverIndex.PublicLoaderSecurityError).toBe('function');
+    expect(typeof serverIndex.handlePublicLoader).toBe('function');
+    expect(typeof serverIndex.handlePrivateBatch).toBe('function');
+    expect(typeof serverIndex.handleAction).toBe('function');
+    expect(typeof serverIndex.handleRpcRequest).toBe('function');
   });
 });

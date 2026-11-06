@@ -1,0 +1,220 @@
+import { describe, expect, it } from 'vitest';
+import { handleAction } from '../../packages/reknew/src/server/handlers/action-handler';
+import {
+  createTag,
+  invalidate,
+  serverAction,
+  serverLoader,
+} from '../../packages/reknew/src/server/loader-action';
+import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import type { Schema } from '../../packages/reknew/src/types';
+
+describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
+  const articleTag = createTag((id: string) => `article:${id}`);
+  const userTag = createTag((id: string) => `user:${id}`);
+
+  const postSchema: Schema<{ id: string }> = {
+    parse: (raw: unknown) => {
+      const data = raw as { id: string };
+      if (!data || typeof data.id !== 'string') {
+        throw new Error('Invalid article id');
+      }
+      return data;
+    },
+  };
+
+  let articleLikeCount = 10;
+  const articleLoader = serverLoader(
+    async ({ id }: { id: string }) => ({
+      id,
+      likes: articleLikeCount,
+    }),
+    {
+      id: 'articleLoader',
+      scope: 'public',
+      schema: postSchema,
+      cacheTag: ({ id }) => [articleTag(id)],
+    },
+  );
+
+  const userLoader = serverLoader(
+    async ({ id }: { id: string }) => ({
+      id,
+      name: 'Bob',
+    }),
+    {
+      id: 'userLoader',
+      scope: 'public',
+      schema: postSchema,
+      cacheTag: ({ id }) => [userTag(id)],
+    },
+  );
+
+  const likeArticleAction = serverAction(
+    async ({ id }: { id: string }) => {
+      articleLikeCount += 1;
+      invalidate(articleTag(id));
+      return { success: true, newLikes: articleLikeCount };
+    },
+    {
+      id: 'likeArticleAction',
+      schema: postSchema,
+    },
+  );
+
+  const options = {
+    actions: {
+      likeArticleAction,
+    },
+    loaders: {
+      articleLoader,
+      userLoader,
+    },
+    buildId: 'build_v1',
+    userScope: 'hmac_u1',
+  };
+
+  it('rejects request with 403 when X-Reknew-Request header is missing', async () => {
+    const req = new Request('https://example.com/_reknew/action/likeArticleAction', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: { id: 'a1' } }),
+    });
+
+    const res = await handleAction(req, options);
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects request with 403 when Origin does not match Host', async () => {
+    const req = new Request('https://example.com/_reknew/action/likeArticleAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: { id: 'a1' } }),
+    });
+    req.headers.set('Origin', 'https://evil.com');
+    req.headers.set('Host', 'example.com');
+
+    const res = await handleAction(req, options);
+    expect(res.status).toBe(403);
+  });
+
+  it('returns 404 when action does not exist', async () => {
+    const req = new Request('https://example.com/_reknew/action/nonExistent', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: {} }),
+    });
+
+    const res = await handleAction(req, options);
+    expect(res.status).toBe(404);
+  });
+
+  it('rejects when activeLoaders exceeds limit of 10 with 400 Bad Request', async () => {
+    const activeLoaders = Array.from({ length: 11 }, (_, i) => ({
+      loaderId: 'articleLoader',
+      args: { id: `a_${i}` },
+    }));
+
+    const req = new Request('https://example.com/_reknew/action/likeArticleAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: { id: 'a1' }, activeLoaders }),
+    });
+
+    const res = await handleAction(req, options);
+    expect(res.status).toBe(400);
+  });
+
+  it('rejects when schema validation fails with 400 Bad Request', async () => {
+    const req = new Request('https://example.com/_reknew/action/likeArticleAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: { id: 123 } }),
+    });
+
+    const res = await handleAction(req, options);
+    expect(res.status).toBe(400);
+  });
+
+  it('executes action and performs Single-Flight re-execution of matching active loaders', async () => {
+    const memoryCache = createServerMemoryCache();
+    await memoryCache.set('articleLoader:{"id":"a1"}', {
+      jsonPayload: JSON.stringify({ id: 'a1', likes: 10 }),
+      etag: 'W/"old_etag"',
+      tags: ['article:a1'],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    });
+
+    const customOptions = {
+      ...options,
+      memoryCache,
+    };
+
+    const req = new Request('https://example.com/_reknew/action/likeArticleAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: { id: 'a1' },
+        activeLoaders: [
+          { loaderId: 'articleLoader', args: { id: 'a1' } },
+          { loaderId: 'userLoader', args: { id: 'u1' } },
+        ],
+      }),
+    });
+
+    const res = await handleAction(req, customOptions);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+
+    const json = await res.json();
+    expect(json.userScope).toBe('hmac_u1');
+    expect(json.actionResult).toEqual({ success: true, newLikes: 11 });
+    expect(json.invalidatedTags).toEqual(['article:a1']);
+
+    expect(json.updatedLoaders['articleLoader:{"id":"a1"}']).toBeDefined();
+    expect(json.updatedLoaders['articleLoader:{"id":"a1"}'].data).toEqual({
+      id: 'a1',
+      likes: 11,
+    });
+    expect(json.updatedLoaders['userLoader:{"id":"u1"}']).toBeUndefined();
+
+    expect(await memoryCache.get('articleLoader:{"id":"a1"}')).toBeNull();
+  });
+
+  it('attaches X-Reload-Required: true header when buildId mismatches', async () => {
+    const req = new Request(
+      'https://example.com/_reknew/action/likeArticleAction?v=outdated_build',
+      {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: { id: 'a1' } }),
+      },
+    );
+
+    const res = await handleAction(req, options);
+    expect(res.headers.get('x-reload-required')).toBe('true');
+  });
+});
