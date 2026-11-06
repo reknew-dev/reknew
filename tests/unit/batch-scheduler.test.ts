@@ -64,4 +64,22 @@ describe('BatchScheduler', () => {
     expect(fetcher.mock.calls[0]?.[0]?.length).toBe(25);
     expect(fetcher.mock.calls[1]?.[0]?.length).toBe(5);
   });
+
+  it('emits waterfall diagnostic warning when warnOnWaterfall is enabled', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetcher = vi.fn().mockResolvedValue({
+      updated: { 'dynamicLoader:{"id":"1"}': { data: { ok: true } } },
+      notModified: [],
+    });
+
+    const scheduler = createBatchScheduler(fetcher, { delayMs: 4, warnOnWaterfall: true });
+    const promise = scheduler.schedule({ loaderId: 'dynamicLoader', args: { id: '1' } });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[0]).toContain('dynamicLoader');
+
+    vi.advanceTimersByTime(4);
+    await promise;
+    warnSpy.mockRestore();
+  });
 });

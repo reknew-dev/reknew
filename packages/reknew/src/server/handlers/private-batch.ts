@@ -1,4 +1,4 @@
-import { canonicalJson } from '../../runtime/cache/canonical-json';
+import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import {
   createRequestContext,
@@ -101,8 +101,9 @@ export async function handlePrivateBatch(
       }
 
       const key = `${loader.id}:${canonicalJson(validatedArgs)}`;
-      const data = await runWithRequestContext(ctx, () => loader(validatedArgs));
-      const etag = generateWeakEtag(JSON.stringify(data));
+      const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
+      const data = normalizeLoaderData(rawData);
+      const etag = generateWeakEtag(canonicalJson(data));
       const tags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
 
       if (item.etag && matchesIfNoneMatch(item.etag, etag)) {

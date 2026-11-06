@@ -1,6 +1,10 @@
 import React from 'react';
 import { renderToReadableStream } from 'react-dom/server';
-import { canonicalJson, safeJsonSerialize } from '../../runtime/cache/canonical-json';
+import {
+  canonicalJson,
+  normalizeLoaderData,
+  safeJsonSerialize,
+} from '../../runtime/cache/canonical-json';
 import { renderHeadElements } from '../../runtime/react/head';
 import { DataCacheProvider } from '../../runtime/react/provider';
 import type { NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
@@ -107,9 +111,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             });
           }
 
-          headLoaderData = result;
+          const normalizedHeadData = normalizeLoaderData(result);
+          headLoaderData = normalizedHeadData;
           const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-          initialCache[cacheKey] = { data: result };
+          initialCache[cacheKey] = { data: normalizedHeadData };
         }
 
         const headMeta = await matchedRoute.head.resolve({
@@ -144,8 +149,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             });
           }
 
+          const normalizedResult = normalizeLoaderData(result);
           const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-          initialCache[cacheKey] = { data: result };
+          initialCache[cacheKey] = { data: normalizedResult };
         }
       }
 

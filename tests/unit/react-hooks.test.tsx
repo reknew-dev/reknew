@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { Component, type ErrorInfo, type ReactNode, Suspense } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import { __createActionProxy, useAction } from '../../packages/reknew/src/runtime/react/use-action';
@@ -46,12 +46,14 @@ function HydratedConsumer() {
   return <div>hydrated:{String(hydrated)}</div>;
 }
 
+const DEFAULT_ARTICLE_ARGS = { id: '1' };
+
 function ArticleView({
   loader,
 }: {
   loader: LoaderClientProxy<{ id: string }, { id: string; title: string }>;
 }) {
-  const article = loader.read({ id: '1' });
+  const article = loader.read(DEFAULT_ARTICLE_ARGS);
   return <div>title:{article.title}</div>;
 }
 
@@ -97,7 +99,12 @@ function LikeComponent({
     <div>
       <span>likes:{entry.data?.likes}</span>
       <span>pending:{String(isPending)}</span>
-      <button type="button" onClick={() => execute({ id: '1' })}>
+      <button
+        type="button"
+        onClick={() => {
+          void execute({ id: '1' }).catch(() => {});
+        }}
+      >
         Like
       </button>
     </div>
@@ -251,5 +258,131 @@ describe('React runtime hooks & DataCacheProvider', () => {
     });
 
     expect(screen.getByText('likes:15')).toBeDefined();
+  });
+
+  it('revalidates active loaders on visibilitychange after 300ms debounce', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn().mockResolvedValue({
+      status: 200,
+      data: { id: '1', title: 'Refetched on Focus' },
+    });
+    const cache = createDataCache({ fetcher });
+    const loader = __createLoaderProxy<{ id: string }, { id: string; title: string }>(
+      'focusLoader',
+      {
+        scope: 'public',
+        staleTime: 0,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+    );
+
+    const key = cache.getMemoizedKey(loader.id, { id: '1' });
+    cache.setEntryData(key, { id: '1', title: 'Initial Focus Title' }, { staleTime: 1000 });
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <ArticleView loader={loader} />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByText('title:Initial Focus Title')).toBeDefined();
+    expect(fetcher).toHaveBeenCalledTimes(0);
+
+    vi.advanceTimersByTime(2000);
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'visible',
+      configurable: true,
+    });
+
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(fetcher).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('title:Refetched on Focus')).toBeDefined();
+    vi.useRealTimers();
+  });
+
+  it('revalidates mounted loader with stable args when invalidatedTags marks it stale and bumps revision', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      status: 200,
+      data: { id: '1', title: 'Refetched After Invalidation' },
+    });
+    const cache = createDataCache({ fetcher });
+    const loader = __createLoaderProxy<{ id: string }, { id: string; title: string }>('invLoader', {
+      scope: 'public',
+      staleTime: 60_000,
+      gcTime: 300_000,
+      revalidateOnFocus: true,
+    });
+
+    const key = cache.getMemoizedKey(loader.id, DEFAULT_ARTICLE_ARGS);
+    cache.setEntryData(
+      key,
+      { id: '1', title: 'Before Invalidation' },
+      { tags: ['article:1'], staleTime: 60_000 },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <ArticleView loader={loader} />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByText('title:Before Invalidation')).toBeDefined();
+    expect(fetcher).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      cache.applyActionSuccess({}, ['article:1']);
+    });
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('title:Refetched After Invalidation')).toBeDefined();
+  });
+
+  it('applies key-scoped optimistic overlay during useAction and rolls back on action failure', async () => {
+    const cache = createDataCache();
+    const postKey = 'postLoader:{"id":"1"}';
+    cache.setEntryData(postKey, { id: '1', likes: 10 });
+
+    let rejectAction!: (err: Error) => void;
+    const failingActionProxy = __createActionProxy<{ id: string }, { ok: boolean }>(
+      'failLikeAction',
+      () =>
+        new Promise<{ ok: boolean }>((_, reject) => {
+          rejectAction = reject;
+        }),
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <LikeComponent actionProxy={failingActionProxy} cache={cache} postKey={postKey} />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByText('likes:10')).toBeDefined();
+
+    const button = screen.getByRole('button', { name: 'Like' });
+    act(() => {
+      button.click();
+    });
+
+    expect(screen.getByText('likes:11')).toBeDefined();
+    expect(cache.getSnapshot<{ id: string; likes: number }>(postKey).data?.likes).toBe(11);
+
+    await act(async () => {
+      try {
+        rejectAction(new Error('Network failure'));
+      } catch {}
+    });
+
+    expect(cache.getSnapshot<{ id: string; likes: number }>(postKey).data?.likes).toBe(10);
   });
 });

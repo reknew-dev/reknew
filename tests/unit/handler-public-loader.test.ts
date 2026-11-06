@@ -165,4 +165,33 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('x-reload-required')).toBe('true');
   });
+
+  it('defaults serverStaleTime to 300_000 (s-maxage=300) and normalizes payload before ETag calculation', async () => {
+    const defaultTtlLoader = serverLoader(
+      async ({ id }: { id: string }) => ({
+        b: 2,
+        a: 1,
+        id,
+        omitted: undefined,
+      }),
+      {
+        id: 'defaultTtlLoader',
+        scope: 'public',
+        schema: postSchema,
+      },
+    );
+
+    const req = new Request(
+      `https://example.com/_reknew/loader/defaultTtlLoader?args=${encodeURIComponent(JSON.stringify({ id: 'd1' }))}`,
+    );
+    const res = await handlePublicLoader(req, {
+      loaders: { defaultTtlLoader },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
+    const body = await res.json();
+    expect(body.serverStaleTime).toBe(300_000);
+    expect(body.data).toEqual({ a: 1, b: 2, id: 'd1' });
+  });
 });

@@ -14,10 +14,11 @@ interface QueuedItem {
 
 export function createBatchScheduler(
   fetcher: (items: BatchRequestItem[]) => Promise<BatchResponsePayload>,
-  options: { maxBatchSize?: number; delayMs?: number } = {},
+  options: { maxBatchSize?: number; delayMs?: number; warnOnWaterfall?: boolean } = {},
 ): BatchScheduler {
   const maxBatchSize = options.maxBatchSize ?? 25;
   const delayMs = options.delayMs ?? 4;
+  const warnOnWaterfall = options.warnOnWaterfall ?? false;
   let queue: QueuedItem[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -67,6 +68,11 @@ export function createBatchScheduler(
   }
 
   function schedule(item: BatchRequestItem): Promise<unknown> {
+    if (warnOnWaterfall) {
+      console.warn(
+        `[Reknew] Dynamic private loader "${item.loaderId}" was scheduled during render and batched via fallback window (${delayMs}ms).`,
+      );
+    }
     return new Promise((resolve, reject) => {
       queue.push({ item, resolve, reject });
 

@@ -2,6 +2,8 @@ import { useCallback, useContext, useState } from 'react';
 import type {
   ActionClientProxy,
   ActionResponsePayload,
+  CacheClient,
+  Loader,
   UseActionOptions,
   UseActionResult,
 } from '../../types';
@@ -51,8 +53,26 @@ export function useAction<TArgs, TResult>(
       setIsPending(true);
       setError(undefined);
 
+      const rollbacks: Array<() => void> = [];
+
       if (options.optimistic) {
-        options.optimistic(args, cache);
+        const optimisticCache: CacheClient = {
+          ...cache,
+          setData<TLArgs, TLData>(
+            loader: Loader<TLArgs, TLData>,
+            loaderArgs: TLArgs,
+            updater: TLData | ((prev: TLData | undefined) => TLData),
+          ) {
+            const key = cache.getMemoizedKey(loader.id, loaderArgs);
+            const rollback = cache.applyOptimistic<TLData>(key, (prev) =>
+              typeof updater === 'function'
+                ? (updater as (p: TLData | undefined) => TLData)(prev)
+                : updater,
+            );
+            rollbacks.push(rollback);
+          },
+        };
+        options.optimistic(args, optimisticCache);
       }
 
       const activeLoaders = context?.getActiveLoaders() ?? [];
@@ -87,6 +107,9 @@ export function useAction<TArgs, TResult>(
         options.onSuccess?.(result);
         return result;
       } catch (err: unknown) {
+        for (let i = rollbacks.length - 1; i >= 0; i--) {
+          rollbacks[i]?.();
+        }
         const errorObj = err instanceof Error ? err : new Error(String(err));
         setError(errorObj);
         setIsPending(false);

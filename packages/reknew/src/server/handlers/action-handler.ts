@@ -1,4 +1,4 @@
-import { canonicalJson } from '../../runtime/cache/canonical-json';
+import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import { generateWeakEtag } from '../etag';
 import type { ServerAction } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
@@ -138,8 +138,9 @@ export async function handleAction(
       const isMatched = tags.some((tag: string) => tagSet.has(tag));
 
       if (isMatched) {
-        const data = await runWithRequestContext(ctx, () => loader(loaderArgs));
-        const etag = generateWeakEtag(JSON.stringify(data));
+        const rawData = await runWithRequestContext(ctx, () => loader(loaderArgs));
+        const data = normalizeLoaderData(rawData);
+        const etag = generateWeakEtag(canonicalJson(data));
         const key = `${loader.id}:${canonicalJson(loaderArgs)}`;
         updatedLoaders[key] = { data, etag, tags };
       }

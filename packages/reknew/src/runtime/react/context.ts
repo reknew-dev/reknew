@@ -1,9 +1,13 @@
 import { createContext } from 'react';
-import type { DataCache } from '../../types';
+import type { DataCache, LoaderClientProxy } from '../../types';
 
 export interface DataCacheContextValue {
   cache: DataCache;
-  registerActiveLoader: (loaderId: string, args: unknown) => () => void;
+  registerActiveLoader: (
+    loaderId: string,
+    args: unknown,
+    loader?: LoaderClientProxy<unknown, unknown>,
+  ) => () => void;
   getActiveLoaders: () => Array<{ loaderId: string; args: unknown }>;
 }
 
