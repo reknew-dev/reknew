@@ -67,7 +67,7 @@ export interface ReknewConfig {
 
 export type PublicLoaderOptions<TArgs> = {
   scope: 'public';
-  schema: Schema<TArgs>;
+  schema?: Schema<TArgs>;
   cacheTag?: (args: TArgs) => CacheTag[];
   serverStaleTime?: number;
   staleTime?: number;
@@ -77,7 +77,7 @@ export type PublicLoaderOptions<TArgs> = {
 
 export type PrivateLoaderOptions<TArgs> = {
   scope?: 'private';
-  schema: Schema<TArgs>;
+  schema?: Schema<TArgs>;
   cacheTag?: (args: TArgs) => CacheTag[];
   serverStaleTime?: never;
   staleTime?: number;
@@ -89,9 +89,9 @@ export type LoaderOptions<TArgs> = PublicLoaderOptions<TArgs> | PrivateLoaderOpt
 
 export interface ClientLoaderMeta {
   scope: 'public' | 'private';
-  staleTime: number;
-  gcTime: number;
-  revalidateOnFocus: boolean;
+  staleTime?: number;
+  gcTime?: number;
+  revalidateOnFocus?: boolean;
 }
 
 export interface LoaderClientProxy<TArgs = unknown, TData = unknown> {
@@ -110,6 +110,13 @@ export interface ServerLoader<TArgs = unknown, TData = unknown> {
   readonly options: LoaderOptions<TArgs>;
   read(args: TArgs): TData;
 }
+
+/**
+ * Common loader type unifying client proxy and server loader.
+ */
+export type Loader<TArgs = unknown, TData = unknown> =
+  | LoaderClientProxy<TArgs, TData>
+  | ServerLoader<TArgs, TData>;
 
 /**
  * Options for declaring a server action.
@@ -165,8 +172,6 @@ export interface ActionResponsePayload<TResult = unknown> {
   >;
   invalidatedTags?: string[];
 }
-
-export type Loader<TArgs = unknown, TData = unknown> = LoaderClientProxy<TArgs, TData>;
 
 export interface CacheClient {
   getEntry<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): CacheEntry<TData> | undefined;
