@@ -103,4 +103,46 @@ export const deletePostAction = serverAction(async ({ id }: { id: string }) => {
     expect(result.code).toContain('__createActionProxy("custom_update_action")');
     expect(result.code).toContain('__createActionProxy("action_deletePostAction_');
   });
+
+  it('strips unused server-only imports whose identifiers only appeared in serverLoader/serverAction', () => {
+    const input = `
+import { serverLoader, createTag } from 'reknew';
+import { db } from './db.server';
+import { marked } from 'marked';
+import { z } from 'zod';
+import { clientHelper, serverHelper } from './helpers';
+
+export const articleTag = createTag('article');
+
+export const articleLoader = serverLoader(
+  async ({ postId }: { postId: string }) => {
+    z.string().parse(postId);
+    serverHelper(postId);
+    const post = await db.post.findUnique({ where: { id: postId } });
+    return {
+      content: marked(post.content),
+    };
+  },
+  { id: 'article_loader', scope: 'public' }
+);
+
+export const clientUtil = () => clientHelper('ready');
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/entities/article/model/article.server.ts',
+      ssr: false,
+    });
+
+    expect(result.code).toContain('__createLoaderProxy');
+    expect(result.code).toContain('createTag');
+    expect(result.code).toContain('clientHelper');
+    expect(result.code).toContain('clientUtil');
+
+    expect(result.code).not.toContain('./db.server');
+    expect(result.code).not.toContain('db');
+    expect(result.code).not.toContain('marked');
+    expect(result.code).not.toContain('zod');
+    expect(result.code).not.toContain('serverHelper');
+  });
 });
