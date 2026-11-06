@@ -37,6 +37,7 @@ export const productListLoader = serverLoader(
   },
   {
     scope: 'public',
+    schema: { parse: (val: unknown) => (val && typeof val === 'object' ? val : {}) },
     cacheTag: () => [ProductsListTag()],
     serverStaleTime: 600_000,
     staleTime: 60_000,

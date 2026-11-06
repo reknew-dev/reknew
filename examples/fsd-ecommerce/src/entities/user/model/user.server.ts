@@ -23,7 +23,6 @@ export const userProfileLoader = serverLoader(
   {
     scope: 'private',
     cacheTag: () => [UserTag()],
-    serverStaleTime: 60_000,
     staleTime: 5_000,
   },
 );

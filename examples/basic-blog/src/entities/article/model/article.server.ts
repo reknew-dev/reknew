@@ -35,6 +35,7 @@ export const postsLoader = serverLoader(
   },
   {
     scope: 'public',
+    schema: { parse: (val: unknown) => (val && typeof val === 'object' ? val : {}) },
     cacheTag: () => [PostsTag()],
     serverStaleTime: 300_000,
     staleTime: 30_000,
@@ -51,6 +52,14 @@ export const articleLoader = serverLoader(
   },
   {
     scope: 'public',
+    schema: {
+      parse: (val: unknown) => {
+        if (!val || typeof val !== 'object' || !('postId' in val)) {
+          throw new Error('Invalid postId');
+        }
+        return val as { postId: string };
+      },
+    },
     cacheTag: ({ postId }: { postId: string }) => [ArticleTag(postId)],
     serverStaleTime: 300_000,
     staleTime: 30_000,

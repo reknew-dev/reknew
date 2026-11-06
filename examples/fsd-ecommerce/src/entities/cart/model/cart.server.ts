@@ -25,7 +25,6 @@ export const cartLoader = serverLoader(
   {
     scope: 'private',
     cacheTag: () => [CartTag()],
-    serverStaleTime: 60_000,
     staleTime: 5_000,
   },
 );
