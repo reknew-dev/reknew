@@ -636,9 +636,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     });
   }
 
-  function getOrCreatePromise<TData = unknown>(
-    loader: LoaderClientProxy<unknown, TData>,
-    args: unknown,
+  function getOrCreatePromise<TArgs = unknown, TData = unknown>(
+    loader: Loader<TArgs, TData>,
+    args: TArgs,
     key: CacheKey,
   ): Promise<TData> {
     const existing = inFlightPromises.get(key);
@@ -652,10 +652,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
 
     const currentEntry = entries.get(key);
+    const loaderScope = loader.options.scope ?? 'private';
     const fetcherPromise = options
       .fetcher(loader.id, args, {
         etag: currentEntry?.etag,
-        scope: loader.options.scope,
+        scope: loaderScope,
       })
       .then((res) => {
         inFlightPromises.delete(key);
@@ -664,7 +665,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             etag: res.etag,
             tags: res.tags,
             serverRemainingTtlMs: res.serverRemainingTtlMs,
-            scope: loader.options.scope,
+            scope: loaderScope,
             staleTime: loader.options.staleTime,
             gcTime: loader.options.gcTime,
           });
@@ -701,11 +702,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
     if (performance.now() >= entry.staleAt) {
       entry.isRevalidating = true;
-      void getOrCreatePromise(
-        loader as unknown as LoaderClientProxy<unknown, TData>,
-        args,
-        key,
-      ).catch(() => {});
+      void getOrCreatePromise(loader, args, key).catch(() => {});
     }
   }
 
