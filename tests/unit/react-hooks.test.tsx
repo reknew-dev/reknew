@@ -99,7 +99,12 @@ function LikeComponent({
     <div>
       <span>likes:{entry.data?.likes}</span>
       <span>pending:{String(isPending)}</span>
-      <button type="button" onClick={() => execute({ id: '1' })}>
+      <button
+        type="button"
+        onClick={() => {
+          void execute({ id: '1' }).catch(() => {});
+        }}
+      >
         Like
       </button>
     </div>
@@ -340,5 +345,44 @@ describe('React runtime hooks & DataCacheProvider', () => {
 
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(screen.getByText('title:Refetched After Invalidation')).toBeDefined();
+  });
+
+  it('applies key-scoped optimistic overlay during useAction and rolls back on action failure', async () => {
+    const cache = createDataCache();
+    const postKey = 'postLoader:{"id":"1"}';
+    cache.setEntryData(postKey, { id: '1', likes: 10 });
+
+    let rejectAction!: (err: Error) => void;
+    const failingActionProxy = __createActionProxy<{ id: string }, { ok: boolean }>(
+      'failLikeAction',
+      () =>
+        new Promise<{ ok: boolean }>((_, reject) => {
+          rejectAction = reject;
+        }),
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <LikeComponent actionProxy={failingActionProxy} cache={cache} postKey={postKey} />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByText('likes:10')).toBeDefined();
+
+    const button = screen.getByRole('button', { name: 'Like' });
+    act(() => {
+      button.click();
+    });
+
+    expect(screen.getByText('likes:11')).toBeDefined();
+    expect(cache.getSnapshot<{ id: string; likes: number }>(postKey).data?.likes).toBe(11);
+
+    await act(async () => {
+      try {
+        rejectAction(new Error('Network failure'));
+      } catch {}
+    });
+
+    expect(cache.getSnapshot<{ id: string; likes: number }>(postKey).data?.likes).toBe(10);
   });
 });
