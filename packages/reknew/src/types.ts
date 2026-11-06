@@ -318,6 +318,12 @@ export interface HeadDefinition<TArgs = unknown, TData = unknown> {
   }) => HeadMetadata | Promise<HeadMetadata>;
 }
 
+// biome-ignore lint/suspicious/noExplicitAny: heterogeneous route loaders
+export type AnyServerLoader = ServerLoader<any, any>;
+
+// biome-ignore lint/suspicious/noExplicitAny: heterogeneous head definitions
+export type AnyHeadDefinition = HeadDefinition<any, any>;
+
 /**
  * Matched route information in the SSR router.
  */
@@ -325,10 +331,12 @@ export interface MatchedRoute {
   id: string;
   pattern: string;
   params: Record<string, string>;
-  component: React.ComponentType<Record<string, unknown>>;
-  layout?: React.ComponentType<Record<string, unknown>>;
-  head?: HeadDefinition<unknown, unknown>;
-  loaders?: Array<ServerLoader<unknown, unknown>>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic route components
+  component: React.ComponentType<any>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
+  layout?: React.ComponentType<any>;
+  head?: AnyHeadDefinition;
+  loaders?: AnyServerLoader[];
 }
 
 /**
@@ -338,10 +346,12 @@ export interface RouteManifest {
   routes: Array<{
     id: string;
     pattern: string;
-    component: React.ComponentType<Record<string, unknown>>;
-    layout?: React.ComponentType<Record<string, unknown>>;
-    head?: HeadDefinition<unknown, unknown>;
-    loaders?: Array<ServerLoader<unknown, unknown>>;
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic route components
+    component: React.ComponentType<any>;
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
+    layout?: React.ComponentType<any>;
+    head?: AnyHeadDefinition;
+    loaders?: AnyServerLoader[];
   }>;
   match: (pathname: string) => MatchedRoute | null;
 }

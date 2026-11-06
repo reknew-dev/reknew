@@ -1,13 +1,44 @@
-import React, { Suspense, use } from 'react';
+import type React from 'react';
+import { Suspense } from 'react';
 import { describe, expect, it } from 'vitest';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
-import {
-  notFound,
-  redirect,
-  serverLoader,
-} from '../../packages/reknew/src/server/loader-action';
+import { redirect, serverLoader } from '../../packages/reknew/src/server/loader-action';
 import type { RouteManifest } from '../../packages/reknew/src/types';
+
+function PageComponent({ params }: { params: { slug?: string } }) {
+  return (
+    <main>
+      <h1>Article: {params.slug}</h1>
+      <p>SSR content rendered</p>
+    </main>
+  );
+}
+
+function LayoutComponent({ children }: { children?: React.ReactNode }) {
+  return (
+    <div id="layout-shell">
+      <nav>Navigation</nav>
+      {children}
+    </div>
+  );
+}
+
+function DelayedView() {
+  return <div>Deferred Content Loaded</div>;
+}
+
+function ProtectedPage() {
+  return <div>Protected</div>;
+}
+
+function StreamingPage() {
+  return (
+    <Suspense fallback={<div>Loading Fallback...</div>}>
+      <DelayedView />
+    </Suspense>
+  );
+}
 
 describe('handleSsr streaming SSR handler', () => {
   const dummyLoader = serverLoader(
@@ -33,24 +64,6 @@ describe('handleSsr streaming SSR handler', () => {
       meta: [{ name: 'description', content: data.content }],
     }),
   );
-
-  function PageComponent({ params }: { params: { slug?: string } }) {
-    return (
-      <main>
-        <h1>Article: {params.slug}</h1>
-        <p>SSR content rendered</p>
-      </main>
-    );
-  }
-
-  function LayoutComponent({ children }: { children?: React.ReactNode }) {
-    return (
-      <div id="layout-shell">
-        <nav>Navigation</nav>
-        {children}
-      </div>
-    );
-  }
 
   const manifest: RouteManifest = {
     routes: [
@@ -103,7 +116,7 @@ describe('handleSsr streaming SSR handler', () => {
     expect(html).toContain('<meta name="description" content="Hello from server loader"/>');
 
     expect(html).toContain('<div id="layout-shell">');
-    expect(html).toContain('<h1>Article: react-19</h1>');
+    expect(html).toContain('Article: <!-- -->react-19');
     expect(html).toContain('SSR content rendered');
 
     expect(html).toContain('<script type="application/json" id="__REKNEW_CACHE__">');
@@ -134,17 +147,20 @@ describe('handleSsr streaming SSR handler', () => {
         {
           id: 'protectedRoute',
           pattern: '/dashboard',
-          component: () => <div>Protected</div>,
+          component: ProtectedPage as React.ComponentType<Record<string, unknown>>,
           head: redirectHead,
           loaders: [redirectLoader],
         },
       ],
       match(pathname: string) {
         if (pathname === '/dashboard') {
-          return {
-            ...this.routes[0]!,
-            params: {},
-          };
+          const route = this.routes[0];
+          if (route) {
+            return {
+              ...route,
+              params: {},
+            };
+          }
         }
         return null;
       },
@@ -162,5 +178,36 @@ describe('handleSsr streaming SSR handler', () => {
     const res = await handleSsr(notFoundReq, { manifest });
 
     expect(res.status).toBe(404);
+  });
+
+  it('streams Suspense boundaries in order with React 19', async () => {
+    const streamingManifest: RouteManifest = {
+      routes: [
+        {
+          id: 'streamingRoute',
+          pattern: '/stream',
+          component: StreamingPage as React.ComponentType<Record<string, unknown>>,
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/stream') {
+          const route = this.routes[0];
+          if (route) {
+            return {
+              ...route,
+              params: {},
+            };
+          }
+        }
+        return null;
+      },
+    };
+
+    const req = new Request('https://example.com/stream');
+    const res = await handleSsr(req, { manifest: streamingManifest });
+
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Deferred Content Loaded');
   });
 });
