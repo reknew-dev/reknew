@@ -258,6 +258,8 @@ export interface DataCache extends CacheClient {
       tags?: string[];
       serverRemainingTtlMs?: number;
       scope?: 'public' | 'private';
+      staleTime?: number;
+      gcTime?: number;
     },
   ): void;
   setEntryError(key: CacheKey, error: Error): void;
