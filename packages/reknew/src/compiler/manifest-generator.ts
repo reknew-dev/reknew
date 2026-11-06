@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parse } from '@babel/parser';
 
@@ -405,23 +405,120 @@ export interface RouteMatchResult {
   params: Record<string, string>;
 }
 
+function pathToRegex(path: string, paramNames: string[]): string {
+  if (path === '/') {
+    return '^/?$';
+  }
+
+  let pattern = path;
+  for (const param of paramNames) {
+    if (pattern.includes(`/*${param}`)) {
+      pattern = pattern.replace(`/*${param}`, '/(.+)');
+    } else if (pattern.includes(`/:${param}`)) {
+      pattern = pattern.replace(`/:${param}`, '/([^/]+)');
+    }
+  }
+
+  return `^${pattern}/?$`;
+}
+
 /**
  * Generates full RouteManifest object by scanning app/ and analyzing AST.
  */
-export function generateRouteManifest(
-  _appDir: string,
-  _projectRoot: string,
-): RouteManifest {
-  return { version: 1, routes: [] };
+export function generateRouteManifest(appDir: string, projectRoot: string): RouteManifest {
+  const routes = scanRouteTree(appDir, projectRoot);
+  const layoutCache = new Map<string, RouteModuleAnalysis>();
+
+  function getLayoutAnalysis(relPath: string): RouteModuleAnalysis {
+    const cached = layoutCache.get(relPath);
+    if (cached) {
+      return cached;
+    }
+    const fullPath = join(projectRoot, relPath);
+    if (existsSync(fullPath)) {
+      const code = readFileSync(fullPath, 'utf8');
+      const analysis = analyzeRouteModule(code, relPath);
+      layoutCache.set(relPath, analysis);
+      return analysis;
+    }
+    const empty: RouteModuleAnalysis = { hasHead: false, hoistedLoaders: [] };
+    layoutCache.set(relPath, empty);
+    return empty;
+  }
+
+  const manifestRoutes: ManifestRouteEntry[] = [];
+
+  for (const route of routes) {
+    const pattern = pathToRegex(route.path, route.paramNames);
+    const fullPagePath = join(projectRoot, route.pageFile);
+
+    let pageAnalysis: RouteModuleAnalysis = {
+      hasHead: false,
+      hoistedLoaders: [],
+    };
+    if (existsSync(fullPagePath)) {
+      const code = readFileSync(fullPagePath, 'utf8');
+      pageAnalysis = analyzeRouteModule(code, route.pageFile);
+    }
+
+    let hasHead = pageAnalysis.hasHead;
+    const combinedLoaders = [...pageAnalysis.hoistedLoaders];
+
+    for (const layoutRel of route.layoutFiles) {
+      const lAnalysis = getLayoutAnalysis(layoutRel);
+      if (lAnalysis.hasHead) {
+        hasHead = true;
+      }
+      combinedLoaders.push(...lAnalysis.hoistedLoaders);
+    }
+
+    const uniqueLoaders: HoistedLoaderAnalysis[] = [];
+    const seenLoaders = new Set<string>();
+    for (const l of combinedLoaders) {
+      if (!seenLoaders.has(l.loaderName)) {
+        seenLoaders.add(l.loaderName);
+        uniqueLoaders.push(l);
+      }
+    }
+
+    manifestRoutes.push({
+      ...route,
+      pattern,
+      hasHead,
+      hoistedLoaders: uniqueLoaders,
+    });
+  }
+
+  return {
+    version: 1,
+    routes: manifestRoutes,
+  };
 }
 
 /**
  * Matches a URL pathname against a compiled RouteManifest.
  */
-export function matchRoute(
-  _manifest: RouteManifest,
-  _pathname: string,
-): RouteMatchResult | null {
+export function matchRoute(manifest: RouteManifest, pathname: string): RouteMatchResult | null {
+  const normalizedPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
+
+  for (const route of manifest.routes) {
+    const regex = new RegExp(route.pattern);
+    const match = regex.exec(normalizedPath);
+    if (match) {
+      const params: Record<string, string> = {};
+      for (let i = 0; i < route.paramNames.length; i++) {
+        const paramName = route.paramNames[i];
+        const captured = match[i + 1];
+        if (paramName && captured !== undefined) {
+          params[paramName] = captured;
+        }
+      }
+      return {
+        route,
+        params,
+      };
+    }
+  }
+
   return null;
 }
-

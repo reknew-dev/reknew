@@ -11,7 +11,10 @@ describe('Route Manifest generator & URL matching', () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = join(tmpdir(), `reknew-manifest-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    tempDir = join(
+      tmpdir(),
+      `reknew-manifest-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
     mkdirSync(tempDir, { recursive: true });
   });
 
@@ -85,7 +88,10 @@ export default function PostPage({ params }: { params: { id: string } }) {
 
     writeFileSync(join(appDir, 'page.tsx'), 'export default function Home() {}');
     writeFileSync(join(appDir, 'posts', '[id]', 'page.tsx'), 'export default function Post() {}');
-    writeFileSync(join(appDir, 'blog', '[...slug]', 'page.tsx'), 'export default function Blog() {}');
+    writeFileSync(
+      join(appDir, 'blog', '[...slug]', 'page.tsx'),
+      'export default function Blog() {}',
+    );
 
     const manifest = generateRouteManifest(appDir, tempDir);
 
