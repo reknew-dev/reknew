@@ -1,3 +1,6 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   assertClientBoundary,
@@ -82,5 +85,40 @@ describe('Environment boundary guard', () => {
         serverOnlyPackages,
       }),
     ).not.toThrow();
+  });
+
+  it('allows .server.ts files that declare serverLoader or serverAction while blocking pure .server.ts files on disk', () => {
+    const tempDir = join(tmpdir(), `reknew-boundary-${Date.now()}`);
+    mkdirSync(tempDir, { recursive: true });
+
+    const pureDbPath = join(tempDir, 'db.server.ts');
+    writeFileSync(pureDbPath, 'export const db = { query: () => {} };');
+
+    const rpcModelPath = join(tempDir, 'article.server.ts');
+    writeFileSync(
+      rpcModelPath,
+      'import { serverLoader } from "reknew"; export const articleLoader = serverLoader(async () => ({}));',
+    );
+
+    const importerPath = join(tempDir, 'page.tsx');
+
+    try {
+      expect(() => assertClientBoundary('./db.server', importerPath, { ssr: false })).toThrow(
+        /Server-only module.*db\.server.*cannot be imported in client code/,
+      );
+
+      expect(() =>
+        assertClientBoundary('./article.server', importerPath, { ssr: false }),
+      ).not.toThrow();
+
+      const blogPagePath = resolve(__dirname, '../../examples/basic-blog/app/page.tsx');
+      expect(() =>
+        assertClientBoundary('../src/entities/article/model/article.server', blogPagePath, {
+          ssr: false,
+        }),
+      ).not.toThrow();
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

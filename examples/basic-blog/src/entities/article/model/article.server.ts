@@ -68,10 +68,11 @@ export const articleLoader = serverLoader(
 
 export const likeArticleAction = serverAction(async ({ postId }: { postId: string }) => {
   const post = mockDb[postId];
-  if (post) {
-    post.likeCount += 1;
-    await invalidate(ArticleTag(postId));
-    await invalidate(PostsTag());
+  if (!post) {
+    throw new Error(`Post not found: ${postId}`);
   }
-  return { ok: true, likeCount: post?.likeCount ?? 0 };
+  post.likeCount += 1;
+  await invalidate(ArticleTag(postId));
+  await invalidate(PostsTag());
+  return { ok: true, likeCount: post.likeCount };
 });

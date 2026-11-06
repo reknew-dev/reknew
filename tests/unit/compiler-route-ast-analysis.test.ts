@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeRouteModule } from '../../packages/reknew/src/compiler/manifest-generator';
+import {
+  analyzeRouteModule,
+  extractHeadModule,
+} from '../../packages/reknew/src/compiler/manifest-generator';
 
 describe('Route AST static analysis (createHead & hoistable serverLoaders)', () => {
   it('detects createHead presence and exported head meta', () => {
@@ -63,5 +66,56 @@ export default function SimpleView() {
     const result = analyzeRouteModule(code, 'app/page.tsx');
     expect(result.hasHead).toBe(false);
     expect(result.hoistedLoaders).toEqual([]);
+  });
+
+  it('extracts hoistable loader passed as first argument to 3-arg createHead', () => {
+    const code = `
+import { createHead } from 'reknew';
+import { headArticleLoader } from './article.server';
+
+export const head = createHead(
+  headArticleLoader,
+  ({ params }) => ({ postId: params.postId }),
+  ({ data }) => ({ title: data.title })
+);
+
+export default function Page() {
+  return <div>Post</div>;
+}
+`;
+
+    const result = analyzeRouteModule(code, 'app/posts/[postId]/page.tsx');
+    expect(result.hasHead).toBe(true);
+    expect(result.hoistedLoaders).toEqual([
+      {
+        loaderName: 'headArticleLoader',
+        argsSource: 'params',
+        paramKeyMap: { postId: 'postId' },
+      },
+    ]);
+  });
+
+  it('extracts lightweight head chunk stripping page component and UI imports', () => {
+    const code = `
+import { createHead } from 'reknew';
+import { articleLoader } from '../entities/article.server';
+import { HeavyChart } from '../widgets/HeavyChart';
+
+export const head = createHead(
+  articleLoader,
+  ({ params }) => ({ postId: params.postId }),
+  ({ data }) => ({ title: data.title, preloadImages: ['/hero.jpg'] })
+);
+
+export default function PostPage() {
+  return <HeavyChart />;
+}
+`;
+
+    const headChunkCode = extractHeadModule(code);
+    expect(headChunkCode).toContain('export const head = createHead');
+    expect(headChunkCode).toContain('articleLoader');
+    expect(headChunkCode).not.toContain('HeavyChart');
+    expect(headChunkCode).not.toContain('PostPage');
   });
 });

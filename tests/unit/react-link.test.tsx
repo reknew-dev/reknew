@@ -1,12 +1,18 @@
 import { fireEvent, render } from '@testing-library/react';
 import { createRef, useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { createHead } from '../../packages/reknew/src/runtime/react/head';
+import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import {
+  defaultPrefetchQueue,
   Link,
   RouterRoot,
   setReloadRequired,
   useRouter,
 } from '../../packages/reknew/src/runtime/react/router';
+import { serverLoader } from '../../packages/reknew/src/server/loader-action';
+import type { AnyServerLoader, RouteManifest } from '../../packages/reknew/src/types';
 
 function NavProbe({ onPath }: { onPath: (p: string) => void }) {
   const { pathname } = useRouter();
@@ -25,6 +31,7 @@ describe('<Link> component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setReloadRequired(false);
+    defaultPrefetchQueue.clear();
 
     observeSpy = vi.fn();
     unobserveSpy = vi.fn();
@@ -163,5 +170,98 @@ describe('<Link> component', () => {
     if (mockIntersectionCallback && anchor) {
       mockIntersectionCallback([{ target: anchor, isIntersecting: true }]);
     }
+  });
+
+  it('skips viewport IntersectionObserver when prefetch="intent" and prefetches on mouseenter', async () => {
+    const preloadChunk = vi.fn().mockResolvedValue(undefined);
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/intent-route') {
+          return {
+            id: 'intent',
+            pattern: '^/intent-route$',
+            params: {},
+            component: () => <div>Intent</div>,
+            preloadChunk,
+          };
+        }
+        return null;
+      },
+    };
+
+    const { container } = render(
+      <RouterRoot manifest={manifest} initialPath="/">
+        <Link to="/intent-route" prefetch="intent">
+          Intent Link
+        </Link>
+      </RouterRoot>,
+    );
+
+    const anchor = container.querySelector('a');
+    expect(observeSpy).not.toHaveBeenCalled();
+    expect(preloadChunk).not.toHaveBeenCalled();
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+
+    await Promise.resolve();
+    expect(preloadChunk).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefetches only public loaders on viewport and private loaders on hover in default "public" mode', async () => {
+    const pubLoader = serverLoader(async () => ({ pub: 1 }), { scope: 'public' });
+    const privLoader = serverLoader(async () => ({ priv: 2 }), { scope: 'private' });
+    const preloadChunk = vi.fn().mockResolvedValue(undefined);
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/dashboard') {
+          return {
+            id: 'dashboard',
+            pattern: '^/dashboard$',
+            params: {},
+            component: () => <div>Dashboard</div>,
+            loaders: [
+              pubLoader as unknown as AnyServerLoader,
+              privLoader as unknown as AnyServerLoader,
+            ],
+            head: createHead(() => ({ preloadImages: ['/banner.jpg'] })),
+            preloadChunk,
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache();
+    const prefetchSpy = vi.spyOn(cache, 'prefetch');
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/dashboard">Dashboard</Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    if (mockIntersectionCallback && anchor) {
+      mockIntersectionCallback([{ target: anchor, isIntersecting: true }]);
+    }
+
+    await Promise.resolve();
+    expect(preloadChunk).toHaveBeenCalledTimes(1);
+    expect(prefetchSpy).toHaveBeenCalledTimes(1);
+    expect(prefetchSpy).toHaveBeenCalledWith(pubLoader, {});
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+
+    await Promise.resolve();
+    expect(prefetchSpy).toHaveBeenCalledWith(privLoader, {});
   });
 });

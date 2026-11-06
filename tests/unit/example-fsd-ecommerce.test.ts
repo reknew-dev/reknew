@@ -34,9 +34,16 @@ describe('examples/fsd-ecommerce verification', () => {
     const matchHome = matchRoute(manifest, '/');
     expect(matchHome).not.toBeNull();
     expect(matchHome?.route.path).toBe('/');
+    expect(matchHome?.route.hoistedLoaders.some((l) => l.loaderName === 'productListLoader')).toBe(
+      true,
+    );
 
     const matchCart = matchRoute(manifest, '/cart');
     expect(matchCart).not.toBeNull();
     expect(matchCart?.route.path).toBe('/cart');
+    expect(matchCart?.route.hoistedLoaders.some((l) => l.loaderName === 'cartLoader')).toBe(true);
+    expect(matchCart?.route.hoistedLoaders.some((l) => l.loaderName === 'userProfileLoader')).toBe(
+      true,
+    );
   });
 });

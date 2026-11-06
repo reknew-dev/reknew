@@ -342,8 +342,15 @@ export interface MatchedRoute {
   component: React.ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
   layout?: React.ComponentType<any>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic loading components
+  loading?: React.ComponentType<any>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic error components
+  error?: React.ComponentType<any>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
+  notFound?: React.ComponentType<any>;
   head?: AnyHeadDefinition;
   loaders?: AnyServerLoader[];
+  preloadChunk?: () => Promise<unknown>;
 }
 
 /**
@@ -357,8 +364,15 @@ export interface RouteManifest {
     component: React.ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
     layout?: React.ComponentType<any>;
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic loading components
+    loading?: React.ComponentType<any>;
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic error components
+    error?: React.ComponentType<any>;
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
+    notFound?: React.ComponentType<any>;
     head?: AnyHeadDefinition;
     loaders?: AnyServerLoader[];
+    preloadChunk?: () => Promise<unknown>;
   }>;
   match: (pathname: string) => MatchedRoute | null;
 }

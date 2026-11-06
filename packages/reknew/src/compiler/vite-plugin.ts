@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { transformServerCode } from './ast-transform';
 import {
+  extractHeadModule,
   generateRouteManifest,
   generateRoutesDeclaration,
   type RouteManifest,
@@ -21,6 +22,27 @@ export interface ClientBoundaryCheckOptions {
 }
 
 const SERVER_MODULE_REGEX = /\.server(?:\.(?:ts|tsx|js|jsx|mjs|cjs))?(?:\?.*)?$/;
+const SUPPORTED_SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+
+function isTransformableRpcModule(id: string, importer: string | undefined): boolean {
+  const cleanId = id.split('?')[0] ?? id;
+  const basePath =
+    cleanId.startsWith('.') && importer ? resolve(dirname(importer), cleanId) : cleanId;
+
+  for (const ext of SUPPORTED_SOURCE_EXTS) {
+    const candidate = `${basePath}${ext}`;
+    if (existsSync(candidate)) {
+      try {
+        const content = readFileSync(candidate, 'utf8');
+        return content.includes('serverLoader') || content.includes('serverAction');
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  return false;
+}
 
 /**
  * Checks whether a module identifier is a Node.js built-in module.
@@ -82,6 +104,9 @@ export function assertClientBoundary(
   }
 
   if (SERVER_MODULE_REGEX.test(id)) {
+    if (isTransformableRpcModule(id, importer)) {
+      return;
+    }
     throw new Error(
       `[reknew] Server-only module "${id}" cannot be imported in client code (imported by ${importer ?? 'unknown'}).`,
     );
@@ -158,6 +183,14 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           syncManifestAndTypes();
         }
         return `export default ${JSON.stringify(currentManifest ?? { version: 1, routes: [] })};`;
+      }
+      if (id.endsWith('?reknew-head')) {
+        const cleanPath = id.slice(0, -'?reknew-head'.length);
+        const fullPath = resolve(projectRoot, cleanPath);
+        if (existsSync(fullPath)) {
+          const rawCode = readFileSync(fullPath, 'utf8');
+          return extractHeadModule(rawCode);
+        }
       }
       return null;
     },
