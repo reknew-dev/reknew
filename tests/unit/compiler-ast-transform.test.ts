@@ -73,4 +73,34 @@ export const articleLoader = serverLoader(async () => ({ ok: true }));
 
     expect(result.code).toBe(input);
   });
+
+  it('transforms serverAction into __createActionProxy with explicit or generated id', () => {
+    const input = `
+import { serverAction } from 'reknew';
+
+export const updatePostAction = serverAction(
+  async ({ id }: { id: string }) => {
+    await db.post.update({ where: { id } });
+    return { success: true };
+  },
+  { id: 'custom_update_action' }
+);
+
+export const deletePostAction = serverAction(async ({ id }: { id: string }) => {
+  await db.post.delete({ where: { id } });
+});
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/actions/post.server.ts',
+      ssr: false,
+    });
+
+    expect(result.code).toContain('__createActionProxy');
+    expect(result.code).not.toContain('serverAction(');
+    expect(result.code).not.toContain('db.post.update');
+    expect(result.code).not.toContain('db.post.delete');
+    expect(result.code).toContain('__createActionProxy("custom_update_action")');
+    expect(result.code).toContain('__createActionProxy("action_deletePostAction_');
+  });
 });
