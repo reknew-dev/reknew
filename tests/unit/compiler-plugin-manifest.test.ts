@@ -9,7 +9,10 @@ describe('Vite plugin manifest & route watcher integration', () => {
   let tempDir: string;
 
   beforeEach(() => {
-    tempDir = join(tmpdir(), `reknew-vite-manifest-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    tempDir = join(
+      tmpdir(),
+      `reknew-vite-manifest-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
     mkdirSync(tempDir, { recursive: true });
   });
 
@@ -31,11 +34,16 @@ describe('Vite plugin manifest & route watcher integration', () => {
 
     writeFileSync(join(appDir, 'layout.tsx'), 'export default function Layout() {}');
     writeFileSync(join(appDir, 'page.tsx'), 'export default function HomePage() {}');
-    writeFileSync(join(appDir, 'posts', '[id]', 'page.tsx'), 'export default function PostPage() {}');
+    writeFileSync(
+      join(appDir, 'posts', '[id]', 'page.tsx'),
+      'export default function PostPage() {}',
+    );
 
     const plugin = reknew();
 
-    const configResolved = plugin.configResolved as ((config: { root: string }) => void) | undefined;
+    const configResolved = plugin.configResolved as
+      | ((config: { root: string }) => void)
+      | undefined;
     expect(typeof configResolved).toBe('function');
     configResolved?.({ root: tempDir });
 
