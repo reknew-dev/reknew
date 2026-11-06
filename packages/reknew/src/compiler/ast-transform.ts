@@ -115,7 +115,9 @@ export function transformServerCode(
 
   const s = new MagicString(code);
   let hasTransformedLoader = false;
+  let hasTransformedAction = false;
   let importServerLoaderSpecifier: { start: number; end: number; localName: string } | null = null;
+  let importServerActionSpecifier: { start: number; end: number; localName: string } | null = null;
   let reknewImportStart = -1;
 
   walkAst(ast, (node, parent) => {
@@ -132,6 +134,12 @@ export function transformServerCode(
               : specifier.imported.value;
           if (importedName === 'serverLoader') {
             importServerLoaderSpecifier = {
+              start: specifier.start,
+              end: specifier.end,
+              localName: specifier.local.name,
+            };
+          } else if (importedName === 'serverAction') {
+            importServerActionSpecifier = {
               start: specifier.start,
               end: specifier.end,
               localName: specifier.local.name,
@@ -165,6 +173,27 @@ export function transformServerCode(
         const replacement = `__createLoaderProxy(${JSON.stringify(id)}, ${JSON.stringify(extracted.meta)})`;
 
         s.overwrite(node.start, node.end, replacement);
+      } else if (calleeName === (importServerActionSpecifier?.localName ?? 'serverAction')) {
+        hasTransformedAction = true;
+        const secondArg = node.arguments[1];
+        const props = extractObjectProperties(secondArg);
+        const explicitId = typeof props.id === 'string' ? props.id : undefined;
+
+        let varName = 'action';
+        if (
+          parent &&
+          parent.type === 'VariableDeclarator' &&
+          parent.id &&
+          parent.id.type === 'Identifier'
+        ) {
+          varName = parent.id.name;
+        }
+
+        const deterministicHash = xxHash64(`${options.id}:${varName}`).slice(0, 8);
+        const id = explicitId ?? `action_${varName}_${deterministicHash}`;
+        const replacement = `__createActionProxy(${JSON.stringify(id)})`;
+
+        s.overwrite(node.start, node.end, replacement);
       }
     }
   });
@@ -180,6 +209,20 @@ export function transformServerCode(
       s.appendLeft(reknewImportStart, "import { __createLoaderProxy } from 'reknew';\n");
     } else {
       s.prepend("import { __createLoaderProxy } from 'reknew';\n");
+    }
+  }
+
+  if (hasTransformedAction) {
+    if (importServerActionSpecifier) {
+      s.overwrite(
+        importServerActionSpecifier.start,
+        importServerActionSpecifier.end,
+        '__createActionProxy',
+      );
+    } else if (reknewImportStart !== -1) {
+      s.appendLeft(reknewImportStart, "import { __createActionProxy } from 'reknew';\n");
+    } else {
+      s.prepend("import { __createActionProxy } from 'reknew';\n");
     }
   }
 
