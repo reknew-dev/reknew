@@ -60,12 +60,24 @@ describe('Route scanner (app/ exclusively)', () => {
 
     writeFileSync(join(appDir, 'posts', 'layout.tsx'), 'export default function PostsLayout() {}');
     writeFileSync(join(appDir, 'posts', 'page.tsx'), 'export default function PostsPage() {}');
-    writeFileSync(join(appDir, 'posts', '[postId]', 'page.tsx'), 'export default function PostDetailPage() {}');
-    writeFileSync(join(appDir, 'posts', '[postId]', 'loading.tsx'), 'export default function PostLoading() {}');
+    writeFileSync(
+      join(appDir, 'posts', '[postId]', 'page.tsx'),
+      'export default function PostDetailPage() {}',
+    );
+    writeFileSync(
+      join(appDir, 'posts', '[postId]', 'loading.tsx'),
+      'export default function PostLoading() {}',
+    );
 
-    writeFileSync(join(appDir, 'blog', '[...slug]', 'page.tsx'), 'export default function BlogCatchAll() {}');
+    writeFileSync(
+      join(appDir, 'blog', '[...slug]', 'page.tsx'),
+      'export default function BlogCatchAll() {}',
+    );
 
-    writeFileSync(join(appDir, '(marketing)', 'about', 'page.tsx'), 'export default function AboutPage() {}');
+    writeFileSync(
+      join(appDir, '(marketing)', 'about', 'page.tsx'),
+      'export default function AboutPage() {}',
+    );
 
     const routes = scanRouteTree(appDir, tempDir);
 
