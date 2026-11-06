@@ -1,7 +1,10 @@
-import type { CSSProperties, ImgHTMLAttributes, Ref } from 'react';
+import type { CSSProperties, ImgHTMLAttributes, Ref, SyntheticEvent } from 'react';
+import { useState } from 'react';
 import { preload } from 'react-dom';
 
-const DEFAULT_BREAKPOINTS = [640, 750, 828, 1080, 1200, 1920, 2048, 3840];
+const DEFAULT_BREAKPOINTS = [384, 640, 750, 1080, 1200, 1920];
+
+export type ImageLoader = (params: { src: string; width: number; quality: number }) => string;
 
 export interface ImageProps
   extends Omit<ImgHTMLAttributes<HTMLImageElement>, 'placeholder' | 'ref'> {
@@ -14,11 +17,20 @@ export interface ImageProps
   placeholder?: 'empty' | 'reuse';
   quality?: number;
   breakpoints?: number[];
+  loader?: 'built-in' | ImageLoader;
   style?: CSSProperties;
   ref?: Ref<HTMLImageElement>;
 }
 
-function buildImageUrl(src: string, width: number, quality: number): string {
+function buildImageUrl(
+  src: string,
+  width: number,
+  quality: number,
+  loader?: 'built-in' | ImageLoader,
+): string {
+  if (typeof loader === 'function') {
+    return loader({ src, width, quality });
+  }
   const separator = src.includes('?') ? '&' : '?';
   return `${src}${separator}w=${width}&q=${quality}`;
 }
@@ -27,6 +39,8 @@ function findReusedImageSource(src: string): string | undefined {
   if (typeof window === 'undefined' || typeof window.performance?.getEntriesByType !== 'function') {
     return undefined;
   }
+
+  window.performance.setResourceTimingBufferSize?.(1000);
 
   const baseSrc = src.split('?')[0] ?? src;
   const entries = window.performance.getEntriesByType('resource');
@@ -51,18 +65,24 @@ export function Image({
   placeholder = 'empty',
   quality = 80,
   breakpoints = DEFAULT_BREAKPOINTS,
+  loader = 'built-in',
   loading: loadingProp,
   decoding: decodingProp,
   style: styleProp,
+  onLoad,
   ref,
   ...restProps
 }: ImageProps) {
+  const [isLoaded, setIsLoaded] = useState(false);
+
   let srcset: string | undefined;
 
   if (sizes) {
-    srcset = breakpoints.map((bp) => `${buildImageUrl(src, bp, quality)} ${bp}w`).join(', ');
+    srcset = breakpoints
+      .map((bp) => `${buildImageUrl(src, bp, quality, loader)} ${bp}w`)
+      .join(', ');
   } else if (typeof width === 'number') {
-    srcset = `${buildImageUrl(src, width, quality)} 1x, ${buildImageUrl(src, width * 2, quality)} 2x`;
+    srcset = `${buildImageUrl(src, width, quality, loader)} 1x, ${buildImageUrl(src, width * 2, quality, loader)} 2x`;
   }
 
   if (priority) {
@@ -79,7 +99,7 @@ export function Image({
   const computedFetchPriority = priority ? 'high' : undefined;
 
   let computedStyle = styleProp;
-  if (placeholder === 'reuse') {
+  if (placeholder === 'reuse' && !isLoaded) {
     const reusedSrc = findReusedImageSource(src);
     if (reusedSrc) {
       computedStyle = {
@@ -89,6 +109,13 @@ export function Image({
       };
     }
   }
+
+  const handleLoad = (event: SyntheticEvent<HTMLImageElement>) => {
+    if (placeholder === 'reuse') {
+      setIsLoaded(true);
+    }
+    onLoad?.(event);
+  };
 
   return (
     <img
@@ -103,6 +130,7 @@ export function Image({
       decoding={computedDecoding}
       fetchPriority={computedFetchPriority}
       style={computedStyle}
+      onLoad={handleLoad}
       {...restProps}
     />
   );
