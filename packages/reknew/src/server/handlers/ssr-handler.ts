@@ -8,6 +8,7 @@ import {
 } from '../../runtime/cache/canonical-json';
 import { renderHeadElements } from '../../runtime/react/head';
 import type { NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
+import { generateWeakEtag } from '../etag';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
 import {
@@ -151,8 +152,22 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
           const normalizedResult = normalizeLoaderData(result);
           const cacheKey = `${loader.id}:${canonicalJson(args)}`;
-          initialCache[cacheKey] = { data: normalizedResult };
-          initialCache[loader.id] = { data: normalizedResult };
+          const jsonStr = canonicalJson(normalizedResult);
+          const etag = generateWeakEtag(jsonStr);
+          const computedTag = loader.options?.cacheTag ? loader.options.cacheTag(args) : undefined;
+          const tags = computedTag ? [computedTag] : [];
+          const serverStaleTime = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 0;
+          const staleTime = loader.options?.staleTime ?? 0;
+
+          const entryMeta = {
+            data: normalizedResult,
+            etag,
+            tags,
+            serverStaleTime,
+            staleTime,
+          };
+          initialCache[cacheKey] = entryMeta;
+          initialCache[loader.id] = entryMeta;
         }
       }
 

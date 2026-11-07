@@ -6,7 +6,17 @@ import { DataCacheContext, type DataCacheContextValue } from './context';
 
 export interface DataCacheProviderProps {
   cache?: DataCache;
-  initialData?: Record<string, { data: unknown; etag?: string; tags?: string[] }>;
+  initialData?: Record<
+    string,
+    {
+      data: unknown;
+      etag?: string;
+      tags?: string[];
+      serverRemainingTtlMs?: number;
+      serverStaleTime?: number;
+      staleTime?: number;
+    }
+  >;
   children?: React.ReactNode;
 }
 
@@ -21,6 +31,8 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
         cache.setEntryData(key, entry.data, {
           etag: entry.etag,
           tags: entry.tags,
+          serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
+          staleTime: entry.staleTime,
         });
       }
     }
