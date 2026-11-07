@@ -243,4 +243,26 @@ describe('DataCache core store', () => {
     cache.setData(dummyLoader, { id: '1' }, (prev) => (prev ? { ...prev, name: 'Updated' } : prev));
     expect(cache.getData(dummyLoader, { id: '1' })).toEqual({ id: '1', name: 'Updated' });
   });
+
+  it('retains inactive entries with SWR (staleAt = 0) instead of deleting them when tags match in applyActionSuccess', () => {
+    const cache = createDataCache();
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '1' });
+    cache.setEntryData(
+      key,
+      { id: '1', name: 'Preserved SWR' },
+      { tags: ['posts-list'], staleTime: 60_000 },
+    );
+
+    const beforeSnapshot = cache.getSnapshot(key);
+    expect(beforeSnapshot.status).toBe('resolved');
+
+    cache.applyActionSuccess({}, ['posts-list']);
+
+    const afterData = cache.getData(dummyLoader, { id: '1' });
+    const afterSnapshot = cache.getSnapshot(key);
+
+    expect(afterData).toEqual({ id: '1', name: 'Preserved SWR' });
+    expect(afterSnapshot.status).toBe('resolved');
+    expect(afterSnapshot.data).toEqual({ id: '1', name: 'Preserved SWR' });
+  });
 });

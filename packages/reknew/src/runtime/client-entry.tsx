@@ -40,12 +40,15 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
                 tags?: string[];
                 scope?: 'public' | 'private';
                 serverRemainingTtlMs?: number;
+                serverStaleTime?: number;
+                staleTime?: number;
               };
               cache.setEntryData(key, entry.data, {
                 etag: entry.etag,
                 tags: entry.tags,
                 scope: entry.scope,
-                serverRemainingTtlMs: entry.serverRemainingTtlMs,
+                serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
+                staleTime: entry.staleTime,
               });
             } else {
               cache.setEntryData(key, value);

@@ -1,4 +1,4 @@
-import { use, useCallback, useContext, useEffect, useSyncExternalStore } from 'react';
+import { use, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import type { ClientLoaderMeta, LoaderClientProxy } from '../../types';
 import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
@@ -25,14 +25,21 @@ export function useLoaderData<TArgs, TData>(
   const cache = useCache();
   const context = useContext(DataCacheContext);
   const cacheKey = cache.getMemoizedKey(loader.id, args);
+  const argsRef = useRef(args);
+  argsRef.current = args;
+
+  const suspendedPromiseRef = useRef<{ key: string; promise: Promise<TData> } | null>(null);
 
   useEffect(() => {
+    if (!cacheKey) {
+      return;
+    }
     return context?.registerActiveLoader(
       loader.id,
-      args,
+      argsRef.current,
       loader as unknown as LoaderClientProxy<unknown, unknown>,
     );
-  }, [context, loader, args]);
+  }, [context, loader, cacheKey]);
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => cache.subscribeKey(cacheKey, onStoreChange),
@@ -43,18 +50,32 @@ export function useLoaderData<TArgs, TData>(
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   useEffect(() => {
-    cache.checkAndRevalidateIfStale(loader, args, cacheKey);
-  }, [cache, loader, cacheKey, args]);
+    cache.checkAndRevalidateIfStale(loader, argsRef.current, cacheKey);
+  }, [cache, loader, cacheKey]);
 
   if (snapshot.status === 'resolved') {
+    if (suspendedPromiseRef.current?.key === cacheKey) {
+      const activePromise = suspendedPromiseRef.current.promise as Promise<TData> & {
+        status?: string;
+        value?: TData;
+      };
+      suspendedPromiseRef.current = null;
+      if (activePromise.status === 'fulfilled') {
+        use(activePromise as Promise<TData>);
+      }
+    }
     return snapshot.data as TData;
   }
 
   if (snapshot.status === 'error') {
+    if (suspendedPromiseRef.current?.key === cacheKey) {
+      suspendedPromiseRef.current = null;
+    }
     throw snapshot.error;
   }
 
-  const promise = cache.getOrCreatePromise<TData>(loader, args, cacheKey);
+  const promise = cache.getOrCreatePromise<TData>(loader, argsRef.current, cacheKey);
+  suspendedPromiseRef.current = { key: cacheKey, promise };
   return use(promise);
 }
 
