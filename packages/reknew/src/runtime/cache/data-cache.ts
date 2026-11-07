@@ -731,12 +731,25 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
 
     if (!effectiveFetcher) {
-      const errPromise = Promise.reject(new Error(`No fetcher configured for ${key}`));
-      return errPromise as Promise<TData>;
+      const err = new Error(`No fetcher configured for ${key}`);
+      const errPromise = Promise.reject(err) as Promise<TData> & {
+        status?: 'pending' | 'fulfilled' | 'rejected';
+        value?: TData;
+        reason?: unknown;
+      };
+      errPromise.status = 'rejected';
+      errPromise.reason = err;
+      return errPromise;
     }
 
     const currentEntry = entries.get(key);
     const loaderScope = loader.options.scope ?? 'private';
+    let reactPromise: Promise<TData> & {
+      status?: 'pending' | 'fulfilled' | 'rejected';
+      value?: TData;
+      reason?: unknown;
+    };
+
     const fetcherPromise = effectiveFetcher(loader.id, args, {
       etag: currentEntry?.etag,
       scope: loaderScope,
@@ -744,6 +757,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       .then((res) => {
         inFlightPromises.delete(key);
         if (res.status === 200 && res.data !== undefined) {
+          const resolvedValue = res.data as TData;
+          reactPromise.status = 'fulfilled';
+          reactPromise.value = resolvedValue;
           setEntryData(key, res.data, {
             etag: res.etag,
             tags: res.tags,
@@ -752,23 +768,38 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             staleTime: loader.options.staleTime,
             gcTime: loader.options.gcTime,
           });
-          return res.data as TData;
+          return resolvedValue;
         }
         if (res.status === 304) {
+          const resolvedValue = currentEntry?.baseData as TData;
+          reactPromise.status = 'fulfilled';
+          reactPromise.value = resolvedValue;
           touchEntry(key, res.serverRemainingTtlMs);
-          return currentEntry?.baseData as TData;
+          return resolvedValue;
         }
-        throw new Error(`Fetcher returned status ${res.status}`);
+        const statusErr = new Error(`Fetcher returned status ${res.status}`);
+        reactPromise.status = 'rejected';
+        reactPromise.reason = statusErr;
+        throw statusErr;
       })
       .catch((err: unknown) => {
         inFlightPromises.delete(key);
         const error = err instanceof Error ? err : new Error(String(err));
+        reactPromise.status = 'rejected';
+        reactPromise.reason = error;
         setEntryError(key, error);
         throw error;
       });
 
-    inFlightPromises.set(key, fetcherPromise);
-    return fetcherPromise as Promise<TData>;
+    reactPromise = fetcherPromise as Promise<TData> & {
+      status?: 'pending' | 'fulfilled' | 'rejected';
+      value?: TData;
+      reason?: unknown;
+    };
+    reactPromise.status = 'pending';
+
+    inFlightPromises.set(key, reactPromise);
+    return reactPromise;
   }
 
   function checkAndRevalidateIfStale<TArgs, TData>(
