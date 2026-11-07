@@ -1,12 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isBuiltin } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
+import {
+  type AnyServerLoader,
+  getAllServerActions,
+  getAllServerLoaders,
+  handleRpcRequest,
+  handleSsr,
+} from '../server';
+import type { AnyHeadDefinition, RouteManifest as RuntimeRouteManifest } from '../types';
 import { transformServerCode } from './ast-transform';
 import {
   extractHeadModule,
   generateRouteManifest,
   generateRoutesDeclaration,
+  matchRoute,
   type RouteManifest,
 } from './manifest-generator';
 
@@ -23,6 +33,62 @@ export interface ClientBoundaryCheckOptions {
 
 const SERVER_MODULE_REGEX = /\.server(?:\.(?:ts|tsx|js|jsx|mjs|cjs))?(?:\?.*)?$/;
 const SUPPORTED_SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+
+async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
+  const protocol = (req.socket as { encrypted?: boolean })?.encrypted ? 'https' : 'http';
+  const host = req.headers.host || 'localhost';
+  const url = new URL(req.url || '/', `${protocol}://${host}`);
+
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const v of value) {
+        headers.append(key, v);
+      }
+    } else {
+      headers.set(key, value);
+    }
+  }
+
+  const method = req.method || 'GET';
+  let body: Uint8Array | undefined;
+  if (method !== 'GET' && method !== 'HEAD') {
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of req) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    }
+    body = Buffer.concat(chunks);
+  }
+
+  return new Request(url.href, {
+    method,
+    headers,
+    body: body ? (body as BodyInit) : undefined,
+  });
+}
+
+async function sendWebResponse(res: ServerResponse, webResponse: Response): Promise<void> {
+  res.statusCode = webResponse.status;
+  res.statusMessage = webResponse.statusText;
+  webResponse.headers.forEach((value, key) => {
+    res.setHeader(key, value);
+  });
+  if (!webResponse.body) {
+    res.end();
+    return;
+  }
+  const reader = webResponse.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(value);
+    }
+  } finally {
+    res.end();
+  }
+}
 
 function isTransformableRpcModule(id: string, importer: string | undefined): boolean {
   const cleanId = id.split('?')[0] ?? id;
@@ -166,10 +232,163 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       server.watcher.on('unlinkDir', (dir) => {
         if (dir.startsWith(appDir)) syncManifestAndTypes();
       });
+
+      server.middlewares.use(async (req, res, next) => {
+        if (!req.url) {
+          return next();
+        }
+
+        if (req.url.startsWith('/_reknew/')) {
+          try {
+            const webReq = await nodeRequestToWebRequest(req);
+            const rpcRes = await handleRpcRequest(webReq, {
+              loaders: Object.fromEntries(getAllServerLoaders()),
+              actions: Object.fromEntries(getAllServerActions()),
+            });
+            if (rpcRes) {
+              await sendWebResponse(res, rpcRes);
+              return;
+            }
+          } catch (err) {
+            return next(err);
+          }
+        }
+
+        const isHtml =
+          (req.method === 'GET' || req.method === 'HEAD') &&
+          (req.headers.accept?.includes('text/html') ||
+            (!req.url.includes('.') && req.headers['sec-fetch-dest'] === 'document') ||
+            req.headers.accept?.includes('*/*'));
+
+        if (!isHtml || req.url.startsWith('/@') || req.url.startsWith('/node_modules/')) {
+          return next();
+        }
+
+        try {
+          const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+          const pathname = url.pathname;
+
+          if (!currentManifest) {
+            syncManifestAndTypes();
+          }
+
+          const matchResult = currentManifest ? matchRoute(currentManifest, pathname) : null;
+          if (!matchResult) {
+            return next();
+          }
+
+          const matchedEntry = matchResult.route;
+          const pageMod = server.ssrLoadModule
+            ? await server.ssrLoadModule(resolve(projectRoot, matchedEntry.pageFile))
+            : {};
+
+          let layoutMod: Record<string, unknown> | null = null;
+          if (server.ssrLoadModule && matchedEntry.layoutFiles.length > 0) {
+            const layoutFile = matchedEntry.layoutFiles[0];
+            if (layoutFile) {
+              layoutMod = await server.ssrLoadModule(resolve(projectRoot, layoutFile));
+            }
+          }
+
+          let loadingMod: Record<string, unknown> | null = null;
+          if (server.ssrLoadModule && matchedEntry.loadingFile) {
+            loadingMod = await server.ssrLoadModule(resolve(projectRoot, matchedEntry.loadingFile));
+          }
+
+          let notFoundMod: Record<string, unknown> | null = null;
+          if (server.ssrLoadModule && matchedEntry.notFoundFile) {
+            notFoundMod = await server.ssrLoadModule(
+              resolve(projectRoot, matchedEntry.notFoundFile),
+            );
+          }
+
+          let errorMod: Record<string, unknown> | null = null;
+          if (server.ssrLoadModule && matchedEntry.errorFile) {
+            errorMod = await server.ssrLoadModule(resolve(projectRoot, matchedEntry.errorFile));
+          }
+
+          const routeLoaders: AnyServerLoader[] = [];
+          const allLoaders = getAllServerLoaders();
+          for (const hoisted of matchedEntry.hoistedLoaders) {
+            if (pageMod[hoisted.loaderName]) {
+              routeLoaders.push(pageMod[hoisted.loaderName] as AnyServerLoader);
+            } else {
+              for (const [id, loader] of allLoaders) {
+                if (id.includes(hoisted.loaderName)) {
+                  routeLoaders.push(loader);
+                  break;
+                }
+              }
+            }
+          }
+
+          const headDef = pageMod.head as AnyHeadDefinition | undefined;
+
+          const runtimeManifest = {
+            routes: [
+              {
+                id: matchedEntry.id,
+                pattern: matchedEntry.pattern,
+                component: pageMod.default as React.ComponentType<unknown>,
+                layout: layoutMod?.default as React.ComponentType<unknown> | undefined,
+                loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
+                notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
+                error: errorMod?.default as React.ComponentType<unknown> | undefined,
+                loaders: routeLoaders,
+                head: headDef,
+              },
+            ],
+            match: (p: string) => {
+              const m = currentManifest ? matchRoute(currentManifest, p) : null;
+              if (m && m.route.id === matchedEntry.id) {
+                return {
+                  id: matchedEntry.id,
+                  pattern: matchedEntry.pattern,
+                  params: m.params,
+                  component: pageMod.default as React.ComponentType<unknown>,
+                  layout: layoutMod?.default as React.ComponentType<unknown> | undefined,
+                  loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
+                  notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
+                  error: errorMod?.default as React.ComponentType<unknown> | undefined,
+                  loaders: routeLoaders,
+                  head: headDef,
+                };
+              }
+              return null;
+            },
+          };
+
+          const webReq = await nodeRequestToWebRequest(req);
+          const ssrResponse = await handleSsr(webReq, {
+            manifest: runtimeManifest as unknown as RuntimeRouteManifest,
+            bootstrapModules: ['/@id/virtual:reknew/client-entry'],
+          });
+
+          const htmlText = await ssrResponse.text();
+          const transformedHtml = server.transformIndexHtml
+            ? await server.transformIndexHtml(req.url, htmlText)
+            : htmlText;
+
+          res.statusCode = ssrResponse.status;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.end(transformedHtml);
+        } catch (err) {
+          if (server.ssrFixStacktrace && err instanceof Error) {
+            server.ssrFixStacktrace(err);
+          }
+          return next(err);
+        }
+      });
     },
     resolveId(source, importer, resolveOptions) {
       if (source === 'virtual:reknew/manifest') {
         return '\0virtual:reknew/manifest';
+      }
+      if (source === 'virtual:reknew/client-entry') {
+        return '\0virtual:reknew/client-entry';
+      }
+      if (source === 'virtual:reknew/routes') {
+        return '\0virtual:reknew/routes';
       }
       const isSsr = resolveOptions?.ssr ?? false;
       if (!isSsr && importer) {
@@ -183,6 +402,131 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           syncManifestAndTypes();
         }
         return `export default ${JSON.stringify(currentManifest ?? { version: 1, routes: [] })};`;
+      }
+      if (id === '\0virtual:reknew/client-entry') {
+        return `import React from 'react';
+import { hydrateRoot } from 'react-dom/client';
+import { RouterRoot, DataCacheProvider } from 'reknew';
+import manifest from 'virtual:reknew/routes';
+
+async function bootstrap() {
+  const matched = manifest.match(window.location.pathname);
+  if (matched && typeof matched.preload === 'function') {
+    try {
+      await matched.preload();
+    } catch {}
+  }
+
+  let initialCache = {};
+  try {
+    const el = document.getElementById('__REKNEW_CACHE__');
+    if (el && el.textContent) {
+      initialCache = JSON.parse(el.textContent);
+    }
+  } catch (e) {
+    console.error('[reknew] Failed to parse initial cache:', e);
+  }
+
+  const rootEl = document.getElementById('root');
+  if (rootEl) {
+    hydrateRoot(
+      rootEl,
+      React.createElement(
+        DataCacheProvider,
+        { initialData: initialCache },
+        React.createElement(RouterRoot, {
+          manifest,
+          initialPath: window.location.pathname,
+        })
+      )
+    );
+  }
+}
+
+bootstrap();
+`;
+      }
+      if (id === '\0virtual:reknew/routes') {
+        if (!currentManifest) {
+          syncManifestAndTypes();
+        }
+        const routes = currentManifest?.routes ?? [];
+        const routeEntries: string[] = [];
+
+        for (const route of routes) {
+          const pageImport = `lazy(() => import('/${route.pageFile}'))`;
+          const layoutImport = route.layoutFiles[0]
+            ? `lazy(() => import('/${route.layoutFiles[0]}'))`
+            : 'undefined';
+          const loadingImport = route.loadingFile
+            ? `lazy(() => import('/${route.loadingFile}'))`
+            : 'undefined';
+          const errorImport = route.errorFile
+            ? `lazy(() => import('/${route.errorFile}'))`
+            : 'undefined';
+          const notFoundImport = route.notFoundFile
+            ? `lazy(() => import('/${route.notFoundFile}'))`
+            : 'undefined';
+
+          const preloadFiles = [
+            `import('/${route.pageFile}')`,
+            route.layoutFiles[0] ? `import('/${route.layoutFiles[0]}')` : null,
+            route.loadingFile ? `import('/${route.loadingFile}')` : null,
+          ].filter(Boolean);
+
+          routeEntries.push(`  {
+    id: ${JSON.stringify(route.id)},
+    pattern: ${JSON.stringify(route.pattern)},
+    paramNames: ${JSON.stringify(route.paramNames)},
+    component: ${pageImport},
+    layout: ${layoutImport},
+    loading: ${loadingImport},
+    error: ${errorImport},
+    notFound: ${notFoundImport},
+    preload: () => Promise.all([${preloadFiles.join(', ')}]),
+  }`);
+        }
+
+        return `import { lazy } from 'react';
+
+const routes = [
+${routeEntries.join(',\n')}
+];
+
+function match(pathname) {
+  const normalized = pathname.startsWith('/') ? pathname : '/' + pathname;
+  for (const r of routes) {
+    const reg = new RegExp(r.pattern);
+    const m = reg.exec(normalized);
+    if (m) {
+      const params = {};
+      for (let i = 0; i < r.paramNames.length; i++) {
+        const key = r.paramNames[i];
+        if (key && m[i + 1] !== undefined) {
+          params[key] = m[i + 1];
+        }
+      }
+      return {
+        id: r.id,
+        pattern: r.pattern,
+        params,
+        component: r.component,
+        layout: r.layout,
+        loading: r.loading,
+        error: r.error,
+        notFound: r.notFound,
+        preload: r.preload,
+      };
+    }
+  }
+  return null;
+}
+
+export default {
+  routes,
+  match,
+};
+`;
       }
       if (id.endsWith('?reknew-head')) {
         const cleanPath = id.slice(0, -'?reknew-head'.length);

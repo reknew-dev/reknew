@@ -36,6 +36,22 @@ function ThrowingCacheConsumer() {
   return <div>hello</div>;
 }
 
+const defaultBrowserAction = __createActionProxy<{ count: number }, { updated: boolean }>(
+  'action_test_123',
+);
+
+function BrowserActionTester() {
+  const { execute, data } = useAction(defaultBrowserAction);
+  return (
+    <div>
+      <button type="button" onClick={() => execute({ count: 5 })}>
+        Run Action
+      </button>
+      <span>result:{String(data?.updated)}</span>
+    </div>
+  );
+}
+
 function HasCacheConsumer() {
   const c = useCache();
   return <div>hasCache:{String(Boolean(c))}</div>;
@@ -401,24 +417,10 @@ describe('React runtime hooks & DataCacheProvider', () => {
       ),
     );
 
-    const defaultAction = __createActionProxy<{ count: number }, { updated: boolean }>('action_test_123');
-
-    function ActionTester() {
-      const { execute, data } = useAction(defaultAction);
-      return (
-        <div>
-          <button type="button" onClick={() => execute({ count: 5 })}>
-            Run Action
-          </button>
-          <span>result:{String(data?.updated)}</span>
-        </div>
-      );
-    }
-
     const cache = createDataCache();
     render(
       <DataCacheProvider cache={cache}>
-        <ActionTester />
+        <BrowserActionTester />
       </DataCacheProvider>,
     );
 
