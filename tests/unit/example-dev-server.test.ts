@@ -1,8 +1,20 @@
+import { execSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createServer } from 'vite';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 describe('Vite dev server SSR integration for example projects', () => {
+  beforeAll(() => {
+    const distVite = resolve(__dirname, '../../packages/reknew/dist/vite.js');
+    if (!existsSync(distVite)) {
+      execSync('pnpm --filter reknew build', {
+        cwd: resolve(__dirname, '../..'),
+        stdio: 'ignore',
+      });
+    }
+  });
+
   it('serves basic-blog root and dynamic post pages via SSR with 200 OK', async () => {
     const root = resolve(__dirname, '../../examples/basic-blog');
     const server = await createServer({
