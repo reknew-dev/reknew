@@ -231,4 +231,20 @@ describe('DataCache core store', () => {
 
     expect(fetcher).toHaveBeenCalled();
   });
+
+  it('ignores updater returning undefined in setData without wiping or corrupting existing entry', () => {
+    const cache = createDataCache();
+    cache.setData(dummyLoader, { id: '1' }, (prev) =>
+      prev ? { ...prev, name: 'Updated' } : prev,
+    );
+    expect(cache.getData(dummyLoader, { id: '1' })).toBeUndefined();
+
+    cache.setData(dummyLoader, { id: '1' }, { id: '1', name: 'Initial' });
+    expect(cache.getData(dummyLoader, { id: '1' })).toEqual({ id: '1', name: 'Initial' });
+
+    cache.setData(dummyLoader, { id: '1' }, (prev) =>
+      prev ? { ...prev, name: 'Updated' } : prev,
+    );
+    expect(cache.getData(dummyLoader, { id: '1' })).toEqual({ id: '1', name: 'Updated' });
+  });
 });

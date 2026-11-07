@@ -23,7 +23,7 @@ describe('createHead and renderHeadElements', () => {
 
     const head = createHead(
       postLoader,
-      ({ params }) => ({ id: params.id ?? '' }),
+      ({ params }) => ({ id: params.id }),
       ({ data, params }) => ({
         title: `${data.title} | Blog`,
         meta: [
@@ -71,6 +71,32 @@ describe('createHead and renderHeadElements', () => {
     expect(html).toContain(
       '<link rel="preload" as="image" href="/images/cover.jpg" fetchpriority="high"/>',
     );
+  });
+
+  it('supports 2-argument overload inferring arguments directly or for parameterless loaders', async () => {
+    const listLoader = serverLoader(
+      async () => {
+        return [{ id: '1', title: 'Post 1' }];
+      },
+      {
+        id: 'listLoader',
+        scope: 'public',
+      },
+    );
+
+    const head = createHead(listLoader, ({ data }) => ({
+      title: `Latest: ${data.length} items`,
+    }));
+
+    expect(head.loader).toBe(listLoader);
+    expect(typeof head.resolve).toBe('function');
+
+    const metadata = await head.resolve({
+      data: [{ id: '1', title: 'Post 1' }],
+      params: {},
+      searchParams: new URLSearchParams(),
+    });
+    expect(metadata.title).toBe('Latest: 1 items');
   });
 
   it('creates static/params-only head definition without server loader', async () => {
