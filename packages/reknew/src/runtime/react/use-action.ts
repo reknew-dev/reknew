@@ -49,7 +49,10 @@ export function useAction<TArgs, TResult>(
   const [error, setError] = useState<Error | undefined>(undefined);
 
   const execute = useCallback(
-    async (args: TArgs): Promise<TResult> => {
+    async (
+      ...callArgs: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]
+    ): Promise<TResult> => {
+      const args = callArgs[0] as TArgs;
       setIsPending(true);
       setError(undefined);
 
