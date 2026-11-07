@@ -123,4 +123,77 @@ export function Button() {
     );
     expect(nodeModulesResult).toBeNull();
   });
+
+  it('attaches SSR and RPC middleware in configureServer hook', async () => {
+    const plugin = reknew();
+    // biome-ignore lint/suspicious/noExplicitAny: mock middlewares array
+    const mockMiddlewares: Array<(req: any, res: any, next: (err?: any) => void) => void> = [];
+    const mockServer = {
+      middlewares: {
+        // biome-ignore lint/suspicious/noExplicitAny: mock use
+        use: (fn: any) => mockMiddlewares.push(fn),
+      },
+      watcher: {
+        on: () => {},
+      },
+    };
+
+    // biome-ignore lint/suspicious/noExplicitAny: mock ViteDevServer
+    (plugin.configureServer as any)?.(mockServer);
+
+    expect(mockMiddlewares.length).toBeGreaterThan(0);
+
+    // biome-ignore lint/suspicious/noExplicitAny: resolveId hook
+    const resolveId = plugin.resolveId as any;
+    expect(resolveId('virtual:reknew/client-entry')).toBe('\0virtual:reknew/client-entry');
+    expect(resolveId('virtual:reknew/routes')).toBe('\0virtual:reknew/routes');
+
+    // biome-ignore lint/suspicious/noExplicitAny: load hook
+    const load = plugin.load as any;
+    const clientEntryCode = load('\0virtual:reknew/client-entry');
+    expect(clientEntryCode).toContain('hydrateRoot');
+    expect(clientEntryCode).toContain('RouterRoot');
+
+    const routesCode = load('\0virtual:reknew/routes');
+    expect(routesCode).toContain('export default');
+    expect(routesCode).toContain('match(');
+
+    const middleware = mockMiddlewares[0];
+    expect(middleware).toBeDefined();
+
+    const headersWritten: Record<string, string> = {};
+    let writtenBody = '';
+    const mockRes = {
+      statusCode: 200,
+      statusMessage: 'OK',
+      setHeader: (k: string, v: string) => {
+        headersWritten[k.toLowerCase()] = v;
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: mock chunk
+      write: (chunk: any) => {
+        writtenBody += chunk.toString();
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: mock chunk
+      end: (finalChunk?: any) => {
+        if (finalChunk) writtenBody += finalChunk.toString();
+      },
+    };
+
+    let nextCalled = false;
+    await middleware?.(
+      {
+        url: '/_reknew/loader/unknown_loader?k=v',
+        method: 'GET',
+        headers: { host: 'localhost:5173' },
+      },
+      mockRes,
+      () => {
+        nextCalled = true;
+      },
+    );
+
+    expect(mockRes.statusCode).toBe(404);
+    expect(nextCalled).toBe(false);
+    expect(writtenBody).toBeDefined();
+  });
 });

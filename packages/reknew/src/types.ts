@@ -97,7 +97,7 @@ export interface ClientLoaderMeta {
 export interface LoaderClientProxy<TArgs = unknown, TData = unknown> {
   readonly id: string;
   readonly options: ClientLoaderMeta;
-  read(args: TArgs): TData;
+  read(...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): TData;
 }
 
 /**
@@ -108,7 +108,7 @@ export interface ServerLoader<TArgs = unknown, TData = unknown> {
   readonly id: string;
   readonly scope: 'public' | 'private';
   readonly options: LoaderOptions<TArgs>;
-  read(args: TArgs): TData;
+  read(...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): TData;
 }
 
 /**
@@ -117,6 +117,23 @@ export interface ServerLoader<TArgs = unknown, TData = unknown> {
 export type Loader<TArgs = unknown, TData = unknown> =
   | LoaderClientProxy<TArgs, TData>
   | ServerLoader<TArgs, TData>;
+
+/**
+ * Extracts argument type from a loader.
+ */
+export type LoaderArgs<TLoader> = TLoader extends Loader<infer TArgs, unknown> ? TArgs : never;
+
+/**
+ * Extracts data type from a loader.
+ */
+export type LoaderData<TLoader> = TLoader extends Loader<unknown, infer TData> ? TData : never;
+
+/**
+ * Infers route params record typed against loader args keys.
+ */
+export type InferRouteParams<TArgs> = [TArgs] extends [Record<string, unknown>]
+  ? { [K in keyof TArgs & string]: string } & Record<string, string>
+  : Record<string, string>;
 
 /**
  * Options for declaring a server action.
@@ -130,14 +147,14 @@ export interface ServerActionOptions<TArgs = unknown> {
  * Server-side action function with metadata.
  */
 export interface ServerAction<TArgs = unknown, TResult = unknown> {
-  (args: TArgs): Promise<TResult>;
+  (...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): Promise<TResult>;
   readonly id: string;
   readonly schema?: Schema<TArgs>;
 }
 
 export interface ActionClientProxy<TArgs = unknown, TResult = unknown> {
   readonly id: string;
-  (args: TArgs): Promise<TResult>;
+  (...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): Promise<TResult>;
 }
 
 export interface UseActionOptions<TArgs = unknown, TResult = unknown> {
@@ -147,7 +164,7 @@ export interface UseActionOptions<TArgs = unknown, TResult = unknown> {
 }
 
 export interface UseActionResult<TArgs = unknown, TResult = unknown> {
-  execute: (args: TArgs) => Promise<TResult>;
+  execute: (...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]) => Promise<TResult>;
   isPending: boolean;
   data: TResult | undefined;
   error: Error | undefined;
@@ -179,7 +196,7 @@ export interface CacheClient {
   setData<TArgs, TData>(
     loader: Loader<TArgs, TData>,
     args: TArgs,
-    updater: TData | ((prev: TData | undefined) => TData),
+    updater: NoInfer<TData> | ((prev: NoInfer<TData> | undefined) => NoInfer<TData> | undefined),
   ): void;
   fetch<TArgs, TData>(
     loader: Loader<TArgs, TData>,
@@ -317,10 +334,10 @@ export interface HeadMetadata {
  */
 export interface HeadDefinition<TArgs = unknown, TData = unknown> {
   loader?: ServerLoader<TArgs, TData>;
-  getArgs?: (context: { params: Record<string, string>; searchParams: URLSearchParams }) => TArgs;
+  getArgs?: (context: { params: InferRouteParams<TArgs>; searchParams: URLSearchParams }) => TArgs;
   resolve: (context: {
     data?: TData;
-    params: Record<string, string>;
+    params: InferRouteParams<TArgs>;
     searchParams: URLSearchParams;
   }) => HeadMetadata | Promise<HeadMetadata>;
 }

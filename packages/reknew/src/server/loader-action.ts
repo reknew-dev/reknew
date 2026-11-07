@@ -9,16 +9,70 @@ import type {
   ServerActionOptions,
   ServerLoader,
 } from '../types';
-import {
-  getRequestContext,
-  type RequestContextData,
-  runWithRequestContext,
-} from './request-context';
+import type { RequestContextData } from './request-context';
 
 export type { ServerAction, ServerActionOptions, ServerLoader };
 
 let loaderCounter = 0;
 let actionCounter = 0;
+
+type RequestContextRunner = <T>(ctx: RequestContextData, fn: () => T | Promise<T>) => Promise<T>;
+
+const globalRegistry = globalThis as unknown as {
+  __REKNEW_LOADERS__?: Map<string, ServerLoader<unknown, unknown>>;
+  __REKNEW_ACTIONS__?: Map<string, ServerAction<unknown, unknown>>;
+  __REKNEW_CTX_GETTER__?: () => RequestContextData | undefined;
+  __REKNEW_CTX_RUNNER__?: RequestContextRunner;
+};
+
+if (!globalRegistry.__REKNEW_LOADERS__) {
+  globalRegistry.__REKNEW_LOADERS__ = new Map();
+}
+const serverLoadersById = globalRegistry.__REKNEW_LOADERS__;
+
+if (!globalRegistry.__REKNEW_ACTIONS__) {
+  globalRegistry.__REKNEW_ACTIONS__ = new Map();
+}
+const serverActionsById = globalRegistry.__REKNEW_ACTIONS__;
+
+export function setRequestContextGetter(getter: () => RequestContextData | undefined): void {
+  globalRegistry.__REKNEW_CTX_GETTER__ = getter;
+}
+
+export function setRequestContextRunner(runner: RequestContextRunner): void {
+  globalRegistry.__REKNEW_CTX_RUNNER__ = runner;
+}
+
+export function getRequestContext(): RequestContextData | undefined {
+  return globalRegistry.__REKNEW_CTX_GETTER__?.();
+}
+
+export function runWithRequestContext<T>(
+  ctx: RequestContextData,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  const runner = globalRegistry.__REKNEW_CTX_RUNNER__;
+  if (runner) {
+    return runner(ctx, fn);
+  }
+  return Promise.resolve(fn());
+}
+
+export function getServerLoaderById(id: string): ServerLoader<unknown, unknown> | undefined {
+  return serverLoadersById.get(id);
+}
+
+export function getAllServerLoaders(): Map<string, ServerLoader<unknown, unknown>> {
+  return new Map(serverLoadersById);
+}
+
+export function getServerActionById(id: string): ServerAction<unknown, unknown> | undefined {
+  return serverActionsById.get(id);
+}
+
+export function getAllServerActions(): Map<string, ServerAction<unknown, unknown>> {
+  return new Map(serverActionsById);
+}
 
 export function createTag<TArgs extends unknown[]>(
   tagGen: (...args: TArgs) => string,
@@ -123,6 +177,8 @@ export function serverLoader<TArgs, TData>(
     enumerable: true,
   });
 
+  serverLoadersById.set(id, loaderFn as unknown as ServerLoader<unknown, unknown>);
+
   return loaderFn as unknown as ServerLoader<TArgs, TData>;
 }
 
@@ -148,6 +204,8 @@ export function serverAction<TArgs, TResult>(
     writable: false,
     enumerable: true,
   });
+
+  serverActionsById.set(id, actionFn as unknown as ServerAction<unknown, unknown>);
 
   return actionFn as unknown as ServerAction<TArgs, TResult>;
 }

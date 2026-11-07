@@ -13,5 +13,6 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
   treeshake: true,
-  splitting: true,
+  splitting: false,
+  external: ['reknew', 'react', 'react-dom'],
 });

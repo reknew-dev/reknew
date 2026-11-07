@@ -59,7 +59,7 @@ export const userProfileLoader = serverLoader(async () => {
     expect(result.code).toContain('"revalidateOnFocus":true');
   });
 
-  it('leaves source code unchanged when ssr is true', () => {
+  it('preserves function bodies and options while injecting deterministic id when ssr is true', () => {
     const input = `
 import { serverLoader } from 'reknew';
 
@@ -71,7 +71,8 @@ export const articleLoader = serverLoader(async () => ({ ok: true }));
       ssr: true,
     });
 
-    expect(result.code).toBe(input);
+    expect(result.code).toContain('async () => ({ ok: true })');
+    expect(result.code).toContain('id: "loader_articleLoader_');
   });
 
   it('transforms serverAction into __createActionProxy with explicit or generated id', () => {
@@ -144,5 +145,38 @@ export const clientUtil = () => clientHelper('ready');
     expect(result.code).not.toContain('marked');
     expect(result.code).not.toContain('zod');
     expect(result.code).not.toContain('serverHelper');
+  });
+
+  it('injects identical deterministic loader and action IDs in ssr mode', () => {
+    const input = `
+import { serverLoader, serverAction } from 'reknew';
+
+export const articleLoader = serverLoader(async ({ id }: { id: string }) => {
+  return { id };
+});
+
+export const updateAction = serverAction(async ({ id }: { id: string }) => {
+  return { ok: true };
+});
+`;
+
+    const clientResult = transformServerCode(input, {
+      id: '/src/entities/article/model/article.server.ts',
+      ssr: false,
+    });
+
+    const ssrResult = transformServerCode(input, {
+      id: '/src/entities/article/model/article.server.ts',
+      ssr: true,
+    });
+
+    const loaderClientMatch = clientResult.code.match(/__createLoaderProxy\("([^"]+)"/);
+    const actionClientMatch = clientResult.code.match(/__createActionProxy\("([^"]+)"/);
+
+    expect(loaderClientMatch?.[1]).toBeDefined();
+    expect(actionClientMatch?.[1]).toBeDefined();
+
+    expect(ssrResult.code).toContain(`id: "${loaderClientMatch?.[1]}"`);
+    expect(ssrResult.code).toContain(`id: "${actionClientMatch?.[1]}"`);
   });
 });

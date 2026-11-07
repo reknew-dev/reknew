@@ -199,9 +199,7 @@ export function transformServerCode(
   code: string,
   options: TransformServerCodeOptions,
 ): TransformResult {
-  if (options.ssr) {
-    return { code };
-  }
+  const isSsr = Boolean(options.ssr);
 
   const ast = parse(code, {
     sourceType: 'module',
@@ -209,6 +207,54 @@ export function transformServerCode(
   });
 
   const s = new MagicString(code);
+
+  if (isSsr) {
+    let hasModifiedSsr = false;
+    walkAst(ast, (node, parent) => {
+      if (node.type === 'CallExpression') {
+        const callee = node.callee;
+        const calleeName = callee.type === 'Identifier' ? callee.name : null;
+
+        if (calleeName === 'serverLoader' || calleeName === 'serverAction') {
+          let varName = calleeName === 'serverLoader' ? 'loader' : 'action';
+          if (
+            parent &&
+            parent.type === 'VariableDeclarator' &&
+            parent.id &&
+            parent.id.type === 'Identifier'
+          ) {
+            varName = parent.id.name;
+          }
+
+          const deterministicHash = xxHash64(`${options.id}:${varName}`).slice(0, 8);
+          const prefix = calleeName === 'serverLoader' ? 'loader' : 'action';
+          const deterministicId = `${prefix}_${varName}_${deterministicHash}`;
+
+          const secondArg = node.arguments[1];
+          if (!secondArg) {
+            s.appendRight(node.arguments[0].end, `, { id: ${JSON.stringify(deterministicId)} }`);
+            hasModifiedSsr = true;
+          } else if (secondArg.type === 'ObjectExpression') {
+            const props = extractObjectProperties(secondArg);
+            if (!props.id) {
+              s.appendRight(secondArg.start + 1, ` id: ${JSON.stringify(deterministicId)},`);
+              hasModifiedSsr = true;
+            }
+          }
+        }
+      }
+    });
+
+    if (hasModifiedSsr) {
+      return {
+        code: s.toString(),
+        map: s.generateMap({ hires: true }),
+      };
+    }
+
+    return { code };
+  }
+
   let hasTransformedLoader = false;
   let hasTransformedAction = false;
   const serverImports = {

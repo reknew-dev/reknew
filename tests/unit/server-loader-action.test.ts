@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createTag,
+  getServerActionById,
+  getServerLoaderById,
   invalidate,
   notFound,
   redirect,
@@ -141,5 +143,18 @@ describe('serverLoader, serverAction, and server control helpers', () => {
     expect(notFoundRes).toEqual({
       $type: 'notFound',
     });
+  });
+
+  it('registers created serverLoader and serverAction in global server registry', () => {
+    const loader = serverLoader(async () => 'registered', {
+      id: 'regLoader',
+      scope: 'public',
+    });
+    const action = serverAction(async () => ({ done: true }), {
+      id: 'regAction',
+    });
+
+    expect(getServerLoaderById('regLoader')).toBe(loader);
+    expect(getServerActionById('regAction')).toBe(action);
   });
 });

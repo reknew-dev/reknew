@@ -1,12 +1,12 @@
 import React from 'react';
 import { renderToReadableStream } from 'react-dom/server';
+import { DataCacheProvider, RouterRoot } from 'reknew';
 import {
   canonicalJson,
   normalizeLoaderData,
   safeJsonSerialize,
 } from '../../runtime/cache/canonical-json';
 import { renderHeadElements } from '../../runtime/react/head';
-import { DataCacheProvider } from '../../runtime/react/provider';
 import type { NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
@@ -150,27 +150,19 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
 
           const normalizedResult = normalizeLoaderData(result);
-          const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
+          const cacheKey = `${loader.id}:${canonicalJson(args)}`;
           initialCache[cacheKey] = { data: normalizedResult };
+          initialCache[loader.id] = { data: normalizedResult };
         }
-      }
-
-      let contentElement = React.createElement(matchedRoute.component, {
-        params: matchedRoute.params,
-      });
-
-      if (matchedRoute.layout) {
-        contentElement = React.createElement(
-          matchedRoute.layout,
-          { params: matchedRoute.params },
-          contentElement,
-        );
       }
 
       const appTree = React.createElement(
         DataCacheProvider,
         { initialData: initialCache },
-        contentElement,
+        React.createElement(RouterRoot, {
+          manifest: options.manifest,
+          initialPath: url.pathname,
+        }),
       );
 
       const reactStream = await renderToReadableStream(appTree, {
