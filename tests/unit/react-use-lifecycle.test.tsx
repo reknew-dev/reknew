@@ -124,7 +124,11 @@ describe('React 19 use() lifecycle and useLoaderData integrity', () => {
       gcTime: 300000,
     });
 
-    const promise = cache.getOrCreatePromise(testLoader, { id: '42' }) as Promise<{
+    const promise = cache.getOrCreatePromise(
+      testLoader,
+      { id: '42' },
+      'test_loader_thenable:{"id":"42"}',
+    ) as Promise<{
       id: string;
     }> & {
       status?: string;

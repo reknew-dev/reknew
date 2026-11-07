@@ -154,8 +154,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           const cacheKey = `${loader.id}:${canonicalJson(args)}`;
           const jsonStr = canonicalJson(normalizedResult);
           const etag = generateWeakEtag(jsonStr);
-          const computedTag = loader.options?.cacheTag ? loader.options.cacheTag(args) : undefined;
-          const tags = computedTag ? [computedTag] : [];
+          const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
           const serverStaleTime = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 0;
           const staleTime = loader.options?.staleTime ?? 0;
 

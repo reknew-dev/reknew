@@ -3,9 +3,7 @@ import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
 
 describe('virtual:reknew/routes preloadable lazy and manifest generation', () => {
   it('generates createPreloadableLazy, deduplicated wrappers, preloadChunk, and loaders wiring', () => {
-    const plugin = reknew({
-      root: process.cwd(),
-    });
+    const plugin = reknew();
 
     const load = plugin.load as (id: string) => string | null;
     const routesCode = load('\0virtual:reknew/routes');

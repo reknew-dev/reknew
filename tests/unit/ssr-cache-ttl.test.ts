@@ -12,7 +12,7 @@ describe('SSR initialCache TTL and metadata preservation', () => {
       scope: 'public',
       staleTime: 45000,
       serverStaleTime: 60000,
-      cacheTag: () => 'posts-tag' as CacheTag,
+      cacheTag: () => ['posts-tag' as CacheTag],
     });
 
     const routeItem = {

@@ -3,9 +3,7 @@ import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
 
 describe('Vite root-relative RPC resolution and dev server preloading', () => {
   it('allows root-relative server module when it contains serverLoader without throwing client boundary error', () => {
-    const plugin = reknew({
-      root: process.cwd(),
-    });
+    const plugin = reknew();
 
     const resolveId = plugin.resolveId as (
       source: string,

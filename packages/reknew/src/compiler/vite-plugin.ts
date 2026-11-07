@@ -516,8 +516,8 @@ bootstrap();
           ].filter(Boolean);
 
           const clientLoaders = (route.hoistedLoaders ?? []).map((l) => ({
-            id: l.id,
-            options: { scope: l.scope ?? 'public' },
+            id: l.loaderName,
+            options: { scope: 'public' },
           }));
 
           routeEntries.push(`  {

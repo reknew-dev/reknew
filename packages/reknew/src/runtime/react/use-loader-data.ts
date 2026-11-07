@@ -61,7 +61,7 @@ export function useLoaderData<TArgs, TData>(
       };
       suspendedPromiseRef.current = null;
       if (activePromise.status === 'fulfilled') {
-        use(activePromise);
+        use(activePromise as Promise<TData>);
       }
     }
     return snapshot.data as TData;
