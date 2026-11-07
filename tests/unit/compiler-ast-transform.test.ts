@@ -145,4 +145,37 @@ export const clientUtil = () => clientHelper('ready');
     expect(result.code).not.toContain('zod');
     expect(result.code).not.toContain('serverHelper');
   });
+
+  it('injects identical deterministic loader and action IDs in ssr mode', () => {
+    const input = `
+import { serverLoader, serverAction } from 'reknew';
+
+export const articleLoader = serverLoader(async ({ id }: { id: string }) => {
+  return { id };
+});
+
+export const updateAction = serverAction(async ({ id }: { id: string }) => {
+  return { ok: true };
+});
+`;
+
+    const clientResult = transformServerCode(input, {
+      id: '/src/entities/article/model/article.server.ts',
+      ssr: false,
+    });
+
+    const ssrResult = transformServerCode(input, {
+      id: '/src/entities/article/model/article.server.ts',
+      ssr: true,
+    });
+
+    const loaderClientMatch = clientResult.code.match(/__createLoaderProxy\("([^"]+)"/);
+    const actionClientMatch = clientResult.code.match(/__createActionProxy\("([^"]+)"/);
+
+    expect(loaderClientMatch?.[1]).toBeDefined();
+    expect(actionClientMatch?.[1]).toBeDefined();
+
+    expect(ssrResult.code).toContain(`id: "${loaderClientMatch?.[1]}"`);
+    expect(ssrResult.code).toContain(`id: "${actionClientMatch?.[1]}"`);
+  });
 });

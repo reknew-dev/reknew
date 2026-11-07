@@ -142,4 +142,22 @@ describe('serverLoader, serverAction, and server control helpers', () => {
       $type: 'notFound',
     });
   });
+
+  it('registers created serverLoader and serverAction in global server registry', () => {
+    const loader = serverLoader(async () => 'registered', {
+      id: 'regLoader',
+      scope: 'public',
+    });
+    const action = serverAction(async () => ({ done: true }), {
+      id: 'regAction',
+    });
+
+    const {
+      getServerLoaderById,
+      getServerActionById,
+    } = require('../../packages/reknew/src/server/loader-action');
+
+    expect(getServerLoaderById('regLoader')).toBe(loader);
+    expect(getServerActionById('regAction')).toBe(action);
+  });
 });
