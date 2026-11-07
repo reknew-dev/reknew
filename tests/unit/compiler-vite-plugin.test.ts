@@ -123,4 +123,22 @@ export function Button() {
     );
     expect(nodeModulesResult).toBeNull();
   });
+
+  it('attaches SSR and RPC middleware in configureServer hook', () => {
+    const plugin = reknew();
+    const mockMiddlewares: Array<(req: any, res: any, next: () => void) => void> = [];
+    const mockServer = {
+      middlewares: {
+        use: (fn: any) => mockMiddlewares.push(fn),
+      },
+      watcher: {
+        on: () => {},
+      },
+    };
+
+    // biome-ignore lint/suspicious/noExplicitAny: mock ViteDevServer
+    (plugin.configureServer as any)?.(mockServer);
+
+    expect(mockMiddlewares.length).toBeGreaterThan(0);
+  });
 });
