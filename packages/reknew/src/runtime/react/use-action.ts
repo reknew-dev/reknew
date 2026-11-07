@@ -15,25 +15,51 @@ type ActionExecutor<TArgs, TResult> = (payload: {
   activeLoaders: Array<{ loaderId: string; args: unknown }>;
 }) => Promise<ActionResponsePayload<TResult> | TResult>;
 
+async function defaultBrowserActionExecutor<TArgs, TResult>(
+  actionId: string,
+  payload: {
+    args: TArgs;
+    activeLoaders: Array<{ loaderId: string; args: unknown }>;
+  },
+): Promise<ActionResponsePayload<TResult>> {
+  const url = `/_reknew/action/${encodeURIComponent(actionId)}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Reknew-Request': '1',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Action failed with status ${response.status}: ${errorText}`);
+  }
+
+  return (await response.json()) as ActionResponsePayload<TResult>;
+}
+
 export function __createActionProxy<TArgs, TResult>(
   id: string,
   executor?: ActionExecutor<TArgs, TResult>,
 ): ActionClientProxy<TArgs, TResult> {
-  const callable = (async (args: TArgs) => {
-    if (executor) {
-      const response = await executor({ args, activeLoaders: [] });
-      if (response && typeof response === 'object' && 'actionResult' in response) {
-        return (response as ActionResponsePayload<TResult>).actionResult as TResult;
-      }
-      return response as TResult;
+  const effectiveExecutor =
+    executor ?? ((payload) => defaultBrowserActionExecutor<TArgs, TResult>(id, payload));
+
+  const callable = (async (
+    ...callArgs: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]
+  ) => {
+    const args = callArgs[0] as TArgs;
+    const response = await effectiveExecutor({ args, activeLoaders: [] });
+    if (response && typeof response === 'object' && 'actionResult' in response) {
+      return (response as ActionResponsePayload<TResult>).actionResult as TResult;
     }
-    return args as unknown as TResult;
+    return response as TResult;
   }) as ActionClientProxy<TArgs, TResult>;
 
   Object.defineProperty(callable, 'id', { value: id, writable: false });
-  if (executor) {
-    Object.defineProperty(callable, '__executor', { value: executor, writable: false });
-  }
+  Object.defineProperty(callable, '__executor', { value: effectiveExecutor, writable: false });
 
   return callable;
 }
