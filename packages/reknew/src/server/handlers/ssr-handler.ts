@@ -1,13 +1,12 @@
 import React from 'react';
 import { renderToReadableStream } from 'react-dom/server';
+import { DataCacheProvider, RouterRoot } from 'reknew';
 import {
   canonicalJson,
   normalizeLoaderData,
   safeJsonSerialize,
 } from '../../runtime/cache/canonical-json';
 import { renderHeadElements } from '../../runtime/react/head';
-import { DataCacheProvider } from '../../runtime/react/provider';
-import { RouterRoot } from '../../runtime/react/router';
 import type { NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
@@ -151,8 +150,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
 
           const normalizedResult = normalizeLoaderData(result);
-          const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
+          const cacheKey = `${loader.id}:${canonicalJson(args)}`;
           initialCache[cacheKey] = { data: normalizedResult };
+          initialCache[loader.id] = { data: normalizedResult };
         }
       }
 

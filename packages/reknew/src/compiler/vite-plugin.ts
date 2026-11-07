@@ -238,12 +238,20 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           return next();
         }
 
+        const serverRuntime = server.ssrLoadModule
+          ? await server.ssrLoadModule('reknew/server')
+          : null;
+        const effectiveHandleRpc = serverRuntime?.handleRpcRequest ?? handleRpcRequest;
+        const effectiveGetAllLoaders = serverRuntime?.getAllServerLoaders ?? getAllServerLoaders;
+        const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
+        const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
+
         if (req.url.startsWith('/_reknew/')) {
           try {
             const webReq = await nodeRequestToWebRequest(req);
-            const rpcRes = await handleRpcRequest(webReq, {
-              loaders: Object.fromEntries(getAllServerLoaders()),
-              actions: Object.fromEntries(getAllServerActions()),
+            const rpcRes = await effectiveHandleRpc(webReq, {
+              loaders: Object.fromEntries(effectiveGetAllLoaders()),
+              actions: Object.fromEntries(effectiveGetAllActions()),
             });
             if (rpcRes) {
               await sendWebResponse(res, rpcRes);
@@ -308,7 +316,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
 
           const routeLoaders: AnyServerLoader[] = [];
-          const allLoaders = getAllServerLoaders();
+          const allLoaders = effectiveGetAllLoaders();
           for (const hoisted of matchedEntry.hoistedLoaders) {
             if (pageMod[hoisted.loaderName]) {
               routeLoaders.push(pageMod[hoisted.loaderName] as AnyServerLoader);
@@ -323,6 +331,16 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
 
           const headDef = pageMod.head as AnyHeadDefinition | undefined;
+          if (headDef?.loader) {
+            const headLoaderId = headDef.loader.id;
+            const alreadyIn = routeLoaders.some((l) => l.id === headLoaderId);
+            if (!alreadyIn) {
+              const found = allLoaders.get(headLoaderId);
+              if (found) {
+                routeLoaders.push(found);
+              }
+            }
+          }
 
           const runtimeManifest = {
             routes: [
@@ -359,7 +377,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           };
 
           const webReq = await nodeRequestToWebRequest(req);
-          const ssrResponse = await handleSsr(webReq, {
+          const ssrResponse = await effectiveHandleSsr(webReq, {
             manifest: runtimeManifest as unknown as RuntimeRouteManifest,
             bootstrapModules: ['/@id/virtual:reknew/client-entry'],
           });
@@ -542,11 +560,22 @@ export default {
       const isSsr = Boolean(
         typeof transformOptions === 'boolean' ? transformOptions : transformOptions?.ssr,
       );
-      if (isSsr) {
+
+      if (id.includes('node_modules')) {
         return null;
       }
 
-      if (id.includes('node_modules')) {
+      if (isSsr) {
+        if (code.includes('serverLoader') || code.includes('serverAction')) {
+          const result = transformServerCode(code, { id, ssr: true });
+          if (result.code === code) {
+            return null;
+          }
+          return {
+            code: result.code,
+            map: result.map,
+          };
+        }
         return null;
       }
 

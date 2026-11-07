@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { canonicalJson } from '../runtime/cache/canonical-json';
+import { setRequestContextGetter, setRequestContextRunner } from './loader-action';
 
 export class PublicLoaderSecurityError extends Error {
   constructor(message: string) {
@@ -30,6 +31,7 @@ export interface RequestContextData {
 }
 
 const storage = new AsyncLocalStorage<RequestContextData>();
+setRequestContextGetter(() => storage.getStore());
 
 interface CachedResponseData {
   body: ArrayBuffer;
@@ -44,6 +46,7 @@ export function runWithRequestContext<T>(
 ): Promise<T> {
   return storage.run(context, () => Promise.resolve(fn()));
 }
+setRequestContextRunner(runWithRequestContext);
 
 export function getRequestContext(): RequestContextData | undefined {
   return storage.getStore();

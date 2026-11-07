@@ -9,19 +9,54 @@ import type {
   ServerActionOptions,
   ServerLoader,
 } from '../types';
-import {
-  getRequestContext,
-  type RequestContextData,
-  runWithRequestContext,
-} from './request-context';
+import type { RequestContextData } from './request-context';
 
 export type { ServerAction, ServerActionOptions, ServerLoader };
 
 let loaderCounter = 0;
 let actionCounter = 0;
 
-const serverLoadersById = new Map<string, ServerLoader<unknown, unknown>>();
-const serverActionsById = new Map<string, ServerAction<unknown, unknown>>();
+type RequestContextRunner = <T>(ctx: RequestContextData, fn: () => T | Promise<T>) => Promise<T>;
+
+const globalRegistry = globalThis as unknown as {
+  __REKNEW_LOADERS__?: Map<string, ServerLoader<unknown, unknown>>;
+  __REKNEW_ACTIONS__?: Map<string, ServerAction<unknown, unknown>>;
+  __REKNEW_CTX_GETTER__?: () => RequestContextData | undefined;
+  __REKNEW_CTX_RUNNER__?: RequestContextRunner;
+};
+
+if (!globalRegistry.__REKNEW_LOADERS__) {
+  globalRegistry.__REKNEW_LOADERS__ = new Map();
+}
+const serverLoadersById = globalRegistry.__REKNEW_LOADERS__;
+
+if (!globalRegistry.__REKNEW_ACTIONS__) {
+  globalRegistry.__REKNEW_ACTIONS__ = new Map();
+}
+const serverActionsById = globalRegistry.__REKNEW_ACTIONS__;
+
+export function setRequestContextGetter(getter: () => RequestContextData | undefined): void {
+  globalRegistry.__REKNEW_CTX_GETTER__ = getter;
+}
+
+export function setRequestContextRunner(runner: RequestContextRunner): void {
+  globalRegistry.__REKNEW_CTX_RUNNER__ = runner;
+}
+
+export function getRequestContext(): RequestContextData | undefined {
+  return globalRegistry.__REKNEW_CTX_GETTER__?.();
+}
+
+export function runWithRequestContext<T>(
+  ctx: RequestContextData,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  const runner = globalRegistry.__REKNEW_CTX_RUNNER__;
+  if (runner) {
+    return runner(ctx, fn);
+  }
+  return Promise.resolve(fn());
+}
 
 export function getServerLoaderById(id: string): ServerLoader<unknown, unknown> | undefined {
   return serverLoadersById.get(id);
