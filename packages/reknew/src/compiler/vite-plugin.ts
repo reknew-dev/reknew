@@ -29,6 +29,7 @@ export interface ReknewPluginOptions {
 export interface ClientBoundaryCheckOptions {
   ssr?: boolean;
   serverOnlyPackages?: string[];
+  projectRoot?: string;
 }
 
 const SERVER_MODULE_REGEX = /\.server(?:\.(?:ts|tsx|js|jsx|mjs|cjs))?(?:\?.*)?$/;
@@ -90,10 +91,18 @@ async function sendWebResponse(res: ServerResponse, webResponse: Response): Prom
   }
 }
 
-function isTransformableRpcModule(id: string, importer: string | undefined): boolean {
+function isTransformableRpcModule(
+  id: string,
+  importer: string | undefined,
+  projectRoot?: string,
+): boolean {
   const cleanId = id.split('?')[0] ?? id;
-  const basePath =
+  let basePath =
     cleanId.startsWith('.') && importer ? resolve(dirname(importer), cleanId) : cleanId;
+
+  if (cleanId.startsWith('/') && projectRoot && !existsSync(cleanId)) {
+    basePath = resolve(projectRoot, cleanId.slice(1));
+  }
 
   for (const ext of SUPPORTED_SOURCE_EXTS) {
     const candidate = `${basePath}${ext}`;
@@ -170,7 +179,7 @@ export function assertClientBoundary(
   }
 
   if (SERVER_MODULE_REGEX.test(id)) {
-    if (isTransformableRpcModule(id, importer)) {
+    if (isTransformableRpcModule(id, importer, options.projectRoot)) {
       return;
     }
     throw new Error(
@@ -248,6 +257,16 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
 
         if (req.url.startsWith('/_reknew/')) {
           try {
+            if (server.ssrLoadModule && currentManifest) {
+              for (const r of currentManifest.routes) {
+                if (r.pageFile) {
+                  await server.ssrLoadModule(resolve(projectRoot, r.pageFile)).catch(() => {});
+                }
+                for (const lf of r.layoutFiles) {
+                  await server.ssrLoadModule(resolve(projectRoot, lf)).catch(() => {});
+                }
+              }
+            }
             const webReq = await nodeRequestToWebRequest(req);
             const rpcRes = await effectiveHandleRpc(webReq, {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
@@ -410,7 +429,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       }
       const isSsr = resolveOptions?.ssr ?? false;
       if (!isSsr && importer) {
-        assertClientBoundary(source, importer, { ssr: isSsr, serverOnlyPackages });
+        assertClientBoundary(source, importer, {
+          ssr: isSsr,
+          serverOnlyPackages,
+          projectRoot,
+        });
       }
       return null;
     },
