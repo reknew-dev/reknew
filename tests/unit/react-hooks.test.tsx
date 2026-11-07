@@ -385,4 +385,60 @@ describe('React runtime hooks & DataCacheProvider', () => {
 
     expect(cache.getSnapshot<{ id: string; likes: number }>(postKey).data?.likes).toBe(10);
   });
+
+  it('uses default browser action executor calling POST /_reknew/action/:id when no executor is passed', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          actionResult: { updated: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    );
+
+    const defaultAction = __createActionProxy<{ count: number }, { updated: boolean }>('action_test_123');
+
+    function ActionTester() {
+      const { execute, data } = useAction(defaultAction);
+      return (
+        <div>
+          <button type="button" onClick={() => execute({ count: 5 })}>
+            Run Action
+          </button>
+          <span>result:{String(data?.updated)}</span>
+        </div>
+      );
+    }
+
+    const cache = createDataCache();
+    render(
+      <DataCacheProvider cache={cache}>
+        <ActionTester />
+      </DataCacheProvider>,
+    );
+
+    const btn = screen.getByRole('button', { name: 'Run Action' });
+    await act(async () => {
+      btn.click();
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/_reknew/action/action_test_123',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'X-Reknew-Request': '1',
+        }),
+      }),
+    );
+    expect(screen.getByText('result:true')).toBeDefined();
+
+    fetchSpy.mockRestore();
+  });
 });
