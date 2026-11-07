@@ -472,40 +472,90 @@ bootstrap();
         const routeEntries: string[] = [];
 
         for (const route of routes) {
-          const pageImport = `lazy(() => import('/${route.pageFile}'))`;
-          const layoutImport = route.layoutFiles[0]
-            ? `lazy(() => import('/${route.layoutFiles[0]}'))`
+          const pageRef = `getPreloadableComponent(${JSON.stringify(route.pageFile)})`;
+          const layoutRef = route.layoutFiles[0]
+            ? `getPreloadableComponent(${JSON.stringify(route.layoutFiles[0])})`
             : 'undefined';
-          const loadingImport = route.loadingFile
-            ? `lazy(() => import('/${route.loadingFile}'))`
+          const loadingRef = route.loadingFile
+            ? `getPreloadableComponent(${JSON.stringify(route.loadingFile)})`
             : 'undefined';
-          const errorImport = route.errorFile
-            ? `lazy(() => import('/${route.errorFile}'))`
+          const errorRef = route.errorFile
+            ? `getPreloadableComponent(${JSON.stringify(route.errorFile)})`
             : 'undefined';
-          const notFoundImport = route.notFoundFile
-            ? `lazy(() => import('/${route.notFoundFile}'))`
+          const notFoundRef = route.notFoundFile
+            ? `getPreloadableComponent(${JSON.stringify(route.notFoundFile)})`
             : 'undefined';
 
-          const preloadFiles = [
-            `import('/${route.pageFile}')`,
-            route.layoutFiles[0] ? `import('/${route.layoutFiles[0]}')` : null,
-            route.loadingFile ? `import('/${route.loadingFile}')` : null,
+          const chunkComponents = [
+            pageRef,
+            layoutRef !== 'undefined' ? layoutRef : null,
+            loadingRef !== 'undefined' ? loadingRef : null,
           ].filter(Boolean);
+
+          const clientLoaders = (route.hoistedLoaders ?? []).map((l) => ({
+            id: l.id,
+            options: { scope: l.scope ?? 'public' },
+          }));
 
           routeEntries.push(`  {
     id: ${JSON.stringify(route.id)},
     pattern: ${JSON.stringify(route.pattern)},
     paramNames: ${JSON.stringify(route.paramNames)},
-    component: ${pageImport},
-    layout: ${layoutImport},
-    loading: ${loadingImport},
-    error: ${errorImport},
-    notFound: ${notFoundImport},
-    preload: () => Promise.all([${preloadFiles.join(', ')}]),
+    component: ${pageRef},
+    layout: ${layoutRef},
+    loading: ${loadingRef},
+    error: ${errorRef},
+    notFound: ${notFoundRef},
+    loaders: ${JSON.stringify(clientLoaders)},
+    head: null,
+    preloadChunk: () => Promise.all([${chunkComponents.map((c) => `${c}?.preload?.()`).join(', ')}].filter(Boolean)),
+    preload: function() { return this.preloadChunk(); },
   }`);
         }
 
         return `import { lazy } from 'react';
+
+function createPreloadableLazy(importer) {
+  let resolvedMod = null;
+  let inFlightPromise = null;
+
+  function load() {
+    if (resolvedMod) return Promise.resolve(resolvedMod);
+    if (!inFlightPromise) {
+      inFlightPromise = importer().then((mod) => {
+        resolvedMod = mod;
+        return mod;
+      });
+    }
+    return inFlightPromise;
+  }
+
+  const LazyComp = lazy(() => {
+    if (resolvedMod) {
+      return {
+        status: 'fulfilled',
+        value: resolvedMod,
+        then(fn) {
+          fn(resolvedMod);
+          return this;
+        },
+      };
+    }
+    return load();
+  });
+
+  LazyComp.preload = load;
+  return LazyComp;
+}
+
+const componentCache = new Map();
+function getPreloadableComponent(filePath) {
+  if (!filePath) return undefined;
+  if (!componentCache.has(filePath)) {
+    componentCache.set(filePath, createPreloadableLazy(() => import('/' + filePath)));
+  }
+  return componentCache.get(filePath);
+}
 
 const routes = [
 ${routeEntries.join(',\n')}
@@ -533,7 +583,10 @@ function match(pathname) {
         loading: r.loading,
         error: r.error,
         notFound: r.notFound,
-        preload: r.preload,
+        loaders: r.loaders,
+        head: r.head,
+        preloadChunk: r.preloadChunk,
+        preload: r.preloadChunk,
       };
     }
   }
