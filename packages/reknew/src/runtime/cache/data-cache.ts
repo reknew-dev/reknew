@@ -13,6 +13,7 @@ import type {
 
 export type { DataCache } from '../../types';
 
+import { createBatchScheduler } from './batch-scheduler';
 import { canonicalJson } from './canonical-json';
 
 const PENDING_SNAPSHOT: CacheSnapshot<undefined> = Object.freeze({
@@ -21,6 +22,44 @@ const PENDING_SNAPSHOT: CacheSnapshot<undefined> = Object.freeze({
   error: undefined,
   revision: 0,
 });
+
+async function defaultPublicFetcher(
+  loaderId: string,
+  args: unknown,
+  opts: { etag?: string },
+): Promise<{
+  data?: unknown;
+  etag?: string;
+  tags?: string[];
+  serverRemainingTtlMs?: number;
+  status: number;
+}> {
+  const url = `/_reknew/loader/${encodeURIComponent(loaderId)}?args=${encodeURIComponent(canonicalJson(args))}`;
+  const headers = new Headers();
+  if (opts.etag) {
+    headers.set('If-None-Match', opts.etag);
+  }
+  const response = await globalThis.fetch(url, { headers });
+  if (response.status === 304) {
+    return { status: 304 };
+  }
+  if (!response.ok) {
+    throw new Error(`Loader fetch failed: ${response.status}`);
+  }
+  const payload = (await response.json()) as {
+    data: unknown;
+    etag?: string;
+    tags?: string[];
+    serverStaleTime?: number;
+  };
+  return {
+    data: payload.data,
+    etag: payload.etag,
+    tags: payload.tags,
+    serverRemainingTtlMs: payload.serverStaleTime,
+    status: 200,
+  };
+}
 
 export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const maxInactiveEntries = options.maxInactiveEntries ?? 50;
@@ -36,6 +75,44 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
   const inactiveKeys: CacheKey[] = [];
   let overlayIdCounter = 0;
+
+  const defaultBatchScheduler = createBatchScheduler(
+    async (items) => {
+      const response = await globalThis.fetch('/_reknew/private-batch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Reknew-Request': '1',
+        },
+        body: JSON.stringify({ loaders: items }),
+      });
+      if (!response.ok) {
+        throw new Error(`Private batch request failed: ${response.status}`);
+      }
+      return await response.json();
+    },
+    { delayMs: 4 },
+  );
+
+  const effectiveFetcher =
+    options.fetcher ??
+    (typeof globalThis.fetch === 'function'
+      ? async (loaderId, args, opts) => {
+          if (opts.scope === 'public') {
+            return await defaultPublicFetcher(loaderId, args, opts);
+          }
+          const item = {
+            loaderId,
+            args,
+            etag: opts.etag,
+          };
+          const data = await defaultBatchScheduler.schedule(item);
+          return {
+            data,
+            status: 200,
+          };
+        }
+      : undefined);
 
   function getMemoizedKey(loaderId: string, args: unknown): CacheKey {
     const memo = memoizedKeys.get(loaderId);
@@ -480,11 +557,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         if (entry.tags.includes(tag)) {
           entry.staleAt = 0;
           const subs = subscribersByKey.get(key);
-          if (subs && subs.size > 0 && options.fetcher) {
+          if (subs && subs.size > 0 && effectiveFetcher) {
             const separatorIdx = key.indexOf(':');
             const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
-            const promise = options
-              .fetcher(loaderId, args, { etag: entry.etag, scope: entry.scope })
+            const promise = effectiveFetcher(loaderId, args, {
+              etag: entry.etag,
+              scope: entry.scope,
+            })
               .then((res) => {
                 if (res.status === 200 && res.data !== undefined) {
                   setEntryData(key, res.data, {
@@ -513,9 +592,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       if (entry) {
         entry.staleAt = 0;
         const subs = subscribersByKey.get(key);
-        if (subs && subs.size > 0 && options.fetcher) {
-          const promise = options
-            .fetcher(loader.id, args, { etag: entry.etag, scope: entry.scope })
+        if (subs && subs.size > 0 && effectiveFetcher) {
+          const promise = effectiveFetcher(loader.id, args, {
+            etag: entry.etag,
+            scope: entry.scope,
+          })
             .then((res) => {
               if (res.status === 200 && res.data !== undefined) {
                 setEntryData(key, res.data, {
@@ -649,18 +730,17 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       return existing as Promise<TData>;
     }
 
-    if (!options.fetcher) {
+    if (!effectiveFetcher) {
       const errPromise = Promise.reject(new Error(`No fetcher configured for ${key}`));
       return errPromise as Promise<TData>;
     }
 
     const currentEntry = entries.get(key);
     const loaderScope = loader.options.scope ?? 'private';
-    const fetcherPromise = options
-      .fetcher(loader.id, args, {
-        etag: currentEntry?.etag,
-        scope: loaderScope,
-      })
+    const fetcherPromise = effectiveFetcher(loader.id, args, {
+      etag: currentEntry?.etag,
+      scope: loaderScope,
+    })
       .then((res) => {
         inFlightPromises.delete(key);
         if (res.status === 200 && res.data !== undefined) {
