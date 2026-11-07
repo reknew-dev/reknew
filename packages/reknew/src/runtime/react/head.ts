@@ -1,4 +1,4 @@
-import type { HeadDefinition, HeadMetadata, ServerLoader } from '../../types';
+import type { HeadDefinition, HeadMetadata, InferRouteParams, ServerLoader } from '../../types';
 
 export function escapeHtml(str: string): string {
   return str
@@ -50,10 +50,18 @@ export function renderHeadElements(metadata: HeadMetadata): string {
  */
 export function createHead<TArgs, TData>(
   loader: ServerLoader<TArgs, TData>,
-  getArgs: (context: { params: Record<string, string>; searchParams: URLSearchParams }) => TArgs,
+  getArgs: (context: { params: InferRouteParams<TArgs>; searchParams: URLSearchParams }) => TArgs,
   resolve: (context: {
     data: TData;
-    params: Record<string, string>;
+    params: InferRouteParams<TArgs>;
+    searchParams: URLSearchParams;
+  }) => HeadMetadata | Promise<HeadMetadata>,
+): HeadDefinition<TArgs, TData>;
+export function createHead<TArgs, TData>(
+  loader: ServerLoader<TArgs, TData>,
+  resolve: (context: {
+    data: TData;
+    params: InferRouteParams<TArgs>;
     searchParams: URLSearchParams;
   }) => HeadMetadata | Promise<HeadMetadata>,
 ): HeadDefinition<TArgs, TData>;
@@ -70,6 +78,15 @@ export function createHead(...args: any[]): HeadDefinition<any, any> {
     return {
       loader: loader as ServerLoader<unknown, unknown>,
       getArgs,
+      resolve,
+    };
+  }
+
+  if (args.length === 2 && typeof args[0] === 'function' && typeof args[1] === 'function') {
+    const [loader, resolve] = args;
+    return {
+      loader: loader as ServerLoader<unknown, unknown>,
+      getArgs: ({ params }: { params: unknown }) => params,
       resolve,
     };
   }

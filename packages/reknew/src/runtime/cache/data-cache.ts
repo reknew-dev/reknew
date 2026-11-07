@@ -621,15 +621,18 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   function setData<TArgs, TData>(
     loader: Loader<TArgs, TData>,
     args: TArgs,
-    updater: TData | ((prev: TData | undefined) => TData),
+    updater: NoInfer<TData> | ((prev: NoInfer<TData> | undefined) => NoInfer<TData> | undefined),
   ): void {
     const key = getMemoizedKey(loader.id, args);
     const prevData = getData(loader, args);
     const nextData =
       typeof updater === 'function'
-        ? (updater as (prev: TData | undefined) => TData)(prevData)
+        ? (updater as (prev: TData | undefined) => TData | undefined)(prevData)
         : updater;
-    setEntryData(key, nextData, {
+    if (nextData === undefined && prevData === undefined) {
+      return;
+    }
+    setEntryData(key, nextData as TData, {
       scope: loader.options.scope,
       staleTime: loader.options.staleTime,
       gcTime: loader.options.gcTime,
