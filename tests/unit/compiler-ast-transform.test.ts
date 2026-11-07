@@ -59,7 +59,7 @@ export const userProfileLoader = serverLoader(async () => {
     expect(result.code).toContain('"revalidateOnFocus":true');
   });
 
-  it('leaves source code unchanged when ssr is true', () => {
+  it('preserves function bodies and options while injecting deterministic id when ssr is true', () => {
     const input = `
 import { serverLoader } from 'reknew';
 
@@ -71,7 +71,8 @@ export const articleLoader = serverLoader(async () => ({ ok: true }));
       ssr: true,
     });
 
-    expect(result.code).toBe(input);
+    expect(result.code).toContain('async () => ({ ok: true })');
+    expect(result.code).toContain('id: "loader_articleLoader_');
   });
 
   it('transforms serverAction into __createActionProxy with explicit or generated id', () => {

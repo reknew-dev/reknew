@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createTag,
+  getServerActionById,
+  getServerLoaderById,
   invalidate,
   notFound,
   redirect,
@@ -151,11 +153,6 @@ describe('serverLoader, serverAction, and server control helpers', () => {
     const action = serverAction(async () => ({ done: true }), {
       id: 'regAction',
     });
-
-    const {
-      getServerLoaderById,
-      getServerActionById,
-    } = require('../../packages/reknew/src/server/loader-action');
 
     expect(getServerLoaderById('regLoader')).toBe(loader);
     expect(getServerActionById('regAction')).toBe(action);

@@ -7,6 +7,7 @@ import {
 } from '../../runtime/cache/canonical-json';
 import { renderHeadElements } from '../../runtime/react/head';
 import { DataCacheProvider } from '../../runtime/react/provider';
+import { RouterRoot } from '../../runtime/react/router';
 import type { NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
@@ -155,22 +156,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         }
       }
 
-      let contentElement = React.createElement(matchedRoute.component, {
-        params: matchedRoute.params,
-      });
-
-      if (matchedRoute.layout) {
-        contentElement = React.createElement(
-          matchedRoute.layout,
-          { params: matchedRoute.params },
-          contentElement,
-        );
-      }
-
       const appTree = React.createElement(
         DataCacheProvider,
         { initialData: initialCache },
-        contentElement,
+        React.createElement(RouterRoot, {
+          manifest: options.manifest,
+          initialPath: url.pathname,
+        }),
       );
 
       const reactStream = await renderToReadableStream(appTree, {

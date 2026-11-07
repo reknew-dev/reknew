@@ -33,6 +33,10 @@ export {
 } from './handlers/ssr-handler';
 export {
   createTag,
+  getAllServerActions,
+  getAllServerLoaders,
+  getServerActionById,
+  getServerLoaderById,
   invalidate,
   notFound,
   redirect,

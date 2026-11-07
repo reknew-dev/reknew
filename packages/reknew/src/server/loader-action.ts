@@ -20,6 +20,25 @@ export type { ServerAction, ServerActionOptions, ServerLoader };
 let loaderCounter = 0;
 let actionCounter = 0;
 
+const serverLoadersById = new Map<string, ServerLoader<unknown, unknown>>();
+const serverActionsById = new Map<string, ServerAction<unknown, unknown>>();
+
+export function getServerLoaderById(id: string): ServerLoader<unknown, unknown> | undefined {
+  return serverLoadersById.get(id);
+}
+
+export function getAllServerLoaders(): Map<string, ServerLoader<unknown, unknown>> {
+  return new Map(serverLoadersById);
+}
+
+export function getServerActionById(id: string): ServerAction<unknown, unknown> | undefined {
+  return serverActionsById.get(id);
+}
+
+export function getAllServerActions(): Map<string, ServerAction<unknown, unknown>> {
+  return new Map(serverActionsById);
+}
+
 export function createTag<TArgs extends unknown[]>(
   tagGen: (...args: TArgs) => string,
 ): (...args: TArgs) => CacheTag {
@@ -123,6 +142,8 @@ export function serverLoader<TArgs, TData>(
     enumerable: true,
   });
 
+  serverLoadersById.set(id, loaderFn as unknown as ServerLoader<unknown, unknown>);
+
   return loaderFn as unknown as ServerLoader<TArgs, TData>;
 }
 
@@ -148,6 +169,8 @@ export function serverAction<TArgs, TResult>(
     writable: false,
     enumerable: true,
   });
+
+  serverActionsById.set(id, actionFn as unknown as ServerAction<unknown, unknown>);
 
   return actionFn as unknown as ServerAction<TArgs, TResult>;
 }
