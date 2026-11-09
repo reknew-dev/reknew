@@ -1,0 +1,421 @@
+import type React from 'react';
+import { describe, expect, it } from 'vitest';
+import { createHead } from '../../packages/reknew/src/index';
+import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
+import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import type { RouteManifest } from '../../packages/reknew/src/types';
+
+const ArticleTag = createTag((id: string) => `article:${id}`);
+
+function PublicArticlePage({ id }: { id: string }) {
+  return (
+    <div>
+      <h1 id="title">Article Title {id}</h1>
+      <p id="body">Article Content</p>
+    </div>
+  );
+}
+
+function PrivateAccountPage() {
+  return (
+    <div>
+      <h1 id="account">Secret Account</h1>
+    </div>
+  );
+}
+
+function StaticAboutPage() {
+  return (
+    <div>
+      <h1>About Reknew</h1>
+    </div>
+  );
+}
+
+describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
+  it('caches pure public route HTML on initial SSR and serves cached HTML with dynamic CSP nonce on repeat request', async () => {
+    let loaderCallCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const articleLoader = serverLoader(
+      async ({ id }: { id: string }) => {
+        loaderCallCount++;
+        return {
+          id,
+          title: `Article ${id}`,
+          content: 'Hello World',
+        };
+      },
+      {
+        id: 'articleLoader',
+        scope: 'public',
+        schema: { parse: (d: { id: string }) => d },
+        cacheTag: ({ id }) => [ArticleTag(id)],
+        serverStaleTime: 120_000,
+      },
+    );
+
+    const headDef = createHead(
+      articleLoader,
+      ({ params }) => ({ id: params.id ?? '1' }),
+      ({ data }) => ({
+        title: `${data.title} | Blog`,
+      }),
+    );
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'articleRoute',
+          pattern: '/posts/:id',
+          component: PublicArticlePage as React.ComponentType<Record<string, unknown>>,
+          head: headDef,
+          loaders: [articleLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname.startsWith('/posts/')) {
+          const id = pathname.replace('/posts/', '');
+          const route = this.routes[0];
+          if (route) {
+            return {
+              ...route,
+              params: { id },
+            };
+          }
+        }
+        return null;
+      },
+    };
+
+    const req1 = new Request('https://example.com/posts/42');
+    const res1 = await handleSsr(req1, {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res1.status).toBe(200);
+    expect(loaderCallCount).toBe(1);
+
+    const csp1 = res1.headers.get('Content-Security-Policy');
+    const nonce1Match = csp1?.match(/'nonce-([A-Za-z0-9+/=]+)'/);
+    expect(nonce1Match).toBeTruthy();
+    const nonce1 = nonce1Match ? nonce1Match[1] : '';
+
+    const cacheControl1 = res1.headers.get('Cache-Control');
+    expect(cacheControl1).toBe('public, max-age=0, s-maxage=120, stale-while-revalidate=60');
+    expect(res1.headers.get('Cache-Tag')).toBe('article:42');
+
+    const etag1 = res1.headers.get('ETag');
+    expect(etag1).toBeTruthy();
+    expect(etag1).toMatch(/^W\/"[a-f0-9]{16}"$/);
+
+    const html1 = await res1.text();
+    expect(html1).toContain('<title>Article 42 | Blog</title>');
+    expect(html1).toContain(`nonce="${nonce1}"`);
+    expect(html1).not.toContain('__REKNEW_NONCE__');
+
+    const cachedEntry = await memoryCache.get('html:/posts/42');
+    expect(cachedEntry).not.toBeNull();
+    expect(cachedEntry?.jsonPayload).toContain('__REKNEW_NONCE__');
+    expect(cachedEntry?.etag).toBe(etag1);
+    expect(cachedEntry?.tags).toEqual(['article:42']);
+
+    const req2 = new Request('https://example.com/posts/42');
+    const res2 = await handleSsr(req2, {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res2.status).toBe(200);
+    expect(loaderCallCount).toBe(1);
+
+    const csp2 = res2.headers.get('Content-Security-Policy');
+    const nonce2Match = csp2?.match(/'nonce-([A-Za-z0-9+/=]+)'/);
+    expect(nonce2Match).toBeTruthy();
+    const nonce2 = nonce2Match ? nonce2Match[1] : '';
+    expect(nonce2).not.toBe(nonce1);
+
+    expect(res2.headers.get('Cache-Control')).toBe(
+      'public, max-age=0, s-maxage=120, stale-while-revalidate=60',
+    );
+    expect(res2.headers.get('Cache-Tag')).toBe('article:42');
+    expect(res2.headers.get('ETag')).toBe(etag1);
+
+    const html2 = await res2.text();
+    expect(html2).toContain('<title>Article 42 | Blog</title>');
+    expect(html2).toContain(`nonce="${nonce2}"`);
+    expect(html2).not.toContain(`nonce="${nonce1}"`);
+    expect(html2).not.toContain('__REKNEW_NONCE__');
+  });
+
+  it('returns 304 Not Modified when If-None-Match matches cached HTML ETag', async () => {
+    const memoryCache = createServerMemoryCache();
+
+    const loader = serverLoader(async () => ({ message: 'ok' }), {
+      id: 'simpleLoader',
+      scope: 'public',
+      schema: { parse: (d) => d },
+      serverStaleTime: 60_000,
+    });
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'simpleRoute',
+          pattern: '/simple',
+          component: StaticAboutPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [loader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/simple') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const initialRes = await handleSsr(new Request('https://example.com/simple'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(initialRes.status).toBe(200);
+    const etag = initialRes.headers.get('ETag');
+    expect(etag).toBeTruthy();
+
+    const notModifiedRes = await handleSsr(
+      new Request('https://example.com/simple', {
+        headers: { 'If-None-Match': etag ?? '' },
+      }),
+      {
+        manifest,
+        serverMemoryCache: memoryCache,
+      },
+    );
+
+    expect(notModifiedRes.status).toBe(304);
+    expect(notModifiedRes.headers.get('ETag')).toBe(etag);
+    expect(notModifiedRes.headers.get('Cache-Control')).toBe(
+      'public, max-age=0, s-maxage=60, stale-while-revalidate=60',
+    );
+    const body = await notModifiedRes.text();
+    expect(body).toBe('');
+  });
+
+  it('invalidates full-page HTML cache when tag is invalidated', async () => {
+    let callCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const articleLoader = serverLoader(
+      async ({ id }: { id: string }) => {
+        callCount++;
+        return {
+          id,
+          title: `Version ${callCount}`,
+        };
+      },
+      {
+        id: 'versionedLoader',
+        scope: 'public',
+        schema: { parse: (d: { id: string }) => d },
+        cacheTag: ({ id }) => [ArticleTag(id)],
+      },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'postRoute',
+          pattern: '/posts/:id',
+          component: PublicArticlePage as React.ComponentType<Record<string, unknown>>,
+          loaders: [articleLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname.startsWith('/posts/')) {
+          const id = pathname.replace('/posts/', '');
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: { id } };
+          }
+        }
+        return null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/posts/99'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    const html1 = await res1.text();
+    expect(callCount).toBe(1);
+    expect(html1).toContain('Version 1');
+
+    await memoryCache.invalidateTags([ArticleTag('99')]);
+
+    const res2 = await handleSsr(new Request('https://example.com/posts/99'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    const html2 = await res2.text();
+    expect(callCount).toBe(2);
+    expect(html2).toContain('Version 2');
+  });
+
+  it('does not cache routes that contain scope: private loaders', async () => {
+    let privateCallCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const privateLoader = serverLoader(
+      async () => {
+        privateCallCount++;
+        return { user: 'alice' };
+      },
+      {
+        id: 'privateAccountLoader',
+        scope: 'private',
+        schema: { parse: (d) => d },
+      },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'accountRoute',
+          pattern: '/account',
+          component: PrivateAccountPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [privateLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/account') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/account'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res1.status).toBe(200);
+    expect(privateCallCount).toBe(1);
+    expect(res1.headers.get('Cache-Control')).toBe('no-cache, no-transform');
+
+    const entry = await memoryCache.get('html:/account');
+    expect(entry).toBeNull();
+
+    const res2 = await handleSsr(new Request('https://example.com/account'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res2.status).toBe(200);
+    expect(privateCallCount).toBe(2);
+  });
+
+  it('does not cache HTML when disableHtmlCache is true', async () => {
+    let callCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const loader = serverLoader(
+      async () => {
+        callCount++;
+        return { count: callCount };
+      },
+      {
+        id: 'countedLoader',
+        scope: 'public',
+        schema: { parse: (d) => d },
+      },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'testRoute',
+          pattern: '/counted',
+          component: StaticAboutPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [loader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/counted') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    await handleSsr(new Request('https://example.com/counted'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      disableHtmlCache: true,
+    });
+    expect(callCount).toBe(1);
+
+    const entry = await memoryCache.get('html:/counted');
+    expect(entry).toBeNull();
+
+    await handleSsr(new Request('https://example.com/counted'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      disableHtmlCache: true,
+    });
+    expect(callCount).toBe(2);
+  });
+
+  it('supports pure static routes with no loaders', async () => {
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'aboutRoute',
+          pattern: '/about',
+          component: StaticAboutPage as React.ComponentType<Record<string, unknown>>,
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/about') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/about'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('Cache-Control')).toBe(
+      'public, max-age=0, s-maxage=300, stale-while-revalidate=60',
+    );
+
+    const entry = await memoryCache.get('html:/about');
+    expect(entry).not.toBeNull();
+
+    const res2 = await handleSsr(new Request('https://example.com/about'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res2.status).toBe(200);
+    const html2 = await res2.text();
+    expect(html2).toContain('About Reknew');
+  });
+});
