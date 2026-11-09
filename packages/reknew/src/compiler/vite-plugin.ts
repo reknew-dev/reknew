@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import {
   type AnyServerLoader,
+  createServerMemoryCache,
   getAllServerActions,
   getAllServerLoaders,
   handleRpcRequest,
@@ -246,6 +247,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
     },
     configureServer(server) {
       syncManifestAndTypes();
+      const devMemoryCache = createServerMemoryCache();
       server.watcher.on('add', (file) => {
         if (file.startsWith(appDir)) syncManifestAndTypes();
       });
@@ -288,6 +290,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             const rpcRes = await effectiveHandleRpc(webReq, {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
+              memoryCache: devMemoryCache,
             });
             if (rpcRes) {
               await sendWebResponse(res, rpcRes);
@@ -416,15 +419,24 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           const ssrResponse = await effectiveHandleSsr(webReq, {
             manifest: runtimeManifest as unknown as RuntimeRouteManifest,
             bootstrapModules: ['/@id/virtual:reknew/client-entry'],
+            serverMemoryCache: devMemoryCache,
           });
+
+          res.statusCode = ssrResponse.status;
+          for (const [headerKey, headerValue] of ssrResponse.headers.entries()) {
+            res.setHeader(headerKey, headerValue);
+          }
+
+          if (ssrResponse.status === 304) {
+            res.end();
+            return;
+          }
 
           const htmlText = await ssrResponse.text();
           const transformedHtml = server.transformIndexHtml
             ? await server.transformIndexHtml(req.url, htmlText)
             : htmlText;
 
-          res.statusCode = ssrResponse.status;
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
           res.end(transformedHtml);
         } catch (err) {
           if (server.ssrFixStacktrace && err instanceof Error) {

@@ -7,8 +7,8 @@ import {
   safeJsonSerialize,
 } from '../../runtime/cache/canonical-json';
 import { renderHeadElements } from '../../runtime/react/head';
-import type { NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
-import { generateWeakEtag } from '../etag';
+import type { MatchedRoute, NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
+import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
 import {
@@ -29,6 +29,7 @@ export interface SsrHandlerOptions {
   getSessionUser?: (req: Request) => Promise<unknown> | unknown;
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
+  disableHtmlCache?: boolean;
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
@@ -48,6 +49,24 @@ function isNotFoundEnvelope(value: unknown): value is NotFoundEnvelope {
   );
 }
 
+function isPurePublicRoute(matchedRoute: MatchedRoute): boolean {
+  if (matchedRoute.head?.loader) {
+    const headScope = matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
+    if (headScope !== 'public') {
+      return false;
+    }
+  }
+  if (matchedRoute.loaders) {
+    for (const loader of matchedRoute.loaders) {
+      const scope = loader.options?.scope ?? loader.scope;
+      if (scope !== 'public') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /**
  * Handles streaming SSR request with early head flush and data cache injection.
  */
@@ -64,6 +83,51 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     });
   }
 
+  const isPurePublic = isPurePublicRoute(matchedRoute);
+  const isGetOrHead = request.method === 'GET' || request.method === 'HEAD';
+  const cacheKey = `html:${url.pathname}${url.search}`;
+
+  if (isPurePublic && isGetOrHead && options.serverMemoryCache && !options.disableHtmlCache) {
+    const cached = await options.serverMemoryCache.get(cacheKey);
+    if (cached) {
+      const ifNoneMatch = request.headers.get('if-none-match');
+      if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
+        const headers = new Headers();
+        headers.set('ETag', cached.etag);
+        headers.set(
+          'Cache-Control',
+          `public, max-age=0, s-maxage=${Math.max(0, Math.round(cached.ttlMs / 1000))}, stale-while-revalidate=60`,
+        );
+        if (cached.tags.length > 0) {
+          headers.set('Cache-Tag', cached.tags.join(', '));
+        }
+        return new Response(null, { status: 304, headers });
+      }
+
+      const reqNonce = generateCspNonce();
+      const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
+      const html = cached.jsonPayload.replaceAll('__REKNEW_NONCE__', reqNonce);
+
+      const headers = new Headers();
+      headers.set('Content-Type', 'text/html; charset=utf-8');
+      headers.set('Content-Security-Policy', reqCsp);
+      headers.set('ETag', cached.etag);
+      headers.set(
+        'Cache-Control',
+        `public, max-age=0, s-maxage=${Math.max(0, Math.round(cached.ttlMs / 1000))}, stale-while-revalidate=60`,
+      );
+      if (cached.tags.length > 0) {
+        headers.set('Cache-Tag', cached.tags.join(', '));
+      }
+
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers });
+      }
+
+      return new Response(html, { status: 200, headers });
+    }
+  }
+
   const nonce = generateCspNonce();
   const csp = createCspHeader(nonce, options.cspTemplate);
 
@@ -78,6 +142,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   return runWithRequestContext(requestContext, async () => {
     try {
       const initialCache: Record<string, { data: unknown; etag?: string; tags?: string[] }> = {};
+      const allTags: string[] = [];
+      const allStaleTimes: number[] = [];
       let headHtml = '';
 
       if (matchedRoute.head) {
@@ -116,6 +182,17 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           headLoaderData = normalizedHeadData;
           const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
           initialCache[cacheKey] = { data: normalizedHeadData };
+
+          if (loader.options?.cacheTag && args !== undefined) {
+            const t = loader.options.cacheTag(args);
+            if (Array.isArray(t)) {
+              for (const tag of t) {
+                allTags.push(tag);
+              }
+            }
+          }
+          const headStale = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+          allStaleTimes.push(headStale);
         }
 
         const headMeta = await matchedRoute.head.resolve({
@@ -155,7 +232,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           const jsonStr = canonicalJson(normalizedResult);
           const etag = generateWeakEtag(jsonStr);
           const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
-          const serverStaleTime = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 0;
+          const serverStaleTime =
+            loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
           const staleTime = loader.options?.staleTime ?? 0;
 
           const entryMeta = {
@@ -167,8 +245,18 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           };
           initialCache[cacheKey] = entryMeta;
           initialCache[loader.id] = entryMeta;
+
+          if (Array.isArray(tags)) {
+            for (const tag of tags) {
+              allTags.push(tag);
+            }
+          }
+          allStaleTimes.push(serverStaleTime);
         }
       }
+
+      const minServerStaleTime = allStaleTimes.length > 0 ? Math.min(...allStaleTimes) : 300_000;
+      const combinedTags = Array.from(new Set(allTags));
 
       const appTree = React.createElement(
         DataCacheProvider,
@@ -194,6 +282,66 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const closingHtml = generateClosingHtml({
         initialCacheJson: safeJsonSerialize(initialCache),
       });
+
+      if (
+        isPurePublic &&
+        isGetOrHead &&
+        options.serverMemoryCache &&
+        !options.disableHtmlCache &&
+        minServerStaleTime > 0
+      ) {
+        const reader = reactStream.getReader();
+        const decoder = new TextDecoder();
+        let reactHtml = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            break;
+          }
+          if (value) {
+            reactHtml += decoder.decode(value, { stream: true });
+          }
+        }
+        reactHtml += decoder.decode();
+
+        const fullHtml = earlyHeadHtml + reactHtml + closingHtml;
+        const htmlTemplate = fullHtml.replaceAll(nonce, '__REKNEW_NONCE__');
+        const etag = generateWeakEtag(htmlTemplate);
+
+        await options.serverMemoryCache.set(cacheKey, {
+          jsonPayload: htmlTemplate,
+          etag,
+          tags: combinedTags,
+          createdAt: Date.now(),
+          ttlMs: minServerStaleTime,
+        });
+
+        const headers = new Headers();
+        headers.set('Content-Type', 'text/html; charset=utf-8');
+        headers.set('Content-Security-Policy', csp);
+        headers.set('ETag', etag);
+        headers.set(
+          'Cache-Control',
+          `public, max-age=0, s-maxage=${Math.max(0, Math.round(minServerStaleTime / 1000))}, stale-while-revalidate=60`,
+        );
+        if (combinedTags.length > 0) {
+          headers.set('Cache-Tag', combinedTags.join(', '));
+        }
+
+        const ifNoneMatch = request.headers.get('if-none-match');
+        if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
+          return new Response(null, { status: 304, headers });
+        }
+
+        if (request.method === 'HEAD') {
+          return new Response(null, { status: 200, headers });
+        }
+
+        return new Response(fullHtml, {
+          status: 200,
+          headers,
+        });
+      }
 
       const encoder = new TextEncoder();
       const earlyHeadBytes = encoder.encode(earlyHeadHtml);
