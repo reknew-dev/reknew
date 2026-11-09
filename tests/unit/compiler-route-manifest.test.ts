@@ -116,6 +116,48 @@ export default function Page() {
     expect(homeRoute?.hoistedLoaders.some((l) => l.loaderName === 'catalogItemsLoader')).toBe(true);
   });
 
+  it('resolves deterministic loaderId, scope, and staleTime for hoisted loaders from server modules', () => {
+    const appDir = join(tempDir, 'app');
+    const entitiesDir = join(tempDir, 'src', 'entities');
+    mkdirSync(appDir, { recursive: true });
+    mkdirSync(entitiesDir, { recursive: true });
+
+    writeFileSync(
+      join(entitiesDir, 'article.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const customArticleLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'loader_article_custom_id',
+  scope: 'public',
+  staleTime: 45000,
+  gcTime: 600000,
+});
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'page.tsx'),
+      `
+import { customArticleLoader } from '../src/entities/article.server';
+export default function Page() {
+  const data = customArticleLoader.read({});
+  return <div>{data.ok ? 'yes' : 'no'}</div>;
+}
+`,
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const homeRoute = manifest.routes.find((r) => r.path === '/');
+    expect(homeRoute).toBeDefined();
+
+    const loader = homeRoute?.hoistedLoaders.find((l) => l.loaderName === 'customArticleLoader');
+    expect(loader).toBeDefined();
+    expect(loader?.loaderId).toBe('loader_article_custom_id');
+    expect(loader?.scope).toBe('public');
+    expect(loader?.staleTime).toBe(45000);
+    expect(loader?.gcTime).toBe(600000);
+  });
+
   it('matches incoming URLs against manifest routes and extracts params', () => {
     const appDir = join(tempDir, 'app');
     mkdirSync(join(appDir, 'posts', '[id]'), { recursive: true });

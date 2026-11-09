@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parse } from '@babel/parser';
+import { xxHash64 } from '../server/etag';
 
 export interface RouteRecord {
   id: string;
@@ -207,6 +208,11 @@ declare module 'reknew' {
 
 export interface HoistedLoaderAnalysis {
   loaderName: string;
+  loaderId?: string;
+  scope?: 'public' | 'private';
+  staleTime?: number;
+  gcTime?: number;
+  revalidateOnFocus?: boolean;
   argsSource: 'none' | 'literal' | 'params' | 'searchParams';
   literalArgs?: Record<string, unknown>;
   paramKeyMap?: Record<string, string>;
@@ -217,6 +223,192 @@ export interface RouteModuleAnalysis {
   hasHead: boolean;
   hoistedLoaders: HoistedLoaderAnalysis[];
   relativeImports?: string[];
+}
+
+export interface ResolvedLoaderMetadata {
+  loaderId: string;
+  scope: 'public' | 'private';
+  staleTime: number;
+  gcTime: number;
+  revalidateOnFocus: boolean;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+function extractObjectProperties(objectNode: any): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  if (objectNode?.type !== 'ObjectExpression' || !Array.isArray(objectNode.properties)) {
+    return result;
+  }
+
+  for (const prop of objectNode.properties) {
+    if (prop.type === 'ObjectProperty' && prop.key) {
+      const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
+      if (typeof keyName === 'string') {
+        if (
+          prop.value.type === 'StringLiteral' ||
+          prop.value.type === 'NumericLiteral' ||
+          prop.value.type === 'BooleanLiteral'
+        ) {
+          result[keyName] = prop.value.value;
+        }
+      }
+    }
+  }
+  return result;
+}
+
+const ALL_RESOLVE_EXTENSIONS = [
+  '',
+  '.tsx',
+  '.ts',
+  '.jsx',
+  '.js',
+  '/index.tsx',
+  '/index.ts',
+  '/index.jsx',
+  '/index.js',
+];
+
+function resolveModuleFilePath(
+  projectRoot: string,
+  fromRelPath: string,
+  importSource: string,
+): string | null {
+  const fromDir = dirname(join(projectRoot, fromRelPath));
+  const baseTarget = importSource.startsWith('@/')
+    ? join(projectRoot, 'src', importSource.slice(2))
+    : resolve(fromDir, importSource);
+
+  for (const ext of ALL_RESOLVE_EXTENSIONS) {
+    const candidate = `${baseTarget}${ext}`;
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function resolveExportedLoaderMetadata(
+  projectRoot: string,
+  fromRelPath: string,
+  importSource: string,
+  exportName: string,
+  visitedFiles = new Set<string>(),
+): ResolvedLoaderMetadata | null {
+  const targetFile = resolveModuleFilePath(projectRoot, fromRelPath, importSource);
+  if (!targetFile || visitedFiles.has(targetFile)) {
+    return null;
+  }
+  visitedFiles.add(targetFile);
+
+  let code = '';
+  try {
+    code = readFileSync(targetFile, 'utf8');
+  } catch {
+    return null;
+  }
+
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST program
+  let ast: any;
+  try {
+    ast = parse(code, {
+      sourceType: 'module',
+      plugins: ['typescript', 'jsx'],
+    });
+  } catch {
+    return null;
+  }
+
+  const targetRel = relative(projectRoot, targetFile).replace(/\\/g, '/');
+
+  for (const stmt of ast.program.body) {
+    if (stmt.type === 'ExportNamedDeclaration') {
+      if (stmt.declaration?.type === 'VariableDeclaration') {
+        for (const decl of stmt.declaration.declarations) {
+          if (decl.id?.type === 'Identifier' && decl.id.name === exportName) {
+            const init = decl.init;
+            if (init?.type === 'CallExpression') {
+              const callee = init.callee;
+              const calleeName = callee.type === 'Identifier' ? callee.name : callee.property?.name;
+              if (calleeName === 'serverLoader') {
+                const secondArg = init.arguments[1];
+                const props = extractObjectProperties(secondArg);
+                const varName = exportName;
+                const cleanPath = targetFile.split('?')[0] ?? targetFile;
+                const deterministicHash = xxHash64(`${cleanPath}:${varName}`).slice(0, 8);
+                const explicitId = typeof props.id === 'string' ? props.id : undefined;
+                const loaderId = explicitId ?? `loader_${varName}_${deterministicHash}`;
+                const scope = props.scope === 'public' ? 'public' : 'private';
+                const staleTime = typeof props.staleTime === 'number' ? props.staleTime : 0;
+                const gcTime = typeof props.gcTime === 'number' ? props.gcTime : 300000;
+                const revalidateOnFocus =
+                  typeof props.revalidateOnFocus === 'boolean' ? props.revalidateOnFocus : true;
+
+                return {
+                  loaderId,
+                  scope,
+                  staleTime,
+                  gcTime,
+                  revalidateOnFocus,
+                };
+              }
+            }
+          }
+        }
+      }
+
+      if (stmt.specifiers && stmt.source) {
+        for (const spec of stmt.specifiers) {
+          const expName =
+            spec.exported.type === 'Identifier' ? spec.exported.name : spec.exported.value;
+          if (expName === exportName) {
+            const origName = spec.local.type === 'Identifier' ? spec.local.name : spec.local.value;
+            const res = resolveExportedLoaderMetadata(
+              projectRoot,
+              targetRel,
+              stmt.source.value,
+              origName,
+              visitedFiles,
+            );
+            if (res) return res;
+          }
+        }
+      }
+    }
+
+    if (stmt.type === 'ExportAllDeclaration' && stmt.source) {
+      const res = resolveExportedLoaderMetadata(
+        projectRoot,
+        targetRel,
+        stmt.source.value,
+        exportName,
+        visitedFiles,
+      );
+      if (res) return res;
+    }
+
+    if (stmt.type === 'ImportDeclaration' && stmt.source) {
+      for (const spec of stmt.specifiers) {
+        if (spec.local?.name === exportName) {
+          const origName = spec.imported
+            ? spec.imported.type === 'Identifier'
+              ? spec.imported.name
+              : spec.imported.value
+            : spec.local.name;
+          const res = resolveExportedLoaderMetadata(
+            projectRoot,
+            targetRel,
+            stmt.source.value,
+            origName,
+            visitedFiles,
+          );
+          if (res) return res;
+        }
+      }
+    }
+  }
+
+  return null;
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: generic AST traversal helper
@@ -358,11 +550,16 @@ function parseHoistableArgsNode(argsNode: any, loaderName: string): HoistedLoade
 /**
  * Analyzes route module AST for createHead presence and hoistable loader calls.
  */
-export function analyzeRouteModule(code: string, _filePath: string): RouteModuleAnalysis {
+export function analyzeRouteModule(
+  code: string,
+  filePath: string,
+  projectRoot?: string,
+): RouteModuleAnalysis {
   let hasHead = false;
   const hoistedLoaders: HoistedLoaderAnalysis[] = [];
   const relativeImports: string[] = [];
   const seenLoaders = new Set<string>();
+  const importBindings = new Map<string, { source: string; importedName: string }>();
 
   const ast = parse(code, {
     sourceType: 'module',
@@ -372,6 +569,17 @@ export function analyzeRouteModule(code: string, _filePath: string): RouteModule
   walkAst(ast, (node) => {
     if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
       const src: string = node.source.value;
+      for (const spec of node.specifiers) {
+        if (spec.local?.name) {
+          const importedName =
+            spec.type === 'ImportSpecifier' && spec.imported
+              ? spec.imported.type === 'Identifier'
+                ? spec.imported.name
+                : spec.imported.value
+              : spec.local.name;
+          importBindings.set(spec.local.name, { source: src, importedName });
+        }
+      }
       if ((src.startsWith('.') || src.startsWith('@/')) && !/\.server(?:\.|$)/.test(src)) {
         relativeImports.push(src);
       }
@@ -439,6 +647,27 @@ export function analyzeRouteModule(code: string, _filePath: string): RouteModule
       }
     }
   });
+
+  if (projectRoot) {
+    for (const l of hoistedLoaders) {
+      const binding = importBindings.get(l.loaderName);
+      if (binding) {
+        const meta = resolveExportedLoaderMetadata(
+          projectRoot,
+          filePath,
+          binding.source,
+          binding.importedName,
+        );
+        if (meta) {
+          l.loaderId = meta.loaderId;
+          l.scope = meta.scope;
+          l.staleTime = meta.staleTime;
+          l.gcTime = meta.gcTime;
+          l.revalidateOnFocus = meta.revalidateOnFocus;
+        }
+      }
+    }
+  }
 
   return {
     hasHead,
@@ -591,7 +820,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     const fullPath = join(projectRoot, relPath);
     if (existsSync(fullPath)) {
       const code = readFileSync(fullPath, 'utf8');
-      const analysis = analyzeRouteModule(code, relPath);
+      const analysis = analyzeRouteModule(code, relPath, projectRoot);
       moduleCache.set(relPath, analysis);
       return analysis;
     }

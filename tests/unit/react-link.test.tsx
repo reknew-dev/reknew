@@ -264,4 +264,49 @@ describe('<Link> component', () => {
     await Promise.resolve();
     expect(prefetchSpy).toHaveBeenCalledWith(privLoader, {});
   });
+
+  it('resolves loader arguments based on argsSource (literal, params, none) during prefetch', async () => {
+    const postLoader = {
+      id: 'loader_post_test_id',
+      options: { scope: 'public' as const },
+      argsSource: 'params' as const,
+      paramKeyMap: { postId: 'id' },
+    };
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/posts/42') {
+          return {
+            id: 'posts_[id]',
+            pattern: '^/posts/([^/]+)$',
+            params: { id: '42' },
+            component: () => <div>Post 42</div>,
+            loaders: [postLoader as unknown as AnyServerLoader],
+            preloadChunk: vi.fn().mockResolvedValue(undefined),
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache();
+    const prefetchSpy = vi.spyOn(cache, 'prefetch');
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/posts/42">Post 42</Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    if (mockIntersectionCallback && anchor) {
+      mockIntersectionCallback([{ target: anchor, isIntersecting: true }]);
+    }
+
+    await Promise.resolve();
+    expect(prefetchSpy).toHaveBeenCalledWith(postLoader, { postId: '42' });
+  });
 });
