@@ -38,7 +38,7 @@ const privateLoader = serverLoader(
     id: 'privateUserLoader',
     scope: 'private',
     schema: { parse: (d) => d },
-    cacheTag: (user) => (user?.id ? [UserTag(user.id)] : []),
+    cacheTag: () => [UserTag('u1')],
   },
 );
 
