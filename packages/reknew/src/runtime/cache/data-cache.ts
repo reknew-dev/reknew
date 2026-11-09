@@ -726,6 +726,17 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       return existing as Promise<TData>;
     }
 
+    if (options.suspendOnMissing) {
+      const pendingPromise = new Promise<TData>(() => {}) as Promise<TData> & {
+        status?: 'pending' | 'fulfilled' | 'rejected';
+        value?: TData;
+        reason?: unknown;
+      };
+      pendingPromise.status = 'pending';
+      inFlightPromises.set(key, pendingPromise);
+      return pendingPromise;
+    }
+
     if (!effectiveFetcher) {
       const err = new Error(`No fetcher configured for ${key}`);
       const errPromise = Promise.reject(err) as Promise<TData> & {
