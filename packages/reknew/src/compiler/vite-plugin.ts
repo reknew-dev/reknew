@@ -219,6 +219,23 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   return {
     name: 'reknew',
     enforce: 'pre',
+    config(userConfig) {
+      const rootDir = userConfig.root ? resolve(userConfig.root) : process.cwd();
+      const hasIndexHtml = existsSync(resolve(rootDir, 'index.html'));
+      const hasCustomInput = Boolean(userConfig.build?.rollupOptions?.input);
+
+      if (!hasIndexHtml && !hasCustomInput) {
+        return {
+          build: {
+            manifest: userConfig.build?.manifest ?? true,
+            rollupOptions: {
+              input: 'virtual:reknew/client-entry',
+            },
+          },
+        };
+      }
+      return undefined;
+    },
     configResolved(resolvedConfig) {
       projectRoot = resolvedConfig.root;
       appDir = resolve(projectRoot, 'app');
