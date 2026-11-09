@@ -509,25 +509,51 @@ bootstrap();
           syncManifestAndTypes();
         }
         const routes = currentManifest?.routes ?? [];
+
+        const uniqueFiles = new Set<string>();
+        for (const route of routes) {
+          if (route.pageFile) uniqueFiles.add(route.pageFile);
+          for (const lf of route.layoutFiles) {
+            if (lf) uniqueFiles.add(lf);
+          }
+          if (route.loadingFile) uniqueFiles.add(route.loadingFile);
+          if (route.errorFile) uniqueFiles.add(route.errorFile);
+          if (route.notFoundFile) uniqueFiles.add(route.notFoundFile);
+        }
+
+        const fileVarMap = new Map<string, string>();
+        const componentDeclarations: string[] = [];
+        let compIdx = 0;
+        for (const file of uniqueFiles) {
+          const varName = `_comp_${compIdx++}`;
+          fileVarMap.set(file, varName);
+          const importPath = file.startsWith('/') ? file : `/${file}`;
+          componentDeclarations.push(
+            `const ${varName} = createPreloadableLazy(() => import(${JSON.stringify(importPath)}));`,
+          );
+        }
+
         const routeEntries: string[] = [];
 
         for (const route of routes) {
-          const pageRef = `getPreloadableComponent(${JSON.stringify(route.pageFile)})`;
+          const pageRef = route.pageFile
+            ? (fileVarMap.get(route.pageFile) ?? 'undefined')
+            : 'undefined';
           const layoutRef = route.layoutFiles[0]
-            ? `getPreloadableComponent(${JSON.stringify(route.layoutFiles[0])})`
+            ? (fileVarMap.get(route.layoutFiles[0]) ?? 'undefined')
             : 'undefined';
           const loadingRef = route.loadingFile
-            ? `getPreloadableComponent(${JSON.stringify(route.loadingFile)})`
+            ? (fileVarMap.get(route.loadingFile) ?? 'undefined')
             : 'undefined';
           const errorRef = route.errorFile
-            ? `getPreloadableComponent(${JSON.stringify(route.errorFile)})`
+            ? (fileVarMap.get(route.errorFile) ?? 'undefined')
             : 'undefined';
           const notFoundRef = route.notFoundFile
-            ? `getPreloadableComponent(${JSON.stringify(route.notFoundFile)})`
+            ? (fileVarMap.get(route.notFoundFile) ?? 'undefined')
             : 'undefined';
 
           const chunkComponents = [
-            pageRef,
+            pageRef !== 'undefined' ? pageRef : null,
             layoutRef !== 'undefined' ? layoutRef : null,
             loadingRef !== 'undefined' ? loadingRef : null,
           ].filter(Boolean);
@@ -547,7 +573,9 @@ bootstrap();
     error: ${errorRef},
     notFound: ${notFoundRef},
     loaders: ${JSON.stringify(clientLoaders)},
-    head: null,
+    get head() {
+      return ${pageRef}?.getModule?.()?.head ?? null;
+    },
     preloadChunk: () => Promise.all([${chunkComponents.map((c) => `${c}?.preload?.()`).join(', ')}].filter(Boolean)),
     preload: function() { return this.preloadChunk(); },
   }`);
@@ -585,17 +613,12 @@ function createPreloadableLazy(importer) {
   });
 
   LazyComp.preload = load;
+  LazyComp.load = load;
+  LazyComp.getModule = () => resolvedMod;
   return LazyComp;
 }
 
-const componentCache = new Map();
-function getPreloadableComponent(filePath) {
-  if (!filePath) return undefined;
-  if (!componentCache.has(filePath)) {
-    componentCache.set(filePath, createPreloadableLazy(() => import('/' + filePath)));
-  }
-  return componentCache.get(filePath);
-}
+${componentDeclarations.join('\n')}
 
 const routes = [
 ${routeEntries.join(',\n')}
@@ -624,7 +647,9 @@ function match(pathname) {
         error: r.error,
         notFound: r.notFound,
         loaders: r.loaders,
-        head: r.head,
+        get head() {
+          return r.head;
+        },
         preloadChunk: r.preloadChunk,
         preload: r.preloadChunk,
       };
