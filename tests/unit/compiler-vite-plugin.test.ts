@@ -196,4 +196,33 @@ export function Button() {
     expect(nextCalled).toBe(false);
     expect(writtenBody).toBeDefined();
   });
+
+  it('configures build.rollupOptions.input and manifest when index.html is absent', () => {
+    const plugin = reknew();
+    const configHook = plugin.config as (userConfig: {
+      root?: string;
+      build?: { manifest?: boolean; rollupOptions?: { input?: unknown } };
+    }) => { build?: { manifest?: boolean; rollupOptions?: { input?: unknown } } } | undefined;
+
+    expect(typeof configHook).toBe('function');
+
+    const result = configHook({
+      root: '/non/existent/path/without/index/html',
+    });
+
+    expect(result).toBeDefined();
+    expect(result?.build?.rollupOptions?.input).toBe('virtual:reknew/client-entry');
+    expect(result?.build?.manifest).toBe(true);
+
+    const userDefinedInputResult = configHook({
+      root: '/non/existent/path/without/index/html',
+      build: {
+        rollupOptions: {
+          input: 'src/custom-entry.ts',
+        },
+      },
+    });
+
+    expect(userDefinedInputResult).toBeUndefined();
+  });
 });
