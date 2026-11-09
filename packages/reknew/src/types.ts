@@ -247,6 +247,7 @@ export interface DataCacheOptions {
     serverRemainingTtlMs?: number;
     status: number;
   }>;
+  suspendOnMissing?: boolean;
 }
 
 export interface DataCache extends CacheClient {

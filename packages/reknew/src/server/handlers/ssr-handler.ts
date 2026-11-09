@@ -30,6 +30,7 @@ export interface SsrHandlerOptions {
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
   disableHtmlCache?: boolean;
+  disablePpr?: boolean;
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
