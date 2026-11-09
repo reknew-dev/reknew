@@ -29,6 +29,7 @@ export interface SsrHandlerOptions {
   getSessionUser?: (req: Request) => Promise<unknown> | unknown;
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
+  disableHtmlCache?: boolean;
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
