@@ -489,3 +489,12 @@ export interface DebugLogger {
   format(event: DebugLogEvent): string;
   isEnabled(area: keyof ReknewDebugOptions): boolean;
 }
+
+declare global {
+  interface ImportMeta {
+    env?: {
+      DEV?: boolean;
+      [key: string]: unknown;
+    };
+  }
+}

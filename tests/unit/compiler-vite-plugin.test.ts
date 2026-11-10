@@ -151,7 +151,7 @@ export function Button() {
     // biome-ignore lint/suspicious/noExplicitAny: load hook
     const load = plugin.load as any;
     const clientEntryCode = load('\0virtual:reknew/client-entry');
-    expect(clientEntryCode).toContain('hydrateRoot');
+    expect(clientEntryCode).toContain('hydrateClient');
     expect(clientEntryCode).toContain('RouterRoot');
 
     const routesCode = load('\0virtual:reknew/routes');

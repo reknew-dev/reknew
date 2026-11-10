@@ -57,20 +57,22 @@ describe('Client debug telemetry and Vite dev server bridge', () => {
   it('relays /_reknew/debug POST requests to logger in Vite dev server middleware', async () => {
     const printSpy = vi.fn();
     const plugin = reknew({
-      debug: { print: printSpy } as any,
+      debug: { print: printSpy },
     });
 
-    let middlewareFn: any = null;
+    let middlewareFn:
+      | ((req: unknown, res: unknown, next: (err?: unknown) => void) => Promise<void>)
+      | null = null;
     const serverMock = {
       watcher: { on: vi.fn() },
       middlewares: {
-        use: (fn: any) => {
+        use: (fn: (req: unknown, res: unknown, next: (err?: unknown) => void) => Promise<void>) => {
           middlewareFn = fn;
         },
       },
     };
 
-    const configureServer = plugin.configureServer as (server: any) => void;
+    const configureServer = plugin.configureServer as (server: unknown) => void;
     configureServer(serverMock);
 
     expect(middlewareFn).not.toBeNull();
@@ -100,16 +102,10 @@ describe('Client debug telemetry and Vite dev server bridge', () => {
       ],
     };
 
-    const reqListeners: Record<string, ((chunk?: any) => void)[]> = {};
     const reqMock = {
       url: '/_reknew/debug',
       method: 'POST',
       headers: { host: 'localhost:3000' },
-      on: (event: string, cb: (chunk?: any) => void) => {
-        if (!reqListeners[event]) reqListeners[event] = [];
-        reqListeners[event].push(cb);
-        return reqMock;
-      },
       [Symbol.asyncIterator]: async function* () {
         yield JSON.stringify(clientEvent);
       },
@@ -131,12 +127,18 @@ describe('Client debug telemetry and Vite dev server bridge', () => {
 
     const nextMock = vi.fn();
 
-    await middlewareFn(reqMock, resMock, nextMock);
+    if (middlewareFn) {
+      await (middlewareFn as (req: unknown, res: unknown, next: () => void) => Promise<void>)(
+        reqMock,
+        resMock,
+        nextMock,
+      );
+    }
 
     expect(responseStatus).toBe(204);
     expect(responseEnded).toBe(true);
     expect(printSpy).toHaveBeenCalled();
-    const printedOutput = printSpy.mock.calls[0][0];
+    const printedOutput = printSpy.mock.calls[0]?.[0];
     expect(printedOutput).toContain('[CSR] /posts/2');
     expect(printedOutput).toContain('RootLayout, PostDetailPage');
   });
