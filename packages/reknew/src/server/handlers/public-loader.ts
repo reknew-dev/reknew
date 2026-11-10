@@ -7,6 +7,7 @@ import {
   type RequestContextOptions,
   runWithRequestContext,
 } from '../request-context';
+import { verifyRevisionToken } from '../revision-token';
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous server loader registry
 export type AnyServerLoader = ServerLoader<any, any>;
@@ -72,12 +73,34 @@ export async function handlePublicLoader(
   const serverStaleTime = loader.options.serverStaleTime ?? 300_000;
   const sMaxAge = Math.floor(serverStaleTime / 1000);
   const ifNoneMatch = request.headers.get('if-none-match');
+  const rev = url.searchParams.get('rev');
+
+  let isBypassedByRev = false;
+  const loaderTags: string[] = loader.options.cacheTag
+    ? loader.options.cacheTag(validatedArgs)
+    : [];
+
+  if (rev && options.secrets && options.secrets.length > 0) {
+    const verification = await verifyRevisionToken({
+      token: rev,
+      loaderTags,
+      secrets: options.secrets,
+    });
+    if (verification.valid) {
+      isBypassedByRev = true;
+    }
+  }
 
   function buildHeaders(etag: string): Headers {
     const headers = new Headers();
     headers.set('Content-Type', 'application/json');
     headers.set('ETag', etag);
-    headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
+    if (isBypassedByRev) {
+      headers.set('Cache-Control', 'private, no-store');
+      headers.set('X-Reknew-Rev', 'bypass');
+    } else {
+      headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
+    }
     if (isReloadRequired) {
       headers.set('X-Reload-Required', 'true');
     }
@@ -86,7 +109,7 @@ export async function handlePublicLoader(
 
   const cacheKey = `${loader.id}:${canonicalJson(validatedArgs)}`;
 
-  if (options.memoryCache) {
+  if (!isBypassedByRev && options.memoryCache) {
     const cached = await options.memoryCache.get(cacheKey);
     if (cached) {
       if (matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
@@ -134,7 +157,9 @@ export async function handlePublicLoader(
     jsonPayload: string;
   };
 
-  if (options.memoryCache) {
+  if (isBypassedByRev) {
+    entryData = await compute();
+  } else if (options.memoryCache) {
     const memoryCache = options.memoryCache;
     const cachedEntry = await memoryCache.fetchOrSet(cacheKey, async () => {
       const computed = await compute();
@@ -156,7 +181,7 @@ export async function handlePublicLoader(
     entryData = await compute();
   }
 
-  if (matchesIfNoneMatch(ifNoneMatch, entryData.etag)) {
+  if (!isBypassedByRev && matchesIfNoneMatch(ifNoneMatch, entryData.etag)) {
     return new Response(null, {
       status: 304,
       headers: buildHeaders(entryData.etag),
