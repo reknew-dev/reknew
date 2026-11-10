@@ -1,6 +1,14 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "reknew": ["./src/index.ts"],
+      "reknew/server": ["./src/server/index.ts"],
+      "reknew/vite": ["./src/compiler/index.ts"],
+      "reknew/types": ["./src/types.ts"],
+      "reknew/*": ["./src/*"]
+    },
     "types": ["node"],
     "ignoreDeprecations": "6.0"
   },
