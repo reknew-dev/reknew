@@ -1,7 +1,12 @@
 import type React from 'react';
 import { hydrateRoot, type Root } from 'react-dom/client';
-import type { DataCache } from '../types';
+import type { DataCache, DebugLoaderLogEntry, RouteManifest } from '../types';
 import { createDataCache } from './cache/data-cache';
+import {
+  createLoaderDebugEntry,
+  emitClientDebugEvent,
+  recordLoadedChunks,
+} from './react/client-telemetry';
 import { DataCacheProvider } from './react/provider';
 
 declare global {
@@ -110,6 +115,8 @@ export interface HydrateClientOptions {
   rootElement?: HTMLElement | null;
   element?: React.ReactNode;
   cache?: DataCache;
+  manifest?: RouteManifest;
+  pathname?: string;
 }
 
 /**
@@ -119,6 +126,7 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
   cache: DataCache;
   root?: Root;
 } {
+  const startTime = typeof performance !== 'undefined' ? performance.now() : 0;
   const cache = options.cache ?? createDataCache();
   ingestInitialCache(cache);
 
@@ -134,6 +142,36 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
     container,
     <DataCacheProvider cache={cache}>{options.element}</DataCacheProvider>,
   );
+
+  const durationMs = typeof performance !== 'undefined' ? performance.now() - startTime : 0;
+  const pathname =
+    options.pathname ??
+    (typeof window !== 'undefined' && window.location?.pathname ? window.location.pathname : '/');
+
+  if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
+    const matched = options.manifest ? options.manifest.match(pathname) : null;
+    const chunkNames = matched?.chunks ?? [];
+    recordLoadedChunks(chunkNames);
+
+    const cachedLoaders: DebugLoaderLogEntry[] = [];
+    if (matched?.loaders) {
+      for (const loader of matched.loaders) {
+        cachedLoaders.push(createLoaderDebugEntry(loader, undefined, { cache }, 'CACHED'));
+      }
+    }
+
+    emitClientDebugEvent({
+      kind: 'client',
+      type: 'Hydrate',
+      path: pathname,
+      durationMs,
+      chunks:
+        chunkNames.length > 0
+          ? [{ status: 'CACHED', names: chunkNames, durationMs: 0.0 }]
+          : undefined,
+      loaders: cachedLoaders.length > 0 ? cachedLoaders : undefined,
+    });
+  }
 
   return { cache, root };
 }

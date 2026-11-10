@@ -5,7 +5,9 @@ import { dirname, join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import {
   type AnyServerLoader,
+  createDebugLogger,
   createServerMemoryCache,
+  type DebugLoggerOptions,
   getAllServerActions,
   getAllServerLoaders,
   handleRpcRequest,
@@ -26,7 +28,7 @@ import {
 } from './manifest-generator';
 
 export interface ReknewPluginOptions {
-  debug?: boolean | ReknewDebugOptions;
+  debug?: boolean | ReknewDebugOptions | DebugLoggerOptions;
   security?: {
     serverOnlyPackages?: string[];
   };
@@ -279,6 +281,33 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
         const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
 
+        if (req.url === '/_reknew/debug' && req.method === 'POST') {
+          try {
+            let body = '';
+            for await (const chunk of req) {
+              body += chunk;
+            }
+            const debugEvent = JSON.parse(body);
+            const loggerOptions: DebugLoggerOptions =
+              typeof options.debug === 'object' &&
+              options.debug !== null &&
+              'print' in options.debug
+                ? (options.debug as DebugLoggerOptions)
+                : {
+                    debug: (options.debug as boolean | ReknewDebugOptions) ?? true,
+                  };
+            const devLogger = createDebugLogger(loggerOptions);
+            devLogger.log(debugEvent);
+            res.statusCode = 204;
+            res.end();
+            return;
+          } catch {
+            res.statusCode = 400;
+            res.end();
+            return;
+          }
+        }
+
         if (req.url.startsWith('/_reknew/')) {
           try {
             if (server.ssrLoadModule && currentManifest) {
@@ -482,8 +511,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       }
       if (id === '\0virtual:reknew/client-entry') {
         return `import React from 'react';
-import { hydrateRoot } from 'react-dom/client';
-import { RouterRoot, DataCacheProvider } from 'reknew';
+import { RouterRoot, hydrateClient } from 'reknew';
 import manifest from 'virtual:reknew/routes';
 
 async function bootstrap() {
@@ -494,30 +522,14 @@ async function bootstrap() {
     } catch {}
   }
 
-  let initialCache = {};
-  try {
-    const el = document.getElementById('__REKNEW_CACHE__');
-    if (el && el.textContent) {
-      initialCache = JSON.parse(el.textContent);
-    }
-  } catch (e) {
-    console.error('[reknew] Failed to parse initial cache:', e);
-  }
-
-  const rootEl = document.getElementById('root');
-  if (rootEl) {
-    hydrateRoot(
-      rootEl,
-      React.createElement(
-        DataCacheProvider,
-        { initialData: initialCache },
-        React.createElement(RouterRoot, {
-          manifest,
-          initialPath: window.location.pathname,
-        })
-      )
-    );
-  }
+  hydrateClient({
+    manifest,
+    pathname: window.location.pathname,
+    element: React.createElement(RouterRoot, {
+      manifest,
+      initialPath: window.location.pathname,
+    }),
+  });
 }
 
 bootstrap();
@@ -600,6 +612,7 @@ bootstrap();
     error: ${errorRef},
     notFound: ${notFoundRef},
     loaders: ${JSON.stringify(clientLoaders)},
+    chunks: ${JSON.stringify(route.chunks ?? [])},
     get head() {
       return ${pageRef}?.getModule?.()?.head ?? null;
     },
@@ -674,6 +687,7 @@ function match(pathname) {
         error: r.error,
         notFound: r.notFound,
         loaders: r.loaders,
+        chunks: r.chunks,
         get head() {
           return r.head;
         },

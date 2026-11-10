@@ -1,5 +1,6 @@
 import type {
   DebugActionLogEvent,
+  DebugClientLogEvent,
   DebugLoaderLogEntry,
   DebugLogEvent,
   DebugLogger,
@@ -16,8 +17,11 @@ function formatArgs(name: string, args?: Record<string, unknown>): string {
 
 function formatLoaderLine(loader: DebugLoaderLogEntry): string {
   const nameWithArgs = formatArgs(loader.name, loader.args);
-  const duration = (loader.durationMs ?? 0).toFixed(1);
-  const parts: string[] = [`[${loader.scope}] ${nameWithArgs} | ${loader.status} (${duration}ms)`];
+  const statusPart =
+    loader.durationMs !== undefined
+      ? `${loader.status} (${loader.durationMs.toFixed(1)}ms)`
+      : loader.status;
+  const parts: string[] = [`[${loader.scope}] ${nameWithArgs} | ${statusPart}`];
 
   if (loader.ttlSeconds !== undefined) {
     parts.push(`ttl: ${loader.ttlSeconds}s`);
@@ -111,12 +115,57 @@ function formatActionLog(event: DebugActionLogEvent): string {
   return lines.join('\n');
 }
 
+function formatClientLog(event: DebugClientLogEvent): string {
+  const duration = event.durationMs !== undefined ? ` | (${event.durationMs.toFixed(1)}ms)` : '';
+  const header = `[${event.type}] ${event.path}${duration}`;
+  const lines: string[] = [header];
+
+  const chunks = event.chunks;
+  const loaders = event.loaders;
+  const hasChunks = Boolean(chunks && chunks.length > 0);
+  const hasLoaders = Boolean(loaders && loaders.length > 0);
+
+  if (hasChunks && hasLoaders && chunks && loaders) {
+    lines.push('  ├─ chunks  :');
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
+      const connector = isLast ? '└─' : '├─';
+      const chunk = chunks[i];
+      if (chunk) {
+        lines.push(
+          `  │  ${connector} ${chunk.status} : ${chunk.names.join(', ')} (${(chunk.durationMs ?? 0).toFixed(1)}ms)`,
+        );
+      }
+    }
+    lines.push(...formatLoadersTree(loaders, '  '));
+  } else if (hasChunks && chunks) {
+    lines.push('  └─ chunks  :');
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
+      const connector = isLast ? '└─' : '├─';
+      const chunk = chunks[i];
+      if (chunk) {
+        lines.push(
+          `     ${connector} ${chunk.status} : ${chunk.names.join(', ')} (${(chunk.durationMs ?? 0).toFixed(1)}ms)`,
+        );
+      }
+    }
+  } else if (hasLoaders && loaders) {
+    lines.push(...formatLoadersTree(loaders, '  '));
+  }
+
+  return lines.join('\n');
+}
+
 /**
  * Formats a debug log event into a clean hierarchical text representation.
  */
 export function formatDebugLog(event: DebugLogEvent): string {
   if (event.kind === 'ssr') {
     return formatSsrLog(event);
+  }
+  if (event.kind === 'client') {
+    return formatClientLog(event);
   }
   return formatActionLog(event);
 }
@@ -144,7 +193,12 @@ export function createDebugLogger(options?: DebugLoggerOptions): DebugLogger {
   }
 
   function log(event: DebugLogEvent): void {
-    const area: keyof ReknewDebugOptions = event.kind === 'ssr' ? 'ssr' : 'action';
+    const area: keyof ReknewDebugOptions =
+      event.kind === 'ssr'
+        ? 'ssr'
+        : event.kind === 'action'
+          ? 'action'
+          : (event.type.toLowerCase() as keyof ReknewDebugOptions);
     if (!isEnabled(area)) {
       return;
     }

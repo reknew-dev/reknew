@@ -17,7 +17,14 @@ import React, {
   useState,
 } from 'react';
 import { preload } from 'react-dom';
-import type { ErrorEnvelope, NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
+import type {
+  DebugLoaderLogEntry,
+  ErrorEnvelope,
+  NotFoundEnvelope,
+  RedirectEnvelope,
+  RouteManifest,
+} from '../../types';
+import { createLoaderDebugEntry, emitClientDebugEvent, partitionChunks } from './client-telemetry';
 import { DataCacheContext } from './context';
 import { createPrefetchQueue } from './prefetch-queue';
 
@@ -257,10 +264,43 @@ export function RouterRoot({
 
   const [isNavigating, setIsNavigating] = useState(false);
   const [notFoundTriggered, setNotFoundTriggered] = useState(false);
+  const navStartTimeRef = useRef<number | null>(null);
 
   const handleRouteResolved = useCallback(() => {
     setIsNavigating(false);
-  }, []);
+    if (
+      navStartTimeRef.current !== null &&
+      typeof import.meta !== 'undefined' &&
+      import.meta.env?.DEV
+    ) {
+      const navDuration =
+        typeof performance !== 'undefined' ? performance.now() - navStartTimeRef.current : 0;
+      navStartTimeRef.current = null;
+      if (manifest) {
+        const currentMatched = manifest.match(pathname);
+        if (currentMatched) {
+          const chunkGroups = partitionChunks(currentMatched.chunks ?? []);
+          const loaderEntries: DebugLoaderLogEntry[] = [];
+          if (currentMatched.loaders) {
+            for (const loader of currentMatched.loaders) {
+              const resolvedArgs = resolveLoaderArgs(loader, currentMatched.params, searchParams);
+              loaderEntries.push(
+                createLoaderDebugEntry(loader, resolvedArgs, cacheContext, undefined, 0.0),
+              );
+            }
+          }
+          emitClientDebugEvent({
+            kind: 'client',
+            type: 'CSR',
+            path: pathname,
+            durationMs: navDuration,
+            chunks: chunkGroups.length > 0 ? chunkGroups : undefined,
+            loaders: loaderEntries.length > 0 ? loaderEntries : undefined,
+          });
+        }
+      }
+    }
+  }, [manifest, pathname, searchParams, cacheContext]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -283,6 +323,7 @@ export function RouterRoot({
       return;
     }
 
+    navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
     setNotFoundTriggered(false);
     setIsNavigating(true);
 
@@ -433,12 +474,24 @@ export function Link({
         return;
       }
 
+      const prefetchStartTime = typeof performance !== 'undefined' ? performance.now() : 0;
+      const initialChunkGroups = partitionChunks(matched.chunks ?? []);
+      let chunkDuration = 0;
       const prefetchTasks: Promise<unknown>[] = [];
 
       if (matched.preloadChunk) {
-        prefetchTasks.push(matched.preloadChunk().catch(() => {}));
+        prefetchTasks.push(
+          (async () => {
+            const cStart = typeof performance !== 'undefined' ? performance.now() : 0;
+            try {
+              await matched.preloadChunk?.();
+            } catch {}
+            chunkDuration = typeof performance !== 'undefined' ? performance.now() - cStart : 0;
+          })(),
+        );
       }
 
+      const loaderEntries: DebugLoaderLogEntry[] = [];
       if (cacheContext && matched.loaders) {
         const queryPart = to.split('?')[1] ?? '';
         const searchParams = new URLSearchParams(queryPart);
@@ -458,6 +511,8 @@ export function Link({
               cacheContext.cache.prefetch(loader, resolvedArgs);
             }
           }
+
+          loaderEntries.push(createLoaderDebugEntry(loader, resolvedArgs, cacheContext));
         }
       }
 
@@ -485,6 +540,43 @@ export function Link({
 
       if (prefetchTasks.length > 0) {
         await Promise.allSettled(prefetchTasks);
+      }
+
+      if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
+        const totalDuration =
+          typeof performance !== 'undefined' ? performance.now() - prefetchStartTime : 0;
+        const chunkGroups = initialChunkGroups.map((g) =>
+          g.status === 'MISS' ? { ...g, durationMs: chunkDuration || totalDuration } : g,
+        );
+        const finalLoaders = loaderEntries.map((l, idx) => {
+          if (l.status === 'MISS' && cacheContext) {
+            const loader = matched.loaders?.[idx];
+            const resolvedArgs = loader
+              ? resolveLoaderArgs(
+                  loader,
+                  matched.params,
+                  new URLSearchParams(to.split('?')[1] ?? ''),
+                )
+              : l.args;
+            return createLoaderDebugEntry(
+              loader ?? { id: l.name },
+              resolvedArgs,
+              cacheContext,
+              'MISS',
+              totalDuration,
+            );
+          }
+          return l;
+        });
+
+        emitClientDebugEvent({
+          kind: 'client',
+          type: 'Prefetch',
+          path: to,
+          durationMs: totalDuration,
+          chunks: chunkGroups.length > 0 ? chunkGroups : undefined,
+          loaders: finalLoaders.length > 0 ? finalLoaders : undefined,
+        });
       }
     },
     [manifest, cacheContext, to, prefetch],
