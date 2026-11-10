@@ -1,4 +1,11 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
+import type {
+  DebugActionLogEvent,
+  DebugLoaderLogEntry,
+  DebugLogEvent,
+  ReknewDebugOptions,
+} from '../../types';
+import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag } from '../etag';
 import type { ServerAction } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
@@ -19,6 +26,8 @@ export interface ActionHandlerOptions {
   userScope?: string;
   memoryCache?: ServerMemoryCache;
   contextInit?: RequestContextOptions;
+  debug?: boolean | ReknewDebugOptions;
+  onLog?: (event: DebugLogEvent) => void;
 }
 
 export async function handleAction(
@@ -101,7 +110,9 @@ export async function handleAction(
     currentScope: 'private',
   });
 
+  const actionStartTime = performance.now();
   const actionResult = await runWithRequestContext(ctx, () => action(validatedActionArgs));
+  const actionDurationMs = performance.now() - actionStartTime;
 
   const invalidatedTags = Array.from(ctx.invalidatedTags);
 
@@ -110,6 +121,7 @@ export async function handleAction(
   }
 
   const updatedLoaders: Record<string, { data: unknown; etag: string; tags: string[] }> = {};
+  const debugLoaderEntries: DebugLoaderLogEntry[] = [];
 
   if (
     invalidatedTags.length > 0 &&
@@ -138,13 +150,41 @@ export async function handleAction(
       const isMatched = tags.some((tag: string) => tagSet.has(tag));
 
       if (isMatched) {
+        const loaderStart = performance.now();
         const rawData = await runWithRequestContext(ctx, () => loader(loaderArgs));
+        const loaderDurationMs = performance.now() - loaderStart;
         const data = normalizeLoaderData(rawData);
         const etag = generateWeakEtag(canonicalJson(data));
         const key = `${loader.id}:${canonicalJson(loaderArgs)}`;
         updatedLoaders[key] = { data, etag, tags };
+
+        debugLoaderEntries.push({
+          scope: loader.scope ?? (loader.options as { scope?: string })?.scope ?? 'private',
+          name: loader.id || loader.name || 'loader',
+          args: loaderArgs as Record<string, unknown>,
+          status: 'MISS',
+          durationMs: loaderDurationMs,
+          ttlSeconds: loader.options?.serverStaleTime ?? loader.options?.staleTime,
+          tags,
+        });
       }
     }
+  }
+
+  const debugEvent: DebugActionLogEvent = {
+    kind: 'action',
+    name: action.id,
+    args: (validatedActionArgs ?? payload.args) as Record<string, unknown> | undefined,
+    durationMs: actionDurationMs,
+    invalidate: invalidatedTags.length > 0 ? invalidatedTags : undefined,
+    loaders: debugLoaderEntries.length > 0 ? debugLoaderEntries : undefined,
+  };
+
+  if (options.onLog) {
+    options.onLog(debugEvent);
+  } else if (options.debug) {
+    const logger = createDebugLogger({ debug: options.debug });
+    logger.log(debugEvent);
   }
 
   const headers = new Headers();

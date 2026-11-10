@@ -1,3 +1,4 @@
+import type { DebugLogEvent, ReknewDebugOptions } from '../../types';
 import type { ServerMemoryCache } from '../memory-cache';
 import type { RequestContextOptions } from '../request-context';
 import { type ActionHandlerOptions, type AnyServerAction, handleAction } from './action-handler';
@@ -15,6 +16,8 @@ export interface RpcDispatcherOptions {
   userScope?: string;
   memoryCache?: ServerMemoryCache;
   contextInit?: RequestContextOptions;
+  debug?: boolean | ReknewDebugOptions;
+  onLog?: (event: DebugLogEvent) => void;
 }
 
 export async function handleRpcRequest(
@@ -52,6 +55,8 @@ export async function handleRpcRequest(
       userScope: options.userScope,
       memoryCache: options.memoryCache,
       contextInit: options.contextInit,
+      debug: options.debug,
+      onLog: options.onLog,
     };
     return handleAction(request, actionOptions);
   }

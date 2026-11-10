@@ -3,6 +3,7 @@ import {
   createTag,
   handleAction,
   handleSsr,
+  invalidate,
   serverAction,
   serverLoader,
 } from '../../packages/reknew/src/server';
@@ -28,8 +29,9 @@ describe('SSR and Action debug logging integration', () => {
     const postDetailLoader = serverLoader(
       async (args: { id: string }) => ({ id: args.id, title: `Post ${args.id}` }),
       {
+        id: 'postDetailLoader',
         scope: 'public',
-        serverStaleTime: 300,
+        serverStaleTime: 300_000,
         cacheTag: (args) => [PostTag(args)],
       },
     );
@@ -114,10 +116,12 @@ describe('SSR and Action debug logging integration', () => {
     };
 
     const pubLoader = serverLoader(async () => ({ items: ['a', 'b'] }), {
+      id: 'pubLoader',
       scope: 'public',
       serverStaleTime: 600,
     });
     const privLoader = serverLoader(async () => ({ user: 'alice' }), {
+      id: 'privLoader',
       scope: 'private',
     });
 
@@ -172,6 +176,7 @@ describe('SSR and Action debug logging integration', () => {
     };
 
     const privLoader = serverLoader(async () => ({ secret: 123 }), {
+      id: 'privLoader',
       scope: 'private',
     });
 
@@ -217,18 +222,20 @@ describe('SSR and Action debug logging integration', () => {
       logs.push(event);
     };
 
+    const CartItemsTag = createTag(() => 'cart-items');
     const cartLoader = serverLoader(async () => ({ items: [] }), {
       id: 'cartLoader',
       scope: 'private',
+      cacheTag: () => [CartItemsTag()],
     });
 
     const addToCartAction = serverAction(
       async (args: { productId: string }) => {
+        invalidate('cart-items');
         return { success: true, added: args.productId };
       },
       {
         id: 'addToCartAction',
-        invalidate: ['cart-items'],
       },
     );
 

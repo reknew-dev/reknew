@@ -10,11 +10,16 @@ import { createDataCache } from '../../runtime/cache/data-cache';
 import { renderHeadElements } from '../../runtime/react/head';
 import type {
   AnyServerLoader,
+  DebugLoaderLogEntry,
+  DebugLogEvent,
+  DebugSsrLogEvent,
   MatchedRoute,
   NotFoundEnvelope,
   RedirectEnvelope,
+  ReknewDebugOptions,
   RouteManifest,
 } from '../../types';
+import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
@@ -39,6 +44,8 @@ export interface SsrHandlerOptions {
   serverMemoryCache?: ServerMemoryCache;
   disableHtmlCache?: boolean;
   disablePpr?: boolean;
+  debug?: boolean | ReknewDebugOptions;
+  onLog?: (event: DebugLogEvent) => void;
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
@@ -109,6 +116,8 @@ interface ResolvedPublicLoaderEntry {
   serverStaleTime: number;
   staleTime: number;
   remainingTtlMs: number;
+  status: 'HIT' | 'MISS';
+  durationMs: number;
 }
 
 async function resolvePublicLoaderEntry(
@@ -120,6 +129,7 @@ async function resolvePublicLoaderEntry(
   const serverStaleTime = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
   const staleTime = loader.options?.staleTime ?? 0;
   const now = Date.now();
+  const start = performance.now();
 
   if (memoryCache) {
     const cached = await memoryCache.get(cacheKey);
@@ -140,11 +150,14 @@ async function resolvePublicLoaderEntry(
         serverStaleTime,
         staleTime,
         remainingTtlMs,
+        status: 'HIT',
+        durationMs: performance.now() - start,
       };
     }
   }
 
   const result = await loader(args);
+  const durationMs = performance.now() - start;
   if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
     return result;
   }
@@ -172,6 +185,8 @@ async function resolvePublicLoaderEntry(
     serverStaleTime,
     staleTime,
     remainingTtlMs: serverStaleTime,
+    status: 'MISS',
+    durationMs,
   };
 }
 
@@ -179,6 +194,16 @@ async function resolvePublicLoaderEntry(
  * Handles streaming SSR request with early head flush and data cache injection.
  */
 export async function handleSsr(request: Request, options: SsrHandlerOptions): Promise<Response> {
+  const ssrStartTime = performance.now();
+  const emitDebugLog = (event: DebugSsrLogEvent) => {
+    if (options.onLog) {
+      options.onLog(event);
+    } else if (options.debug) {
+      const logger = createDebugLogger({ debug: options.debug });
+      logger.log(event);
+    }
+  };
+
   const url = new URL(request.url);
   const matchedRoute = options.manifest.match(url.pathname);
 
@@ -198,6 +223,32 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   if (isPurePublic && isGetOrHead && options.serverMemoryCache && !options.disableHtmlCache) {
     const cached = await options.serverMemoryCache.get(cacheKey);
     if (cached) {
+      const durationMs = performance.now() - ssrStartTime;
+      const ttlSeconds = Math.max(0, Math.round(cached.ttlMs / 1000));
+      const debugLoaders: DebugLoaderLogEntry[] = (matchedRoute.loaders ?? []).map((loader) => {
+        const resolvedArgs = matchedRoute.params;
+        const tags = loader.options?.cacheTag ? loader.options.cacheTag(resolvedArgs) : [];
+        return {
+          scope: (loader.options?.scope ?? loader.scope ?? 'public') as 'public' | 'private',
+          name: loader.id || loader.name || 'loader',
+          args: resolvedArgs as Record<string, unknown>,
+          status: 'HIT' as const,
+          durationMs: 0.0,
+          ttlSeconds,
+          tags,
+        };
+      });
+
+      emitDebugLog({
+        kind: 'ssr',
+        mode: 'STATIC',
+        path: url.pathname,
+        status: 'HIT',
+        durationMs,
+        ttlSeconds,
+        loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
+      });
+
       const ifNoneMatch = request.headers.get('if-none-match');
       if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
         const headers = new Headers();
@@ -246,10 +297,26 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   ) {
     const shellCacheKey = `shell:${url.pathname}${url.search}`;
     let shellTemplate: string | null = null;
+    let shellTtlMs: number | undefined;
     const cachedShell = await options.serverMemoryCache.get(shellCacheKey);
+    const debugLoaders: DebugLoaderLogEntry[] = [];
 
     if (cachedShell) {
       shellTemplate = cachedShell.jsonPayload;
+      shellTtlMs = cachedShell.ttlMs;
+      for (const loader of loaderClassification.publicLoaders) {
+        const args = matchedRoute.params;
+        const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+        debugLoaders.push({
+          scope: 'public',
+          name: loader.id || loader.name || 'loader',
+          args: args as Record<string, unknown>,
+          status: 'HIT',
+          durationMs: 0.0,
+          ttlSeconds: Math.max(0, Math.round(cachedShell.ttlMs / 1000)),
+          tags,
+        });
+      }
     } else {
       const publicCache: Record<
         string,
@@ -359,10 +426,21 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           publicTags.push(tag);
         }
         publicStaleTimes.push(entry.remainingTtlMs);
+
+        debugLoaders.push({
+          scope: 'public',
+          name: loader.id || loader.name || 'loader',
+          args: args as Record<string, unknown>,
+          status: entry.status,
+          durationMs: entry.durationMs,
+          ttlSeconds: Math.max(0, Math.round(entry.remainingTtlMs / 1000)),
+          tags: entry.tags,
+        });
       }
 
       const minPublicStaleTime =
         publicStaleTimes.length > 0 ? Math.min(...publicStaleTimes) : 300_000;
+      shellTtlMs = minPublicStaleTime;
       const combinedPublicTags = Array.from(new Set(publicTags));
 
       const shellDataCache = createDataCache({ suspendOnMissing: true });
@@ -511,6 +589,30 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       },
     });
 
+    for (const loader of loaderClassification.privateLoaders) {
+      const args = matchedRoute.params;
+      const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+      debugLoaders.push({
+        scope: 'private',
+        name: loader.id || loader.name || 'loader',
+        args: args as Record<string, unknown>,
+        status: 'MISS',
+        tags,
+      });
+    }
+
+    const shellDurationMs = performance.now() - ssrStartTime;
+    emitDebugLog({
+      kind: 'ssr',
+      mode: 'HYBRID',
+      path: url.pathname,
+      shellStatus: cachedShell ? 'HIT' : 'MISS',
+      shellDurationMs,
+      totalDurationMs: shellDurationMs,
+      ttlSeconds: shellTtlMs !== undefined ? Math.max(0, Math.round(shellTtlMs / 1000)) : undefined,
+      loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
+    });
+
     return new Response(pprStream, {
       status: 200,
       headers,
@@ -534,6 +636,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const allTags: string[] = [];
       const allStaleTimes: number[] = [];
       let headHtml = '';
+      const debugLoaders: DebugLoaderLogEntry[] = [];
 
       const effectiveMemoryCache = options.disableHtmlCache ? undefined : options.serverMemoryCache;
 
@@ -669,8 +772,20 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               allTags.push(tag);
             }
             allStaleTimes.push(entry.remainingTtlMs);
+
+            debugLoaders.push({
+              scope: 'public',
+              name: loader.id || loader.name || 'loader',
+              args: args as Record<string, unknown>,
+              status: entry.status,
+              durationMs: entry.durationMs,
+              ttlSeconds: Math.max(0, Math.round(entry.remainingTtlMs / 1000)),
+              tags: entry.tags,
+            });
           } else {
+            const privLoaderStart = performance.now();
             const result = await loader(args);
+            const privDuration = performance.now() - privLoaderStart;
 
             if (isRedirectEnvelope(result)) {
               return new Response(null, {
@@ -715,6 +830,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               }
             }
             allStaleTimes.push(serverStaleTime);
+
+            debugLoaders.push({
+              scope: 'private',
+              name: loader.id || loader.name || 'loader',
+              args: args as Record<string, unknown>,
+              status: 'MISS',
+              durationMs: privDuration,
+              tags: Array.isArray(tags) ? tags : [],
+            });
           }
         }
       }
@@ -801,6 +925,17 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           return new Response(null, { status: 200, headers });
         }
 
+        const totalDurationMs = performance.now() - ssrStartTime;
+        emitDebugLog({
+          kind: 'ssr',
+          mode: 'STATIC',
+          path: url.pathname,
+          status: 'MISS',
+          durationMs: totalDurationMs,
+          ttlSeconds: Math.max(0, Math.round(minServerStaleTime / 1000)),
+          loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
+        });
+
         return new Response(fullHtml, {
           status: 200,
           headers,
@@ -833,6 +968,19 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           controller.enqueue(closingBytes);
           controller.close();
         },
+      });
+
+      const totalDurationMs = performance.now() - ssrStartTime;
+      emitDebugLog({
+        kind: 'ssr',
+        mode: loaderClassification.isPurePublic ? 'STATIC' : 'DYNAMIC',
+        path: url.pathname,
+        status: loaderClassification.isPurePublic ? 'MISS' : undefined,
+        durationMs: totalDurationMs,
+        ttlSeconds: loaderClassification.isPurePublic
+          ? Math.max(0, Math.round(minServerStaleTime / 1000))
+          : undefined,
+        loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
       });
 
       const headers = new Headers();
