@@ -309,4 +309,53 @@ describe('<Link> component', () => {
     await Promise.resolve();
     expect(prefetchSpy).toHaveBeenCalledWith(postLoader, { postId: '42' });
   });
+
+  it('parallelizes preloadChunk and cache.prefetch without blocking loader requests', async () => {
+    let resolveChunk: () => void = () => {};
+    const chunkPromise = new Promise<void>((resolve) => {
+      resolveChunk = resolve;
+    });
+    const preloadChunk = vi.fn().mockImplementation(() => chunkPromise);
+    const pubLoader = serverLoader(async () => ({ data: 'parallel' }), { scope: 'public' });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/parallel-route') {
+          return {
+            id: 'parallel_route',
+            pattern: '^/parallel-route$',
+            params: {},
+            component: () => <div>Parallel Route</div>,
+            loaders: [pubLoader as unknown as AnyServerLoader],
+            preloadChunk,
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache();
+    const prefetchSpy = vi.spyOn(cache, 'prefetch');
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/parallel-route">Parallel</Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    if (mockIntersectionCallback && anchor) {
+      mockIntersectionCallback([{ target: anchor, isIntersecting: true }]);
+    }
+
+    expect(preloadChunk).toHaveBeenCalledTimes(1);
+    expect(prefetchSpy).toHaveBeenCalledTimes(1);
+    expect(prefetchSpy).toHaveBeenCalledWith(pubLoader, {});
+
+    resolveChunk();
+    await Promise.resolve();
+  });
 });
