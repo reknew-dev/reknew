@@ -447,7 +447,9 @@ describe('createDebugLogger', () => {
     };
 
     expect(formatDebugLog(chunksOnly)).toBe(
-      ['[Prefetch] /about | (2.1ms)', '  └─ chunks  :', '     └─ MISS : AboutPage (2.1ms)'].join('\n'),
+      ['[Prefetch] /about | (2.1ms)', '  └─ chunks  :', '     └─ MISS : AboutPage (2.1ms)'].join(
+        '\n',
+      ),
     );
 
     const loadersOnly: DebugClientLogEvent = {
@@ -466,9 +468,11 @@ describe('createDebugLogger', () => {
     };
 
     expect(formatDebugLog(loadersOnly)).toBe(
-      ['[CSR] /data | (1.0ms)', '  └─ loaders :', '     └─ [public] dataLoader() | HIT (0.0ms)'].join(
-        '\n',
-      ),
+      [
+        '[CSR] /data | (1.0ms)',
+        '  └─ loaders :',
+        '     └─ [public] dataLoader() | HIT (0.0ms)',
+      ].join('\n'),
     );
   });
 

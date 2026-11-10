@@ -49,5 +49,6 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(routesCode).toContain('import("/app/posts/[id]/page.tsx")');
     expect(routesCode).not.toContain("import('/' + filePath)");
     expect(routesCode).toContain('get head()');
+    expect(routesCode).toContain('chunks: ["RootLayout","HomePage"]');
   });
 });

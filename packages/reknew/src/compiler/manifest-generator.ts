@@ -223,6 +223,7 @@ export interface RouteModuleAnalysis {
   hasHead: boolean;
   hoistedLoaders: HoistedLoaderAnalysis[];
   relativeImports?: string[];
+  componentName?: string;
 }
 
 export interface ResolvedLoaderMetadata {
@@ -547,6 +548,82 @@ function parseHoistableArgsNode(argsNode: any, loaderName: string): HoistedLoade
   return null;
 }
 
+function pascalCase(str: string): string {
+  return str
+    .replace(/[[\]*:]/g, '')
+    .split(/[-_/]+/)
+    .filter(Boolean)
+    .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
+    .join('');
+}
+
+function fallbackComponentNameFromPath(relPath: string): string {
+  const clean = relPath.replace(/\.[^/.]+$/, '');
+  const segments = clean.split('/').filter(Boolean);
+  const last = segments[segments.length - 1];
+
+  if (last === 'layout') {
+    if (segments.length === 2 && segments[0] === 'app') {
+      return 'RootLayout';
+    }
+    const parent = segments[segments.length - 2] ?? '';
+    return `${pascalCase(parent)}Layout`;
+  }
+  if (last === 'page') {
+    if (segments.length === 2 && segments[0] === 'app') {
+      return 'HomePage';
+    }
+    const parentSegments = segments.slice(1, -1);
+    return `${pascalCase(parentSegments.join('-'))}Page`;
+  }
+  return pascalCase(last ?? 'Component');
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST program
+function extractExportedComponentName(ast: any): string | null {
+  let defaultName: string | null = null;
+  let namedComponent: string | null = null;
+
+  for (const stmt of ast.program.body) {
+    if (stmt.type === 'ExportDefaultDeclaration') {
+      const decl = stmt.declaration;
+      if (decl.type === 'FunctionDeclaration' && decl.id?.name) {
+        defaultName = decl.id.name;
+      } else if (decl.type === 'Identifier') {
+        defaultName = decl.name;
+      }
+    } else if (stmt.type === 'ExportNamedDeclaration') {
+      if (stmt.declaration?.type === 'FunctionDeclaration' && stmt.declaration.id?.name) {
+        const name = stmt.declaration.id.name;
+        if (/^[A-Z][a-zA-Z0-9]*$/.test(name) && !namedComponent) {
+          namedComponent = name;
+        }
+      } else if (stmt.declaration?.type === 'VariableDeclaration') {
+        for (const d of stmt.declaration.declarations) {
+          if (
+            d.id?.type === 'Identifier' &&
+            /^[A-Z][a-zA-Z0-9]*$/.test(d.id.name) &&
+            !namedComponent
+          ) {
+            namedComponent = d.id.name;
+          }
+        }
+      }
+    }
+  }
+
+  return defaultName ?? namedComponent;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST program
+function resolveComponentName(ast: any, relPath: string): string {
+  const extracted = extractExportedComponentName(ast);
+  if (extracted && extracted !== 'Page' && extracted !== 'Layout') {
+    return extracted;
+  }
+  return fallbackComponentNameFromPath(relPath);
+}
+
 /**
  * Analyzes route module AST for createHead presence and hoistable loader calls.
  */
@@ -669,10 +746,13 @@ export function analyzeRouteModule(
     }
   }
 
+  const componentName = resolveComponentName(ast, filePath);
+
   return {
     hasHead,
     hoistedLoaders,
     relativeImports,
+    componentName,
   };
 }
 
@@ -830,9 +910,14 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     return empty;
   }
 
-  function analyzeImportTree(entryRelPath: string): RouteModuleAnalysis {
+  function analyzeImportTree(entryRelPath: string): {
+    hasHead: boolean;
+    hoistedLoaders: HoistedLoaderAnalysis[];
+    chunks: string[];
+  } {
     const visited = new Set<string>();
     const combinedLoaders: HoistedLoaderAnalysis[] = [];
+    const collectedChunks: string[] = [];
     let rootHasHead = false;
 
     function visit(relPath: string, isEntry: boolean): void {
@@ -843,6 +928,9 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
       const analysis = getModuleAnalysis(relPath);
       if (isEntry && analysis.hasHead) {
         rootHasHead = true;
+      }
+      if (analysis.componentName && !collectedChunks.includes(analysis.componentName)) {
+        collectedChunks.push(analysis.componentName);
       }
       combinedLoaders.push(...analysis.hoistedLoaders);
 
@@ -858,6 +946,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     return {
       hasHead: rootHasHead,
       hoistedLoaders: combinedLoaders,
+      chunks: collectedChunks,
     };
   }
 
@@ -870,6 +959,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     let hasHead = pageAnalysis.hasHead;
     let headChunk = pageAnalysis.hasHead ? `${route.pageFile}?reknew-head` : undefined;
     const combinedLoaders = [...pageAnalysis.hoistedLoaders];
+    const combinedChunks: string[] = [];
 
     for (const layoutRel of route.layoutFiles) {
       const lAnalysis = analyzeImportTree(layoutRel);
@@ -880,6 +970,17 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
         }
       }
       combinedLoaders.push(...lAnalysis.hoistedLoaders);
+      for (const chunk of lAnalysis.chunks) {
+        if (!combinedChunks.includes(chunk)) {
+          combinedChunks.push(chunk);
+        }
+      }
+    }
+
+    for (const chunk of pageAnalysis.chunks) {
+      if (!combinedChunks.includes(chunk)) {
+        combinedChunks.push(chunk);
+      }
     }
 
     const uniqueLoaders: HoistedLoaderAnalysis[] = [];
@@ -898,6 +999,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
       headChunk,
       componentChunks: [...route.layoutFiles, route.pageFile],
       hoistedLoaders: uniqueLoaders,
+      chunks: combinedChunks,
     });
   }
 

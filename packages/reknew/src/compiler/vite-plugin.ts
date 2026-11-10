@@ -600,6 +600,7 @@ bootstrap();
     error: ${errorRef},
     notFound: ${notFoundRef},
     loaders: ${JSON.stringify(clientLoaders)},
+    chunks: ${JSON.stringify(route.chunks ?? [])},
     get head() {
       return ${pageRef}?.getModule?.()?.head ?? null;
     },
