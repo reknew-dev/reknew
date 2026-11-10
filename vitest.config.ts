@@ -13,5 +13,6 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.{test,spec}.{ts,tsx}'],
     environment: 'happy-dom',
+    setupFiles: ['./tests/setup-integrity-gate.ts'],
   },
 });

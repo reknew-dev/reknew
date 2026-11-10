@@ -8,7 +8,7 @@ import {
 
 const articleLoader = __createLoaderProxy<{ id: string }, { title: string }>('articleLoader', {
   scope: 'public',
-  staleTime: 0,
+  staleTime: 60_000,
   gcTime: 300_000,
   revalidateOnFocus: true,
 });
@@ -74,7 +74,11 @@ describe('client-entry hydration and streaming queue', () => {
     script.id = '__REKNEW_CACHE__';
     script.type = 'application/json';
     script.textContent = JSON.stringify({
-      'articleLoader:{"id":"1"}': { data: { title: 'Article 1' } },
+      'articleLoader:{"id":"1"}': {
+        data: { title: 'Article 1' },
+        staleTime: 60_000,
+        serverRemainingTtlMs: 60_000,
+      },
     });
     document.body.appendChild(script);
 
