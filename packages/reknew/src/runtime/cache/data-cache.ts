@@ -26,7 +26,7 @@ const PENDING_SNAPSHOT: CacheSnapshot<undefined> = Object.freeze({
 async function defaultPublicFetcher(
   loaderId: string,
   args: unknown,
-  opts: { etag?: string },
+  opts: { etag?: string; rev?: string },
 ): Promise<{
   data?: unknown;
   etag?: string;
@@ -34,7 +34,10 @@ async function defaultPublicFetcher(
   serverRemainingTtlMs?: number;
   status: number;
 }> {
-  const url = `/_reknew/loader/${encodeURIComponent(loaderId)}?args=${encodeURIComponent(canonicalJson(args))}`;
+  let url = `/_reknew/loader/${encodeURIComponent(loaderId)}?args=${encodeURIComponent(canonicalJson(args))}`;
+  if (opts.rev) {
+    url += `&rev=${encodeURIComponent(opts.rev)}`;
+  }
   const headers = new Headers();
   if (opts.etag) {
     headers.set('If-None-Match', opts.etag);
@@ -551,8 +554,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
                 parsedArgs = undefined;
               }
             }
+            const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
             void options
-              .fetcher(loaderId, parsedArgs, { etag: entry.etag, scope: entry.scope })
+              .fetcher(loaderId, parsedArgs, { etag: entry.etag, scope: entry.scope, rev })
               .then((res) => {
                 if (res.status === 200 && res.data !== undefined) {
                   setEntryData(key, res.data, {
@@ -593,9 +597,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           if (subs && subs.size > 0 && effectiveFetcher) {
             const separatorIdx = key.indexOf(':');
             const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+            const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
             const promise = effectiveFetcher(loaderId, args, {
               etag: entry.etag,
               scope: entry.scope,
+              rev,
             })
               .then((res) => {
                 if (res.status === 200 && res.data !== undefined) {
@@ -626,9 +632,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         entry.staleAt = 0;
         const subs = subscribersByKey.get(key);
         if (subs && subs.size > 0 && effectiveFetcher) {
+          const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
           const promise = effectiveFetcher(loader.id, args, {
             etag: entry.etag,
             scope: entry.scope,
+            rev,
           })
             .then((res) => {
               if (res.status === 200 && res.data !== undefined) {
@@ -788,6 +796,24 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
     const currentEntry = entries.get(key);
     const loaderScope = loader.options.scope ?? 'private';
+    const computedTags: string[] = [];
+    const loaderOptionsWithTag = loader.options as { cacheTag?: (args: unknown) => string[] };
+    if (typeof loaderOptionsWithTag?.cacheTag === 'function') {
+      try {
+        const tags = loaderOptionsWithTag.cacheTag(args);
+        if (Array.isArray(tags)) {
+          computedTags.push(...tags);
+        }
+      } catch {}
+    }
+    if (currentEntry?.tags) {
+      for (const t of currentEntry.tags) {
+        if (!computedTags.includes(t)) {
+          computedTags.push(t);
+        }
+      }
+    }
+    const rev = loaderScope === 'public' ? getRevisionTokenForTags(computedTags) : undefined;
     let reactPromise: Promise<TData> & {
       status?: 'pending' | 'fulfilled' | 'rejected';
       value?: TData;
@@ -797,6 +823,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const fetcherPromise = effectiveFetcher(loader.id, args, {
       etag: currentEntry?.etag,
       scope: loaderScope,
+      rev,
     })
       .then((res) => {
         inFlightPromises.delete(key);

@@ -128,6 +128,19 @@ function LikeComponent({
   );
 }
 
+function RevActionComponent({
+  actionProxy,
+}: {
+  actionProxy: ActionClientProxy<{ id: string }, { ok: boolean }>;
+}) {
+  const { execute } = useAction(actionProxy);
+  return (
+    <button type="button" onClick={() => void execute({ id: '1' })}>
+      Trigger
+    </button>
+  );
+}
+
 describe('React runtime hooks & DataCacheProvider', () => {
   afterEach(() => {
     cleanup();
@@ -276,6 +289,33 @@ describe('React runtime hooks & DataCacheProvider', () => {
     });
 
     expect(screen.getByText('likes:15')).toBeDefined();
+  });
+
+  it('forwards revision token from action response to cache on execution', async () => {
+    const cache = createDataCache();
+    const actionProxy = __createActionProxy<{ id: string }, { ok: boolean }>(
+      'likeAction',
+      async () => {
+        return {
+          actionResult: { ok: true },
+          invalidatedTags: ['posts-list'],
+          rev: 'rev-token-action.guest.sig',
+        };
+      },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RevActionComponent actionProxy={actionProxy} />
+      </DataCacheProvider>,
+    );
+
+    const button = screen.getByRole('button', { name: 'Trigger' });
+    await act(async () => {
+      button.click();
+    });
+
+    expect(cache.getRevisionTokenForTags(['posts-list'])).toBe('rev-token-action.guest.sig');
   });
 
   it('revalidates active loaders on visibilitychange after 300ms debounce', async () => {
