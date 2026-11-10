@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDebugLogger, formatDebugLog } from '../../packages/reknew/src/server/debug-logger';
-import type { DebugActionLogEvent, DebugSsrLogEvent } from '../../packages/reknew/src/types';
+import type {
+  DebugActionLogEvent,
+  DebugClientLogEvent,
+  DebugSsrLogEvent,
+} from '../../packages/reknew/src/types';
 
 describe('Debug logger tree formatter (formatDebugLog)', () => {
   it('formats SSR:STATIC on cache MISS with arguments, duration, ttl, and tags', () => {
@@ -303,5 +307,206 @@ describe('createDebugLogger', () => {
     });
 
     expect(printSpy).not.toHaveBeenCalled();
+  });
+
+  it('formats Hydrate event with CACHED chunks and CACHED loaders', () => {
+    const event: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'Hydrate',
+      path: '/',
+      durationMs: 3.4,
+      chunks: [
+        {
+          status: 'CACHED',
+          names: ['RootLayout', 'ProductListPage'],
+          durationMs: 0.0,
+        },
+      ],
+      loaders: [
+        {
+          scope: 'public',
+          name: 'bannerLoader',
+          status: 'CACHED',
+        },
+        {
+          scope: 'public',
+          name: 'productListLoader',
+          status: 'CACHED',
+        },
+      ],
+    };
+
+    const output = formatDebugLog(event);
+    const expected = [
+      '[Hydrate] / | (3.4ms)',
+      '  ├─ chunks  :',
+      '  │  └─ CACHED : RootLayout, ProductListPage (0.0ms)',
+      '  └─ loaders :',
+      '     ├─ [public] bannerLoader() | CACHED',
+      '     └─ [public] productListLoader() | CACHED',
+    ].join('\n');
+
+    expect(output).toBe(expected);
+  });
+
+  it('formats Prefetch event with split HIT and MISS chunks and loader details', () => {
+    const event: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'Prefetch',
+      path: '/posts/2',
+      durationMs: 8.3,
+      chunks: [
+        {
+          status: 'HIT',
+          names: ['RootLayout'],
+          durationMs: 0.0,
+        },
+        {
+          status: 'MISS',
+          names: ['PostDetailPage'],
+          durationMs: 8.1,
+        },
+      ],
+      loaders: [
+        {
+          scope: 'public',
+          name: 'postDetailLoader',
+          args: { id: '2' },
+          status: 'MISS',
+          durationMs: 8.3,
+          ttlSeconds: 60,
+          tags: ['post:2'],
+        },
+      ],
+    };
+
+    const output = formatDebugLog(event);
+    const expected = [
+      '[Prefetch] /posts/2 | (8.3ms)',
+      '  ├─ chunks  :',
+      '  │  ├─ HIT : RootLayout (0.0ms)',
+      '  │  └─ MISS : PostDetailPage (8.1ms)',
+      '  └─ loaders :',
+      '     └─ [public] postDetailLoader({"id":"2"}) | MISS (8.3ms) | ttl: 60s | tags: [post:2]',
+    ].join('\n');
+
+    expect(output).toBe(expected);
+  });
+
+  it('formats CSR navigation event with HIT chunks and loader cache hit', () => {
+    const event: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'CSR',
+      path: '/posts/2',
+      durationMs: 5.4,
+      chunks: [
+        {
+          status: 'HIT',
+          names: ['RootLayout', 'PostDetailPage'],
+          durationMs: 0.0,
+        },
+      ],
+      loaders: [
+        {
+          scope: 'public',
+          name: 'postDetailLoader',
+          args: { id: '2' },
+          status: 'HIT',
+          durationMs: 0.0,
+          ttlSeconds: 59,
+          tags: ['post:2'],
+        },
+      ],
+    };
+
+    const output = formatDebugLog(event);
+    const expected = [
+      '[CSR] /posts/2 | (5.4ms)',
+      '  ├─ chunks  :',
+      '  │  └─ HIT : RootLayout, PostDetailPage (0.0ms)',
+      '  └─ loaders :',
+      '     └─ [public] postDetailLoader({"id":"2"}) | HIT (0.0ms) | ttl: 59s | tags: [post:2]',
+    ].join('\n');
+
+    expect(output).toBe(expected);
+  });
+
+  it('formats client events with only chunks or only loaders', () => {
+    const chunksOnly: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'Prefetch',
+      path: '/about',
+      durationMs: 2.1,
+      chunks: [
+        {
+          status: 'MISS',
+          names: ['AboutPage'],
+          durationMs: 2.1,
+        },
+      ],
+    };
+
+    expect(formatDebugLog(chunksOnly)).toBe(
+      ['[Prefetch] /about | (2.1ms)', '  └─ chunks  :', '     └─ MISS : AboutPage (2.1ms)'].join('\n'),
+    );
+
+    const loadersOnly: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'CSR',
+      path: '/data',
+      durationMs: 1.0,
+      loaders: [
+        {
+          scope: 'public',
+          name: 'dataLoader',
+          status: 'HIT',
+          durationMs: 0.0,
+        },
+      ],
+    };
+
+    expect(formatDebugLog(loadersOnly)).toBe(
+      ['[CSR] /data | (1.0ms)', '  └─ loaders :', '     └─ [public] dataLoader() | HIT (0.0ms)'].join(
+        '\n',
+      ),
+    );
+  });
+
+  it('filters client telemetry events by type (hydrate, prefetch, csr)', () => {
+    const printSpy = vi.fn();
+    const logger = createDebugLogger({
+      debug: { hydrate: true, prefetch: false, csr: true },
+      print: printSpy,
+    });
+
+    expect(logger.isEnabled('hydrate')).toBe(true);
+    expect(logger.isEnabled('prefetch')).toBe(false);
+    expect(logger.isEnabled('csr')).toBe(true);
+
+    logger.log({
+      kind: 'client',
+      type: 'Prefetch',
+      path: '/posts/1',
+      durationMs: 5.0,
+    });
+    expect(printSpy).not.toHaveBeenCalled();
+
+    logger.log({
+      kind: 'client',
+      type: 'Hydrate',
+      path: '/',
+      durationMs: 2.0,
+    });
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(printSpy).toHaveBeenCalledWith('[Hydrate] / | (2.0ms)');
+
+    logger.log({
+      kind: 'client',
+      type: 'CSR',
+      path: '/posts/1',
+      durationMs: 3.0,
+    });
+    expect(printSpy).toHaveBeenCalledTimes(2);
+    expect(printSpy).toHaveBeenCalledWith('[CSR] /posts/1 | (3.0ms)');
   });
 });

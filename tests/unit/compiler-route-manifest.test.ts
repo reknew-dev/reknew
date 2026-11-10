@@ -72,6 +72,7 @@ export default function PostPage({ params }: { params: { id: string } }) {
     expect(homeRoute).toBeDefined();
     expect(homeRoute?.pattern).toBe('^/?$');
     expect(homeRoute?.pageFile).toBe('app/page.tsx');
+    expect(homeRoute?.chunks).toEqual(['RootLayout', 'HomePage']);
     expect(homeRoute?.hoistedLoaders.some((l) => l.loaderName === 'globalUserLoader')).toBe(true);
 
     const postRoute = manifest.routes.find((r) => r.path === '/posts/:id');
@@ -79,6 +80,7 @@ export default function PostPage({ params }: { params: { id: string } }) {
     expect(postRoute?.hasHead).toBe(true);
     expect(postRoute?.headChunk).toBe('app/posts/[id]/page.tsx?reknew-head');
     expect(postRoute?.componentChunks).toEqual(['app/layout.tsx', 'app/posts/[id]/page.tsx']);
+    expect(postRoute?.chunks).toEqual(['RootLayout', 'PostPage']);
     expect(postRoute?.paramNames).toEqual(['id']);
     expect(postRoute?.hoistedLoaders.some((l) => l.loaderName === 'postDetailLoader')).toBe(true);
   });
@@ -113,6 +115,7 @@ export default function Page() {
     const manifest = generateRouteManifest(appDir, tempDir);
     const homeRoute = manifest.routes.find((r) => r.path === '/');
     expect(homeRoute).toBeDefined();
+    expect(homeRoute?.chunks).toEqual(['HomePage', 'CatalogView']);
     expect(homeRoute?.hoistedLoaders.some((l) => l.loaderName === 'catalogItemsLoader')).toBe(true);
   });
 
