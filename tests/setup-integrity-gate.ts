@@ -78,9 +78,117 @@ function createDebugSafeFetch(original: typeof fetch): typeof fetch {
         : input instanceof URL
           ? input.href
           : (input as { url: string }).url;
-    if (urlStr?.includes('/_reknew/debug')) {
+
+    if (!urlStr) {
+      return original(input, init);
+    }
+
+    if (urlStr.includes('/_reknew/debug')) {
       return new Response(null, { status: 204 });
     }
+
+    const isInternalRpc =
+      urlStr.startsWith('/_reknew/') ||
+      urlStr.includes('localhost:3000/_reknew/') ||
+      urlStr.includes('127.0.0.1:3000/_reknew/');
+
+    if (isInternalRpc) {
+      const globalRegistry = globalThis as unknown as {
+        __REKNEW_LOADERS__?: Map<string, (args: unknown) => Promise<unknown>>;
+        __REKNEW_ACTIONS__?: Map<string, (args: unknown) => Promise<unknown>>;
+      };
+
+      const parsedUrl = new URL(urlStr, 'http://localhost:3000');
+
+      if (parsedUrl.pathname.startsWith('/_reknew/loader/')) {
+        const loaderId = decodeURIComponent(parsedUrl.pathname.replace('/_reknew/loader/', ''));
+        const loader = globalRegistry.__REKNEW_LOADERS__?.get(loaderId);
+        if (loader) {
+          try {
+            const rawArgs = parsedUrl.searchParams.get('args');
+            const args = rawArgs ? JSON.parse(rawArgs) : {};
+            const data = await loader(args);
+            return new Response(
+              JSON.stringify({
+                data,
+                etag: 'W/"auto-in-memory"',
+                tags: [],
+                serverStaleTime: 60000,
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            return new Response(JSON.stringify({ error: msg }), {
+              status: 500,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+        }
+        return new Response(null, { status: 304 });
+      }
+
+      if (parsedUrl.pathname.startsWith('/_reknew/private-batch')) {
+        try {
+          const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+          const items = Array.isArray(body?.loaders) ? body.loaders : [];
+          const updated: Record<
+            string,
+            { data: unknown; etag: string; tags: string[]; serverStaleTime: number }
+          > = {};
+          for (const item of items) {
+            const loaderId = item.loaderId ?? item.id;
+            const loader = globalRegistry.__REKNEW_LOADERS__?.get(loaderId);
+            if (loader) {
+              const data = await loader(item.args);
+              const key = item.key ?? `${loaderId}:${JSON.stringify(item.args ?? {})}`;
+              updated[key] = {
+                data,
+                etag: 'W/"batch-in-memory"',
+                tags: [],
+                serverStaleTime: 60000,
+              };
+            }
+          }
+          return new Response(JSON.stringify({ updated, notModified: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        } catch {
+          return new Response(JSON.stringify({ updated: {}, notModified: [] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+      }
+
+      if (parsedUrl.pathname.startsWith('/_reknew/action/')) {
+        const actionId = decodeURIComponent(parsedUrl.pathname.replace('/_reknew/action/', ''));
+        const action = globalRegistry.__REKNEW_ACTIONS__?.get(actionId);
+        if (action) {
+          try {
+            const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+            const result = await action(body?.args);
+            return new Response(
+              JSON.stringify({
+                actionResult: result,
+                updatedLoaders: {},
+                invalidatedTags: [],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            return new Response(JSON.stringify({ error: msg }), {
+              status: 500,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+        }
+        return new Response(null, { status: 304 });
+      }
+    }
+
     return original(input, init);
   };
 }
@@ -136,14 +244,16 @@ function handleConsoleMessage(type: 'error' | 'warn', args: unknown[]): void {
   }
 }
 
+const safeFetch =
+  typeof originalFetch === 'function' ? createDebugSafeFetch(originalFetch) : undefined;
+
 beforeEach(() => {
   activeExpectedFilters.length = 0;
   unexpectedErrors = [];
 
   resetAllContextRenderers();
 
-  if (typeof originalFetch === 'function') {
-    const safeFetch = createDebugSafeFetch(originalFetch);
+  if (safeFetch) {
     globalThis.fetch = safeFetch;
     if (typeof window !== 'undefined') {
       window.fetch = safeFetch;
@@ -163,10 +273,10 @@ beforeEach(() => {
 afterEach(() => {
   console.error = originalConsoleError;
   console.warn = originalConsoleWarn;
-  if (typeof originalFetch === 'function') {
-    globalThis.fetch = originalFetch;
+  if (safeFetch) {
+    globalThis.fetch = safeFetch;
     if (typeof window !== 'undefined') {
-      window.fetch = originalFetch;
+      window.fetch = safeFetch;
     }
   }
 
