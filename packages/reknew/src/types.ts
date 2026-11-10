@@ -370,6 +370,7 @@ export interface MatchedRoute {
   head?: AnyHeadDefinition;
   loaders?: AnyServerLoader[];
   preloadChunk?: () => Promise<unknown>;
+  chunks?: string[];
 }
 
 /**
@@ -392,6 +393,7 @@ export interface RouteManifest {
     head?: AnyHeadDefinition;
     loaders?: AnyServerLoader[];
     preloadChunk?: () => Promise<unknown>;
+    chunks?: string[];
   }>;
   match: (pathname: string) => MatchedRoute | null;
 }
@@ -408,9 +410,9 @@ export interface ReknewDebugOptions {
 }
 
 /**
- * Execution and cache status of a loader during SSR or action execution.
+ * Execution and cache status of a loader during SSR, client hydration, or action execution.
  */
-export type DebugLoaderStatus = 'HIT' | 'MISS' | 'SWR';
+export type DebugLoaderStatus = 'CACHED' | 'HIT' | 'MISS' | 'SWR';
 
 /**
  * Log entry representing the state of an individual loader.
@@ -423,6 +425,15 @@ export interface DebugLoaderLogEntry {
   durationMs?: number;
   ttlSeconds?: number;
   tags?: string[];
+}
+
+/**
+ * Group of chunks loaded with their cache status and load duration.
+ */
+export interface DebugChunkLogGroup {
+  status: 'CACHED' | 'HIT' | 'MISS';
+  names: string[];
+  durationMs?: number;
 }
 
 /**
@@ -454,9 +465,21 @@ export interface DebugActionLogEvent {
 }
 
 /**
- * Union of server debug log events.
+ * Client-side log event emitted during hydration, prefetch, or CSR navigation.
  */
-export type DebugLogEvent = DebugSsrLogEvent | DebugActionLogEvent;
+export interface DebugClientLogEvent {
+  kind: 'client';
+  type: 'Hydrate' | 'Prefetch' | 'CSR';
+  path: string;
+  durationMs?: number;
+  chunks?: DebugChunkLogGroup[];
+  loaders?: DebugLoaderLogEntry[];
+}
+
+/**
+ * Union of server and client debug log events.
+ */
+export type DebugLogEvent = DebugSsrLogEvent | DebugActionLogEvent | DebugClientLogEvent;
 
 /**
  * Interface for the Reknew unified debug logger.
