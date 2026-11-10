@@ -13,6 +13,7 @@ import type {
   DataCache,
   LoaderClientProxy,
 } from '../../packages/reknew/src/types';
+import { allowExpectedError } from '../setup-integrity-gate';
 
 class TestErrorBoundary extends Component<
   { children: ReactNode; fallback: (error: Error) => ReactNode },
@@ -221,6 +222,7 @@ describe('React runtime hooks & DataCacheProvider', () => {
   });
 
   it('throws to ErrorBoundary when loader.read encounters an error entry', () => {
+    allowExpectedError(/Boom in loader|The above error occurred in/);
     const cache = createDataCache();
     const loader = __createLoaderProxy<void, { data: string }>('failLoader', {
       scope: 'public',

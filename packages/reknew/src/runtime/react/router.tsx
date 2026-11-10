@@ -46,8 +46,8 @@ export interface RouterContextValue {
   manifest?: RouteManifest;
 }
 
-const RouterContext = createContext<RouterContextValue | null>(null);
-const ParamsContext = createContext<Record<string, string>>({});
+export const RouterContext = createContext<RouterContextValue | null>(null);
+export const ParamsContext = createContext<Record<string, string>>({});
 
 let reloadRequired = false;
 

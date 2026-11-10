@@ -8,6 +8,7 @@ import type {
   RedirectEnvelope,
   RouteManifest,
 } from '../../packages/reknew/src/types';
+import { allowExpectedError } from '../setup-integrity-gate';
 
 function TestProfilePage() {
   const params = useParams<{ username: string }>();
@@ -147,6 +148,7 @@ describe('RouterRoot & hooks', () => {
   });
 
   it('handles redirect envelope during navigation', () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect/);
     const manifestWithRedirect: RouteManifest = {
       routes: [],
       match: (pathname: string) => {
@@ -168,6 +170,7 @@ describe('RouterRoot & hooks', () => {
   });
 
   it('handles notFound envelope thrown inside component', () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|notFound/);
     const manifestWithNotFound: RouteManifest = {
       routes: [],
       match: (pathname: string) => {
