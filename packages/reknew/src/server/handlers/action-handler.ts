@@ -14,6 +14,7 @@ import {
   type RequestContextOptions,
   runWithRequestContext,
 } from '../request-context';
+import { createRevisionToken } from '../revision-token';
 import type { AnyServerLoader } from './public-loader';
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous action registry
@@ -28,6 +29,7 @@ export interface ActionHandlerOptions {
   contextInit?: RequestContextOptions;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
+  secrets?: [string, ...string[]];
 }
 
 export async function handleAction(
@@ -194,12 +196,25 @@ export async function handleAction(
     headers.set('X-Reload-Required', 'true');
   }
 
+  let rev: string | undefined;
+  if (invalidatedTags.length > 0 && options.secrets && options.secrets.length > 0) {
+    const primarySecret = options.secrets[0];
+    if (primarySecret) {
+      rev = await createRevisionToken({
+        secret: primarySecret,
+        invalidatedTags,
+        userScope: options.userScope ?? 'guest',
+      });
+    }
+  }
+
   const userScope = options.userScope ?? 'guest';
   const responseBody = JSON.stringify({
     userScope,
     actionResult,
     updatedLoaders,
     invalidatedTags,
+    rev,
   });
 
   return new Response(responseBody, {

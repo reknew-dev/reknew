@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { handlePublicLoader } from '../../packages/reknew/src/server/handlers/public-loader';
 import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import { createRevisionToken } from '../../packages/reknew/src/server/revision-token';
 import type { Schema } from '../../packages/reknew/src/types';
 
 describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
@@ -193,5 +194,118 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     const body = await res.json();
     expect(body.serverStaleTime).toBe(300_000);
     expect(body.data).toEqual({ a: 1, b: 2, id: 'd1' });
+  });
+
+  it('bypasses memory cache and serves fresh data with private no-store when valid rev token matches tag', async () => {
+    const memoryCache = createServerMemoryCache();
+    const secrets: [string, ...string[]] = ['loader-test-secret-32-chars-long!'];
+
+    let count = 0;
+    const dynamicLoader = serverLoader(
+      async ({ id }: { id: string }) => {
+        count += 1;
+        return { id, count };
+      },
+      {
+        id: 'dynamicLoader',
+        scope: 'public',
+        schema: postSchema,
+        cacheTag: ({ id }) => [postTag(id)],
+      },
+    );
+
+    const initialReq = new Request(
+      `https://example.com/_reknew/loader/dynamicLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
+    );
+    const initialRes = await handlePublicLoader(initialReq, {
+      loaders: { dynamicLoader },
+      memoryCache,
+      secrets,
+    });
+    expect(initialRes.status).toBe(200);
+    const initialBody = await initialRes.json();
+    expect(initialBody.data.count).toBe(1);
+
+    const cachedReq = new Request(
+      `https://example.com/_reknew/loader/dynamicLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
+    );
+    const cachedRes = await handlePublicLoader(cachedReq, {
+      loaders: { dynamicLoader },
+      memoryCache,
+      secrets,
+    });
+    const cachedBody = await cachedRes.json();
+    expect(cachedBody.data.count).toBe(1);
+
+    const rev = await createRevisionToken({
+      expireAt: Date.now() + 15_000,
+      invalidatedTags: ['post:p1'],
+      secret: secrets[0],
+    });
+
+    const bypassReq = new Request(
+      `https://example.com/_reknew/loader/dynamicLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}&rev=${encodeURIComponent(rev)}`,
+    );
+    const bypassRes = await handlePublicLoader(bypassReq, {
+      loaders: { dynamicLoader },
+      memoryCache,
+      secrets,
+    });
+    expect(bypassRes.status).toBe(200);
+    expect(bypassRes.headers.get('cache-control')).toBe('private, no-store');
+    expect(bypassRes.headers.get('x-reknew-rev')).toBe('bypass');
+    const bypassBody = await bypassRes.json();
+    expect(bypassBody.data.count).toBe(2);
+  });
+
+  it('gracefully falls back to memory cache without 400 when rev token is expired or forged', async () => {
+    const memoryCache = createServerMemoryCache();
+    const secrets: [string, ...string[]] = ['loader-test-secret-32-chars-long!'];
+
+    const staticLoader = serverLoader(async ({ id }: { id: string }) => ({ id, text: 'hello' }), {
+      id: 'staticLoader',
+      scope: 'public',
+      schema: postSchema,
+      cacheTag: ({ id }) => [postTag(id)],
+    });
+
+    const warmReq = new Request(
+      `https://example.com/_reknew/loader/staticLoader?args=${encodeURIComponent(JSON.stringify({ id: 's1' }))}`,
+    );
+    await handlePublicLoader(warmReq, {
+      loaders: { staticLoader },
+      memoryCache,
+      secrets,
+    });
+
+    const expiredRev = await createRevisionToken({
+      expireAt: Date.now() - 5000,
+      invalidatedTags: ['post:s1'],
+      secret: secrets[0],
+    });
+
+    const expiredReq = new Request(
+      `https://example.com/_reknew/loader/staticLoader?args=${encodeURIComponent(JSON.stringify({ id: 's1' }))}&rev=${encodeURIComponent(expiredRev)}`,
+    );
+    const expiredRes = await handlePublicLoader(expiredReq, {
+      loaders: { staticLoader },
+      memoryCache,
+      secrets,
+    });
+    expect(expiredRes.status).toBe(200);
+    expect(expiredRes.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
+    expect(expiredRes.headers.get('x-reknew-rev')).toBeNull();
+
+    const forgedReq = new Request(
+      `https://example.com/_reknew/loader/staticLoader?args=${encodeURIComponent(JSON.stringify({ id: 's1' }))}&rev=tampered.token.invalid.sig`,
+    );
+    const forgedRes = await handlePublicLoader(forgedReq, {
+      loaders: { staticLoader },
+      memoryCache,
+      secrets,
+    });
+    expect(forgedRes.status).toBe(200);
+    expect(forgedRes.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
+    expect(forgedRes.headers.get('x-reknew-rev')).toBeNull();
   });
 });

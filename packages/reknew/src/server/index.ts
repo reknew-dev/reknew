@@ -64,3 +64,7 @@ export {
   type RequestContextOptions,
   runWithRequestContext,
 } from './request-context';
+export {
+  createRevisionToken,
+  verifyRevisionToken,
+} from './revision-token';

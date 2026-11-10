@@ -217,4 +217,42 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     const res = await handleAction(req, options);
     expect(res.headers.get('x-reload-required')).toBe('true');
   });
+
+  it('generates a signed rev token when tags are invalidated and secrets are configured', async () => {
+    const secrets: [string, ...string[]] = ['action-test-secret-key-32-chars!'];
+    const req = new Request('https://example.com/_reknew/action/likeArticleAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: { id: 'a1' } }),
+    });
+
+    const res = await handleAction(req, {
+      ...options,
+      secrets,
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.rev).toBeDefined();
+    expect(typeof json.rev).toBe('string');
+    expect(json.invalidatedTags).toContain('article:a1');
+  });
+
+  it('omits rev token when no secrets are configured', async () => {
+    const req = new Request('https://example.com/_reknew/action/likeArticleAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: { id: 'a1' } }),
+    });
+
+    const res = await handleAction(req, options);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.rev).toBeUndefined();
+  });
 });

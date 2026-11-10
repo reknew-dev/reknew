@@ -113,10 +113,21 @@ export function useAction<TArgs, TResult>(
 
         if (executor) {
           const response = await executor({ args, activeLoaders });
-          if (response && typeof response === 'object' && 'updatedLoaders' in response) {
+          if (
+            response &&
+            typeof response === 'object' &&
+            ('updatedLoaders' in response ||
+              'actionResult' in response ||
+              'invalidatedTags' in response ||
+              'rev' in response)
+          ) {
             const payload = response as ActionResponsePayload<TResult>;
-            if (payload.updatedLoaders || payload.invalidatedTags) {
-              cache.applyActionSuccess(payload.updatedLoaders ?? {}, payload.invalidatedTags ?? []);
+            if (payload.updatedLoaders || payload.invalidatedTags || payload.rev) {
+              cache.applyActionSuccess(
+                payload.updatedLoaders ?? {},
+                payload.invalidatedTags ?? [],
+                payload.rev,
+              );
             }
             if (payload.userScope !== undefined) {
               cache.setUserScope(payload.userScope);

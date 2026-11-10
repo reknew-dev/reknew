@@ -26,7 +26,7 @@ const PENDING_SNAPSHOT: CacheSnapshot<undefined> = Object.freeze({
 async function defaultPublicFetcher(
   loaderId: string,
   args: unknown,
-  opts: { etag?: string },
+  opts: { etag?: string; rev?: string },
 ): Promise<{
   data?: unknown;
   etag?: string;
@@ -34,7 +34,10 @@ async function defaultPublicFetcher(
   serverRemainingTtlMs?: number;
   status: number;
 }> {
-  const url = `/_reknew/loader/${encodeURIComponent(loaderId)}?args=${encodeURIComponent(canonicalJson(args))}`;
+  let url = `/_reknew/loader/${encodeURIComponent(loaderId)}?args=${encodeURIComponent(canonicalJson(args))}`;
+  if (opts.rev) {
+    url += `&rev=${encodeURIComponent(opts.rev)}`;
+  }
   const headers = new Headers();
   if (opts.etag) {
     headers.set('If-None-Match', opts.etag);
@@ -74,6 +77,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const memoizedKeys = new Map<string, { lastArgs: unknown; key: CacheKey }>();
   const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
   const inactiveKeys: CacheKey[] = [];
+  const activeRevTokens: Array<{ token: string; expireAt: number; tags: string[] }> = [];
   let overlayIdCounter = 0;
 
   const defaultBatchScheduler = createBatchScheduler(
@@ -449,10 +453,46 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     };
   }
 
+  function addRevisionToken(token: string, tags: string[], expireAt?: number): void {
+    const parts = token.split('.');
+    const parsedExp = Number(parts[0]);
+    const finalExpireAt =
+      expireAt !== undefined
+        ? expireAt
+        : Number.isFinite(parsedExp) && parsedExp > 0
+          ? parsedExp
+          : Date.now() + 15_000;
+    activeRevTokens.push({ token, expireAt: finalExpireAt, tags });
+  }
+
+  function getRevisionTokenForTags(tags: string[]): string | undefined {
+    if (!tags || tags.length === 0 || activeRevTokens.length === 0) {
+      return undefined;
+    }
+    const now = Date.now();
+    for (let i = activeRevTokens.length - 1; i >= 0; i--) {
+      const item = activeRevTokens[i];
+      if (item && item.expireAt <= now) {
+        activeRevTokens.splice(i, 1);
+      }
+    }
+    for (let i = activeRevTokens.length - 1; i >= 0; i--) {
+      const item = activeRevTokens[i];
+      if (item?.tags.some((t) => tags.includes(t))) {
+        return item.token;
+      }
+    }
+    return undefined;
+  }
+
   function applyActionSuccess(
     updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
     invalidatedTags: string[],
+    rev?: string,
   ): void {
+    if (rev && invalidatedTags.length > 0) {
+      addRevisionToken(rev, invalidatedTags);
+    }
     for (const [key, update] of Object.entries(updatedLoaders)) {
       overlaysByKey.delete(key);
       pendingOverlaySnapshots.delete(key);
@@ -514,8 +554,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
                 parsedArgs = undefined;
               }
             }
+            const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
             void options
-              .fetcher(loaderId, parsedArgs, { etag: entry.etag, scope: entry.scope })
+              .fetcher(loaderId, parsedArgs, { etag: entry.etag, scope: entry.scope, rev })
               .then((res) => {
                 if (res.status === 200 && res.data !== undefined) {
                   setEntryData(key, res.data, {
@@ -556,9 +597,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           if (subs && subs.size > 0 && effectiveFetcher) {
             const separatorIdx = key.indexOf(':');
             const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+            const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
             const promise = effectiveFetcher(loaderId, args, {
               etag: entry.etag,
               scope: entry.scope,
+              rev,
             })
               .then((res) => {
                 if (res.status === 200 && res.data !== undefined) {
@@ -589,9 +632,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         entry.staleAt = 0;
         const subs = subscribersByKey.get(key);
         if (subs && subs.size > 0 && effectiveFetcher) {
+          const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
           const promise = effectiveFetcher(loader.id, args, {
             etag: entry.etag,
             scope: entry.scope,
+            rev,
           })
             .then((res) => {
               if (res.status === 200 && res.data !== undefined) {
@@ -751,6 +796,24 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
     const currentEntry = entries.get(key);
     const loaderScope = loader.options.scope ?? 'private';
+    const computedTags: string[] = [];
+    const loaderOptionsWithTag = loader.options as { cacheTag?: (args: unknown) => string[] };
+    if (typeof loaderOptionsWithTag?.cacheTag === 'function') {
+      try {
+        const tags = loaderOptionsWithTag.cacheTag(args);
+        if (Array.isArray(tags)) {
+          computedTags.push(...tags);
+        }
+      } catch {}
+    }
+    if (currentEntry?.tags) {
+      for (const t of currentEntry.tags) {
+        if (!computedTags.includes(t)) {
+          computedTags.push(t);
+        }
+      }
+    }
+    const rev = loaderScope === 'public' ? getRevisionTokenForTags(computedTags) : undefined;
     let reactPromise: Promise<TData> & {
       status?: 'pending' | 'fulfilled' | 'rejected';
       value?: TData;
@@ -760,6 +823,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const fetcherPromise = effectiveFetcher(loader.id, args, {
       etag: currentEntry?.etag,
       scope: loaderScope,
+      rev,
     })
       .then((res) => {
         inFlightPromises.delete(key);
@@ -872,6 +936,8 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     checkAndRevalidateIfStale,
     applyOptimistic,
     applyActionSuccess,
+    addRevisionToken,
+    getRevisionTokenForTags,
     touchEntry,
     setEntryData,
     setEntryError,
