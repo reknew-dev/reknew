@@ -16,6 +16,7 @@ export interface PublicLoaderHandlerOptions {
   buildId?: string;
   memoryCache?: ServerMemoryCache;
   contextInit?: RequestContextOptions;
+  secrets?: [string, ...string[]];
 }
 
 export async function handlePublicLoader(

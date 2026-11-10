@@ -28,6 +28,7 @@ export interface ActionHandlerOptions {
   contextInit?: RequestContextOptions;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
+  secrets?: [string, ...string[]];
 }
 
 export async function handleAction(

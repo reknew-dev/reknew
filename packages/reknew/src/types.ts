@@ -189,6 +189,7 @@ export interface ActionResponsePayload<TResult = unknown> {
     }
   >;
   invalidatedTags?: string[];
+  rev?: string;
 }
 
 export interface CacheClient {
@@ -240,7 +241,7 @@ export interface DataCacheOptions {
   fetcher?: (
     loaderId: string,
     args: unknown,
-    opts: { etag?: string; scope: 'public' | 'private' },
+    opts: { etag?: string; scope: 'public' | 'private'; rev?: string },
   ) => Promise<{
     data?: unknown;
     etag?: string;
@@ -272,7 +273,10 @@ export interface DataCache extends CacheClient {
   applyActionSuccess(
     updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
     invalidatedTags: string[],
+    rev?: string,
   ): void;
+  addRevisionToken(token: string, tags: string[], expireAt?: number): void;
+  getRevisionTokenForTags(tags: string[]): string | undefined;
   touchEntry(key: CacheKey, serverRemainingTtlMs?: number): void;
   setEntryData<TData = unknown>(
     key: CacheKey,
@@ -488,6 +492,42 @@ export interface DebugLogger {
   log(event: DebugLogEvent): void;
   format(event: DebugLogEvent): string;
   isEnabled(area: keyof ReknewDebugOptions): boolean;
+}
+
+/**
+ * Options for creating a signed short-lived revision token.
+ */
+export interface CreateRevisionTokenOptions {
+  expireAt?: number;
+  userScope?: string;
+  invalidatedTags: string[];
+  secret: string;
+}
+
+/**
+ * Options for verifying a signed short-lived revision token.
+ */
+export interface VerifyRevisionTokenOptions {
+  token: string;
+  expectedUserScope?: string;
+  loaderTags?: string[];
+  secrets: string[];
+  now?: number;
+}
+
+/**
+ * Verification result of a signed revision token.
+ */
+export interface VerifyRevisionTokenResult {
+  valid: boolean;
+  expireAt?: number;
+  tags?: string[];
+  reason?:
+    | 'expired'
+    | 'invalid_format'
+    | 'invalid_signature'
+    | 'mismatched_scope'
+    | 'unmatched_tags';
 }
 
 declare global {

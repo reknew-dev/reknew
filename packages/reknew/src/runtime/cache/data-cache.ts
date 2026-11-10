@@ -74,6 +74,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const memoizedKeys = new Map<string, { lastArgs: unknown; key: CacheKey }>();
   const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
   const inactiveKeys: CacheKey[] = [];
+  const activeRevTokens: Array<{ token: string; expireAt: number; tags: string[] }> = [];
   let overlayIdCounter = 0;
 
   const defaultBatchScheduler = createBatchScheduler(
@@ -449,10 +450,46 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     };
   }
 
+  function addRevisionToken(token: string, tags: string[], expireAt?: number): void {
+    const parts = token.split('.');
+    const parsedExp = Number(parts[0]);
+    const finalExpireAt =
+      expireAt !== undefined
+        ? expireAt
+        : Number.isFinite(parsedExp) && parsedExp > 0
+          ? parsedExp
+          : Date.now() + 15_000;
+    activeRevTokens.push({ token, expireAt: finalExpireAt, tags });
+  }
+
+  function getRevisionTokenForTags(tags: string[]): string | undefined {
+    if (!tags || tags.length === 0 || activeRevTokens.length === 0) {
+      return undefined;
+    }
+    const now = Date.now();
+    for (let i = activeRevTokens.length - 1; i >= 0; i--) {
+      const item = activeRevTokens[i];
+      if (item && item.expireAt <= now) {
+        activeRevTokens.splice(i, 1);
+      }
+    }
+    for (let i = activeRevTokens.length - 1; i >= 0; i--) {
+      const item = activeRevTokens[i];
+      if (item?.tags.some((t) => tags.includes(t))) {
+        return item.token;
+      }
+    }
+    return undefined;
+  }
+
   function applyActionSuccess(
     updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
     invalidatedTags: string[],
+    rev?: string,
   ): void {
+    if (rev && invalidatedTags.length > 0) {
+      addRevisionToken(rev, invalidatedTags);
+    }
     for (const [key, update] of Object.entries(updatedLoaders)) {
       overlaysByKey.delete(key);
       pendingOverlaySnapshots.delete(key);
@@ -872,6 +909,8 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     checkAndRevalidateIfStale,
     applyOptimistic,
     applyActionSuccess,
+    addRevisionToken,
+    getRevisionTokenForTags,
     touchEntry,
     setEntryData,
     setEntryError,
