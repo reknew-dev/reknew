@@ -11,7 +11,11 @@ import {
   handleRpcRequest,
   handleSsr,
 } from '../server';
-import type { AnyHeadDefinition, RouteManifest as RuntimeRouteManifest } from '../types';
+import type {
+  AnyHeadDefinition,
+  ReknewDebugOptions,
+  RouteManifest as RuntimeRouteManifest,
+} from '../types';
 import { transformServerCode } from './ast-transform';
 import {
   extractHeadModule,
@@ -22,6 +26,7 @@ import {
 } from './manifest-generator';
 
 export interface ReknewPluginOptions {
+  debug?: boolean | ReknewDebugOptions;
   security?: {
     serverOnlyPackages?: string[];
   };
