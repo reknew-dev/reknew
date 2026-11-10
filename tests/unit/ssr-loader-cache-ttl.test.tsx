@@ -1,9 +1,13 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
-import { serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { RouteManifest } from '../../packages/reknew/src/types';
+
+const BannersTag = createTag(() => 'banners');
+const ProductsListTag = createTag(() => 'products-list');
+const CatalogTechTag = createTag(() => 'catalog-tech');
 
 let shortCalls = 0;
 let longCalls = 0;
@@ -20,7 +24,7 @@ const shortLoader = serverLoader(
     scope: 'public',
     serverStaleTime: 300_000,
     staleTime: 60_000,
-    cacheTag: () => ['banners'],
+    cacheTag: () => [BannersTag()],
   },
 );
 
@@ -34,7 +38,7 @@ const longLoader = serverLoader(
     scope: 'public',
     serverStaleTime: 500_000,
     staleTime: 120_000,
-    cacheTag: () => ['products-list'],
+    cacheTag: () => [ProductsListTag()],
   },
 );
 
@@ -63,7 +67,7 @@ const pprPublicLoader = serverLoader(
     scope: 'public',
     serverStaleTime: 500_000,
     staleTime: 60_000,
-    cacheTag: () => ['catalog-tech'],
+    cacheTag: () => [CatalogTechTag()],
   },
 );
 
@@ -123,7 +127,10 @@ describe('SSR per-loader public cache reuse and remaining TTL', () => {
       ],
       match(pathname: string) {
         if (pathname === '/multi') {
-          return { ...this.routes[0]!, params: {} };
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
         }
         return null;
       },
@@ -180,7 +187,10 @@ describe('SSR per-loader public cache reuse and remaining TTL', () => {
       ],
       match(pathname: string) {
         if (pathname === '/hybrid') {
-          return { ...this.routes[0]!, params: {} };
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
         }
         return null;
       },

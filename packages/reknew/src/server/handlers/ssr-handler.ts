@@ -102,6 +102,79 @@ function classifyRouteLoaders(matchedRoute: MatchedRoute): {
   return { isPurePublic, isMixed, publicLoaders, privateLoaders };
 }
 
+interface ResolvedPublicLoaderEntry {
+  data: unknown;
+  etag: string;
+  tags: string[];
+  serverStaleTime: number;
+  staleTime: number;
+  remainingTtlMs: number;
+}
+
+async function resolvePublicLoaderEntry(
+  loader: AnyServerLoader,
+  args: unknown,
+  memoryCache?: ServerMemoryCache,
+): Promise<ResolvedPublicLoaderEntry | RedirectEnvelope | NotFoundEnvelope> {
+  const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+  const serverStaleTime = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+  const staleTime = loader.options?.staleTime ?? 0;
+  const now = Date.now();
+
+  if (memoryCache) {
+    const cached = await memoryCache.get(cacheKey);
+    if (cached) {
+      const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - now);
+      let data: unknown;
+      try {
+        const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
+        data = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed;
+      } catch {
+        data = cached.jsonPayload;
+      }
+
+      return {
+        data,
+        etag: cached.etag,
+        tags: cached.tags,
+        serverStaleTime,
+        staleTime,
+        remainingTtlMs,
+      };
+    }
+  }
+
+  const result = await loader(args);
+  if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
+    return result;
+  }
+
+  const normalizedResult = normalizeLoaderData(result);
+  const jsonStr = canonicalJson(normalizedResult);
+  const etag = generateWeakEtag(jsonStr);
+  const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+  const normalizedTags = Array.isArray(tags) ? tags : [];
+
+  if (memoryCache && serverStaleTime > 0) {
+    await memoryCache.set(cacheKey, {
+      jsonPayload: JSON.stringify({ data: normalizedResult }),
+      etag,
+      tags: normalizedTags,
+      createdAt: now,
+      ttlMs: serverStaleTime,
+    });
+  }
+
+  return {
+    data: normalizedResult,
+    etag,
+    tags: normalizedTags,
+    serverStaleTime,
+    staleTime,
+    remainingTtlMs: serverStaleTime,
+  };
+}
+
 /**
  * Handles streaming SSR request with early head flush and data cache injection.
  */
@@ -192,6 +265,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const publicStaleTimes: number[] = [];
       let headHtml = '';
 
+      const effectiveShellMemoryCache = options.disablePpr ? undefined : options.serverMemoryCache;
+
       if (matchedRoute.head) {
         let headLoaderData: unknown;
 
@@ -207,18 +282,18 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 })
               : undefined;
 
-            const result = await loader(args);
+            const entry = await resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache);
 
-            if (isRedirectEnvelope(result)) {
+            if (isRedirectEnvelope(entry)) {
               return new Response(null, {
-                status: result.status ?? 302,
+                status: entry.status ?? 302,
                 headers: {
-                  Location: result.location,
+                  Location: entry.location,
                 },
               });
             }
 
-            if (isNotFoundEnvelope(result)) {
+            if (isNotFoundEnvelope(entry)) {
               return new Response('Not Found', {
                 status: 404,
                 headers: {
@@ -227,22 +302,14 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               });
             }
 
-            const normalizedHeadData = normalizeLoaderData(result);
-            headLoaderData = normalizedHeadData;
+            headLoaderData = entry.data;
             const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-            publicCache[cacheKey] = { data: normalizedHeadData };
+            publicCache[cacheKey] = { data: entry.data };
 
-            if (loader.options?.cacheTag && args !== undefined) {
-              const t = loader.options.cacheTag(args);
-              if (Array.isArray(t)) {
-                for (const tag of t) {
-                  publicTags.push(tag);
-                }
-              }
+            for (const tag of entry.tags) {
+              publicTags.push(tag);
             }
-            const headStale =
-              loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
-            publicStaleTimes.push(headStale);
+            publicStaleTimes.push(entry.remainingTtlMs);
           }
         }
 
@@ -257,18 +324,18 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       for (const loader of loaderClassification.publicLoaders) {
         const args = matchedRoute.params;
-        const result = await loader(args);
+        const entry = await resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache);
 
-        if (isRedirectEnvelope(result)) {
+        if (isRedirectEnvelope(entry)) {
           return new Response(null, {
-            status: result.status ?? 302,
+            status: entry.status ?? 302,
             headers: {
-              Location: result.location,
+              Location: entry.location,
             },
           });
         }
 
-        if (isNotFoundEnvelope(result)) {
+        if (isNotFoundEnvelope(entry)) {
           return new Response('Not Found', {
             status: 404,
             headers: {
@@ -277,31 +344,21 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           });
         }
 
-        const normalizedResult = normalizeLoaderData(result);
         const cacheKey = `${loader.id}:${canonicalJson(args)}`;
-        const jsonStr = canonicalJson(normalizedResult);
-        const etag = generateWeakEtag(jsonStr);
-        const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
-        const serverStaleTime =
-          loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
-        const staleTime = loader.options?.staleTime ?? 0;
-
         const entryMeta = {
-          data: normalizedResult,
-          etag,
-          tags,
-          serverStaleTime,
-          staleTime,
+          data: entry.data,
+          etag: entry.etag,
+          tags: entry.tags,
+          serverStaleTime: entry.serverStaleTime,
+          staleTime: entry.staleTime,
         };
         publicCache[cacheKey] = entryMeta;
         publicCache[loader.id] = entryMeta;
 
-        if (Array.isArray(tags)) {
-          for (const tag of tags) {
-            publicTags.push(tag);
-          }
+        for (const tag of entry.tags) {
+          publicTags.push(tag);
         }
-        publicStaleTimes.push(serverStaleTime);
+        publicStaleTimes.push(entry.remainingTtlMs);
       }
 
       const minPublicStaleTime =
@@ -478,6 +535,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const allStaleTimes: number[] = [];
       let headHtml = '';
 
+      const effectiveMemoryCache = options.disableHtmlCache ? undefined : options.serverMemoryCache;
+
       if (matchedRoute.head) {
         let headLoaderData: unknown;
 
@@ -490,41 +549,74 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               })
             : undefined;
 
-          const result = await loader(args);
+          const headScope = loader.options?.scope ?? loader.scope;
+          if (headScope === 'public') {
+            const entry = await resolvePublicLoaderEntry(loader, args, effectiveMemoryCache);
 
-          if (isRedirectEnvelope(result)) {
-            return new Response(null, {
-              status: result.status ?? 302,
-              headers: {
-                Location: result.location,
-              },
-            });
-          }
+            if (isRedirectEnvelope(entry)) {
+              return new Response(null, {
+                status: entry.status ?? 302,
+                headers: {
+                  Location: entry.location,
+                },
+              });
+            }
 
-          if (isNotFoundEnvelope(result)) {
-            return new Response('Not Found', {
-              status: 404,
-              headers: {
-                'Content-Type': 'text/plain; charset=utf-8',
-              },
-            });
-          }
+            if (isNotFoundEnvelope(entry)) {
+              return new Response('Not Found', {
+                status: 404,
+                headers: {
+                  'Content-Type': 'text/plain; charset=utf-8',
+                },
+              });
+            }
 
-          const normalizedHeadData = normalizeLoaderData(result);
-          headLoaderData = normalizedHeadData;
-          const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-          initialCache[cacheKey] = { data: normalizedHeadData };
+            headLoaderData = entry.data;
+            const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
+            initialCache[cacheKey] = { data: entry.data };
 
-          if (loader.options?.cacheTag && args !== undefined) {
-            const t = loader.options.cacheTag(args);
-            if (Array.isArray(t)) {
-              for (const tag of t) {
-                allTags.push(tag);
+            for (const tag of entry.tags) {
+              allTags.push(tag);
+            }
+            allStaleTimes.push(entry.remainingTtlMs);
+          } else {
+            const result = await loader(args);
+
+            if (isRedirectEnvelope(result)) {
+              return new Response(null, {
+                status: result.status ?? 302,
+                headers: {
+                  Location: result.location,
+                },
+              });
+            }
+
+            if (isNotFoundEnvelope(result)) {
+              return new Response('Not Found', {
+                status: 404,
+                headers: {
+                  'Content-Type': 'text/plain; charset=utf-8',
+                },
+              });
+            }
+
+            const normalizedHeadData = normalizeLoaderData(result);
+            headLoaderData = normalizedHeadData;
+            const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
+            initialCache[cacheKey] = { data: normalizedHeadData };
+
+            if (loader.options?.cacheTag && args !== undefined) {
+              const t = loader.options.cacheTag(args);
+              if (Array.isArray(t)) {
+                for (const tag of t) {
+                  allTags.push(tag);
+                }
               }
             }
+            const headStale =
+              loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+            allStaleTimes.push(headStale);
           }
-          const headStale = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
-          allStaleTimes.push(headStale);
         }
 
         const headMeta = await matchedRoute.head.resolve({
@@ -538,52 +630,92 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       if (matchedRoute.loaders) {
         for (const loader of matchedRoute.loaders) {
+          const scope = loader.options?.scope ?? loader.scope;
           const args = matchedRoute.params;
-          const result = await loader(args);
 
-          if (isRedirectEnvelope(result)) {
-            return new Response(null, {
-              status: result.status ?? 302,
-              headers: {
-                Location: result.location,
-              },
-            });
-          }
+          if (scope === 'public') {
+            const entry = await resolvePublicLoaderEntry(loader, args, effectiveMemoryCache);
 
-          if (isNotFoundEnvelope(result)) {
-            return new Response('Not Found', {
-              status: 404,
-              headers: {
-                'Content-Type': 'text/plain; charset=utf-8',
-              },
-            });
-          }
+            if (isRedirectEnvelope(entry)) {
+              return new Response(null, {
+                status: entry.status ?? 302,
+                headers: {
+                  Location: entry.location,
+                },
+              });
+            }
 
-          const normalizedResult = normalizeLoaderData(result);
-          const cacheKey = `${loader.id}:${canonicalJson(args)}`;
-          const jsonStr = canonicalJson(normalizedResult);
-          const etag = generateWeakEtag(jsonStr);
-          const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
-          const serverStaleTime =
-            loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
-          const staleTime = loader.options?.staleTime ?? 0;
+            if (isNotFoundEnvelope(entry)) {
+              return new Response('Not Found', {
+                status: 404,
+                headers: {
+                  'Content-Type': 'text/plain; charset=utf-8',
+                },
+              });
+            }
 
-          const entryMeta = {
-            data: normalizedResult,
-            etag,
-            tags,
-            serverStaleTime,
-            staleTime,
-          };
-          initialCache[cacheKey] = entryMeta;
-          initialCache[loader.id] = entryMeta;
+            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            const entryMeta = {
+              data: entry.data,
+              etag: entry.etag,
+              tags: entry.tags,
+              serverStaleTime: entry.serverStaleTime,
+              staleTime: entry.staleTime,
+            };
+            initialCache[cacheKey] = entryMeta;
+            initialCache[loader.id] = entryMeta;
 
-          if (Array.isArray(tags)) {
-            for (const tag of tags) {
+            for (const tag of entry.tags) {
               allTags.push(tag);
             }
+            allStaleTimes.push(entry.remainingTtlMs);
+          } else {
+            const result = await loader(args);
+
+            if (isRedirectEnvelope(result)) {
+              return new Response(null, {
+                status: result.status ?? 302,
+                headers: {
+                  Location: result.location,
+                },
+              });
+            }
+
+            if (isNotFoundEnvelope(result)) {
+              return new Response('Not Found', {
+                status: 404,
+                headers: {
+                  'Content-Type': 'text/plain; charset=utf-8',
+                },
+              });
+            }
+
+            const normalizedResult = normalizeLoaderData(result);
+            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            const jsonStr = canonicalJson(normalizedResult);
+            const etag = generateWeakEtag(jsonStr);
+            const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+            const serverStaleTime =
+              loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+            const staleTime = loader.options?.staleTime ?? 0;
+
+            const entryMeta = {
+              data: normalizedResult,
+              etag,
+              tags,
+              serverStaleTime,
+              staleTime,
+            };
+            initialCache[cacheKey] = entryMeta;
+            initialCache[loader.id] = entryMeta;
+
+            if (Array.isArray(tags)) {
+              for (const tag of tags) {
+                allTags.push(tag);
+              }
+            }
+            allStaleTimes.push(serverStaleTime);
           }
-          allStaleTimes.push(serverStaleTime);
         }
       }
 
