@@ -433,8 +433,10 @@ export function Link({
         return;
       }
 
+      const prefetchTasks: Promise<unknown>[] = [];
+
       if (matched.preloadChunk) {
-        await matched.preloadChunk();
+        prefetchTasks.push(matched.preloadChunk().catch(() => {}));
       }
 
       if (cacheContext && matched.loaders) {
@@ -459,21 +461,30 @@ export function Link({
         }
       }
 
-      if ((trigger === 'intent' || prefetch === 'all') && matched.head) {
-        try {
-          const meta = await matched.head.resolve({
-            data: undefined,
-            params: matched.params,
-            searchParams: new URLSearchParams(to.split('?')[1] ?? ''),
-          });
-          if (meta?.preloadImages) {
-            for (const imgUrl of meta.preloadImages) {
-              preload(imgUrl, { as: 'image' });
+      const head = matched.head;
+      if ((trigger === 'intent' || prefetch === 'all') && head) {
+        prefetchTasks.push(
+          (async () => {
+            try {
+              const meta = await head.resolve({
+                data: undefined,
+                params: matched.params,
+                searchParams: new URLSearchParams(to.split('?')[1] ?? ''),
+              });
+              if (meta?.preloadImages) {
+                for (const imgUrl of meta.preloadImages) {
+                  preload(imgUrl, { as: 'image' });
+                }
+              }
+            } catch {
+              return;
             }
-          }
-        } catch {
-          return;
-        }
+          })(),
+        );
+      }
+
+      if (prefetchTasks.length > 0) {
+        await Promise.allSettled(prefetchTasks);
       }
     },
     [manifest, cacheContext, to, prefetch],
