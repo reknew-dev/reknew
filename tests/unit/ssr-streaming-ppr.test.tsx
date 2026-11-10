@@ -1,0 +1,315 @@
+import type React from 'react';
+import { Suspense } from 'react';
+import { describe, expect, it } from 'vitest';
+import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
+import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import type { RouteManifest } from '../../packages/reknew/src/types';
+
+const ProductsTag = createTag(() => 'products-list');
+const UserTag = createTag((id: string) => `user:${id}`);
+
+let publicCallCount = 0;
+let privateCallCount = 0;
+
+const publicLoader = serverLoader(
+  async () => {
+    publicCallCount++;
+    return [
+      { id: 'p1', name: 'Keyboard' },
+      { id: 'p2', name: 'Mouse' },
+    ];
+  },
+  {
+    id: 'publicProductsLoader',
+    scope: 'public',
+    schema: { parse: (d) => d },
+    cacheTag: () => [ProductsTag()],
+    serverStaleTime: 600_000,
+  },
+);
+
+const privateLoader = serverLoader(
+  async () => {
+    privateCallCount++;
+    return { id: 'u1', name: 'Alice' };
+  },
+  {
+    id: 'privateUserLoader',
+    scope: 'private',
+    schema: { parse: (d) => d },
+    cacheTag: () => [UserTag('u1')],
+  },
+);
+
+function UserBanner() {
+  const user = privateLoader.read({});
+  return <div id="user-banner">Welcome, {user.name}</div>;
+}
+
+function UserSkeleton() {
+  return <div id="user-skeleton">Loading user skeleton...</div>;
+}
+
+function MixedShopPage() {
+  const products = publicLoader.read({});
+  return (
+    <div>
+      <h1>Product Catalog</h1>
+      <Suspense fallback={<UserSkeleton />}>
+        <UserBanner />
+      </Suspense>
+      <ul id="products">
+        {products.map((p) => (
+          <li key={p.id}>{p.name}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const storePublicLoader = serverLoader(async () => ({ site: 'Store' }), {
+  id: 'storeLoader',
+  scope: 'public',
+  schema: { parse: (d) => d },
+  serverStaleTime: 600_000,
+});
+
+const userScopeLoader = serverLoader(
+  async () => {
+    const cookies = globalThis as unknown as { __CURRENT_USER__?: string };
+    return { name: cookies.__CURRENT_USER__ ?? 'Guest' };
+  },
+  {
+    id: 'userScopeLoader',
+    scope: 'private',
+    schema: { parse: (d) => d },
+  },
+);
+
+function StoreUserBanner() {
+  const u = userScopeLoader.read({});
+  return <div>User: {u.name}</div>;
+}
+
+function StorePage() {
+  storePublicLoader.read({});
+  return (
+    <div>
+      <Suspense fallback={<div>Loading...</div>}>
+        <StoreUserBanner />
+      </Suspense>
+    </div>
+  );
+}
+
+let versionPublicCount = 0;
+const versionedPublicLoader = serverLoader(
+  async () => {
+    versionPublicCount++;
+    return { version: versionPublicCount };
+  },
+  {
+    id: 'versionedPublicLoader',
+    scope: 'public',
+    schema: { parse: (d) => d },
+    cacheTag: () => [ProductsTag()],
+    serverStaleTime: 600_000,
+  },
+);
+
+const testPrivateLoader = serverLoader(async () => ({ user: 'test' }), {
+  id: 'testPrivateLoader',
+  scope: 'private',
+  schema: { parse: (d) => d },
+});
+
+function VersionPrivateBanner() {
+  testPrivateLoader.read({});
+  return <div>Private user</div>;
+}
+
+function VersionPage() {
+  const data = versionedPublicLoader.read({});
+  return (
+    <div>
+      <span>Public Version {data.version}</span>
+      <Suspense fallback={<div>Loading...</div>}>
+        <VersionPrivateBanner />
+      </Suspense>
+    </div>
+  );
+}
+
+describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
+  it('caches static HTML shell for mixed route and streams __REKNEW_PUSH__ for private loaders', async () => {
+    publicCallCount = 0;
+    privateCallCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'mixedRoute',
+          pattern: '/shop',
+          component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [publicLoader, privateLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/shop') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/shop'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(publicCallCount).toBe(1);
+    expect(privateCallCount).toBe(1);
+
+    const csp1 = res1.headers.get('Content-Security-Policy');
+    const nonce1Match = csp1?.match(/'nonce-([A-Za-z0-9+/=]+)'/);
+    expect(nonce1Match).toBeTruthy();
+    const nonce1 = nonce1Match ? nonce1Match[1] : '';
+
+    const html1 = await res1.text();
+    expect(html1).toContain('<h1>Product Catalog</h1>');
+    expect(html1).toContain('Loading user skeleton...');
+    expect(html1).toContain('Keyboard');
+    expect(html1).toContain('window.__REKNEW_PUSH__');
+    expect(html1).toContain('Alice');
+    expect(html1).toContain(`nonce="${nonce1}"`);
+    expect(html1).not.toContain('__REKNEW_NONCE__');
+
+    const cachedShell = await memoryCache.get('shell:/shop');
+    expect(cachedShell).not.toBeNull();
+    expect(cachedShell?.jsonPayload).toContain('__REKNEW_NONCE__');
+    expect(cachedShell?.jsonPayload).toContain('Loading user skeleton...');
+    expect(cachedShell?.jsonPayload).toContain('Keyboard');
+    expect(cachedShell?.jsonPayload).not.toContain('Alice');
+    expect(cachedShell?.tags).toEqual(['products-list']);
+
+    const res2 = await handleSsr(new Request('https://example.com/shop'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(publicCallCount).toBe(1);
+    expect(privateCallCount).toBe(2);
+
+    const csp2 = res2.headers.get('Content-Security-Policy');
+    const nonce2Match = csp2?.match(/'nonce-([A-Za-z0-9+/=]+)'/);
+    expect(nonce2Match).toBeTruthy();
+    const nonce2 = nonce2Match ? nonce2Match[1] : '';
+    expect(nonce2).not.toBe(nonce1);
+
+    const html2 = await res2.text();
+    expect(html2).toContain('<h1>Product Catalog</h1>');
+    expect(html2).toContain('Loading user skeleton...');
+    expect(html2).toContain('Keyboard');
+    expect(html2).toContain('window.__REKNEW_PUSH__');
+    expect(html2).toContain('Alice');
+    expect(html2).toContain(`nonce="${nonce2}"`);
+    expect(html2).not.toContain(`nonce="${nonce1}"`);
+    expect(html2).not.toContain('__REKNEW_NONCE__');
+  });
+
+  it('serves caller specific private data without cross-user leakage', async () => {
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'storeRoute',
+          pattern: '/store',
+          component: StorePage as React.ComponentType<Record<string, unknown>>,
+          loaders: [storePublicLoader, userScopeLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/store') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    (globalThis as unknown as { __CURRENT_USER__?: string }).__CURRENT_USER__ = 'User_Bob';
+    const resBob = await handleSsr(new Request('https://example.com/store'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    const htmlBob = await resBob.text();
+    expect(htmlBob).toContain('User_Bob');
+    expect(htmlBob).not.toContain('User_Charlie');
+
+    (globalThis as unknown as { __CURRENT_USER__?: string }).__CURRENT_USER__ = 'User_Charlie';
+    const resCharlie = await handleSsr(new Request('https://example.com/store'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    const htmlCharlie = await resCharlie.text();
+    expect(htmlCharlie).toContain('User_Charlie');
+    expect(htmlCharlie).not.toContain('User_Bob');
+  });
+
+  it('invalidates cached static shell when public tag is invalidated', async () => {
+    versionPublicCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'vRoute',
+          pattern: '/versioned',
+          component: VersionPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [versionedPublicLoader, testPrivateLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/versioned') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/versioned'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    const html1 = await res1.text();
+    expect(html1).toContain('Public Version');
+    expect(html1).toContain('1');
+    expect(versionPublicCount).toBe(1);
+
+    await memoryCache.invalidateTags(['products-list']);
+
+    const res2 = await handleSsr(new Request('https://example.com/versioned'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    const html2 = await res2.text();
+    expect(html2).toContain('Public Version');
+    expect(html2).toContain('2');
+    expect(versionPublicCount).toBe(2);
+  });
+});

@@ -6,8 +6,15 @@ import {
   normalizeLoaderData,
   safeJsonSerialize,
 } from '../../runtime/cache/canonical-json';
+import { createDataCache } from '../../runtime/cache/data-cache';
 import { renderHeadElements } from '../../runtime/react/head';
-import type { MatchedRoute, NotFoundEnvelope, RedirectEnvelope, RouteManifest } from '../../types';
+import type {
+  AnyServerLoader,
+  MatchedRoute,
+  NotFoundEnvelope,
+  RedirectEnvelope,
+  RouteManifest,
+} from '../../types';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
@@ -16,6 +23,7 @@ import {
   generateClosingHtml,
   generateCspNonce,
   generateEarlyHeadHtml,
+  generatePushScript,
 } from './early-head';
 
 export interface SsrHandlerOptions {
@@ -30,6 +38,7 @@ export interface SsrHandlerOptions {
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
   disableHtmlCache?: boolean;
+  disablePpr?: boolean;
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
@@ -65,6 +74,32 @@ function isPurePublicRoute(matchedRoute: MatchedRoute): boolean {
     }
   }
   return true;
+}
+
+function classifyRouteLoaders(matchedRoute: MatchedRoute): {
+  isPurePublic: boolean;
+  isMixed: boolean;
+  publicLoaders: AnyServerLoader[];
+  privateLoaders: AnyServerLoader[];
+} {
+  const publicLoaders: AnyServerLoader[] = [];
+  const privateLoaders: AnyServerLoader[] = [];
+
+  if (matchedRoute.loaders) {
+    for (const loader of matchedRoute.loaders) {
+      const scope = loader.options?.scope ?? loader.scope;
+      if (scope === 'public') {
+        publicLoaders.push(loader);
+      } else {
+        privateLoaders.push(loader);
+      }
+    }
+  }
+
+  const isPurePublic = isPurePublicRoute(matchedRoute);
+  const isMixed = publicLoaders.length > 0 && privateLoaders.length > 0;
+
+  return { isPurePublic, isMixed, publicLoaders, privateLoaders };
 }
 
 /**
@@ -126,6 +161,303 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       return new Response(html, { status: 200, headers });
     }
+  }
+
+  const loaderClassification = classifyRouteLoaders(matchedRoute);
+
+  if (
+    loaderClassification.isMixed &&
+    isGetOrHead &&
+    options.serverMemoryCache &&
+    !options.disablePpr
+  ) {
+    const shellCacheKey = `shell:${url.pathname}${url.search}`;
+    let shellTemplate: string | null = null;
+    const cachedShell = await options.serverMemoryCache.get(shellCacheKey);
+
+    if (cachedShell) {
+      shellTemplate = cachedShell.jsonPayload;
+    } else {
+      const publicCache: Record<
+        string,
+        {
+          data: unknown;
+          etag?: string;
+          tags?: string[];
+          serverStaleTime?: number;
+          staleTime?: number;
+        }
+      > = {};
+      const publicTags: string[] = [];
+      const publicStaleTimes: number[] = [];
+      let headHtml = '';
+
+      if (matchedRoute.head) {
+        let headLoaderData: unknown;
+
+        if (matchedRoute.head.loader) {
+          const headScope =
+            matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
+          if (headScope === 'public') {
+            const loader = matchedRoute.head.loader;
+            const args = matchedRoute.head.getArgs
+              ? matchedRoute.head.getArgs({
+                  params: matchedRoute.params,
+                  searchParams: url.searchParams,
+                })
+              : undefined;
+
+            const result = await loader(args);
+
+            if (isRedirectEnvelope(result)) {
+              return new Response(null, {
+                status: result.status ?? 302,
+                headers: {
+                  Location: result.location,
+                },
+              });
+            }
+
+            if (isNotFoundEnvelope(result)) {
+              return new Response('Not Found', {
+                status: 404,
+                headers: {
+                  'Content-Type': 'text/plain; charset=utf-8',
+                },
+              });
+            }
+
+            const normalizedHeadData = normalizeLoaderData(result);
+            headLoaderData = normalizedHeadData;
+            const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
+            publicCache[cacheKey] = { data: normalizedHeadData };
+
+            if (loader.options?.cacheTag && args !== undefined) {
+              const t = loader.options.cacheTag(args);
+              if (Array.isArray(t)) {
+                for (const tag of t) {
+                  publicTags.push(tag);
+                }
+              }
+            }
+            const headStale =
+              loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+            publicStaleTimes.push(headStale);
+          }
+        }
+
+        const headMeta = await matchedRoute.head.resolve({
+          data: headLoaderData,
+          params: matchedRoute.params,
+          searchParams: url.searchParams,
+        });
+
+        headHtml = renderHeadElements(headMeta);
+      }
+
+      for (const loader of loaderClassification.publicLoaders) {
+        const args = matchedRoute.params;
+        const result = await loader(args);
+
+        if (isRedirectEnvelope(result)) {
+          return new Response(null, {
+            status: result.status ?? 302,
+            headers: {
+              Location: result.location,
+            },
+          });
+        }
+
+        if (isNotFoundEnvelope(result)) {
+          return new Response('Not Found', {
+            status: 404,
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+            },
+          });
+        }
+
+        const normalizedResult = normalizeLoaderData(result);
+        const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+        const jsonStr = canonicalJson(normalizedResult);
+        const etag = generateWeakEtag(jsonStr);
+        const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+        const serverStaleTime =
+          loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+        const staleTime = loader.options?.staleTime ?? 0;
+
+        const entryMeta = {
+          data: normalizedResult,
+          etag,
+          tags,
+          serverStaleTime,
+          staleTime,
+        };
+        publicCache[cacheKey] = entryMeta;
+        publicCache[loader.id] = entryMeta;
+
+        if (Array.isArray(tags)) {
+          for (const tag of tags) {
+            publicTags.push(tag);
+          }
+        }
+        publicStaleTimes.push(serverStaleTime);
+      }
+
+      const minPublicStaleTime =
+        publicStaleTimes.length > 0 ? Math.min(...publicStaleTimes) : 300_000;
+      const combinedPublicTags = Array.from(new Set(publicTags));
+
+      const shellDataCache = createDataCache({ suspendOnMissing: true });
+      for (const [key, entry] of Object.entries(publicCache)) {
+        shellDataCache.setEntryData(key, entry.data, {
+          etag: entry.etag,
+          tags: entry.tags,
+          serverRemainingTtlMs: entry.serverStaleTime,
+          staleTime: entry.staleTime,
+        });
+      }
+
+      const placeholderNonce = '__REKNEW_NONCE__';
+      const shellAppTree = React.createElement(
+        DataCacheProvider,
+        { cache: shellDataCache },
+        React.createElement(RouterRoot, {
+          manifest: options.manifest,
+          initialPath: url.pathname,
+        }),
+      );
+
+      const abortController = new AbortController();
+      const shellReactStream = await renderToReadableStream(shellAppTree, {
+        bootstrapModules: options.bootstrapModules,
+        nonce: placeholderNonce,
+        signal: abortController.signal,
+        onError() {},
+      });
+      abortController.abort();
+
+      const shellReader = shellReactStream.getReader();
+      const decoder = new TextDecoder();
+      let shellReactHtml = '';
+      while (true) {
+        const { done, value } = await shellReader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          shellReactHtml += decoder.decode(value, { stream: true });
+        }
+      }
+      shellReactHtml += decoder.decode();
+
+      const earlyHeadHtml = generateEarlyHeadHtml({
+        nonce: placeholderNonce,
+        headHtml,
+        lang: options.lang,
+        rootId: options.rootId,
+      });
+
+      const closingHtml = generateClosingHtml({
+        initialCacheJson: safeJsonSerialize(publicCache),
+      });
+
+      shellTemplate = earlyHeadHtml + shellReactHtml + closingHtml;
+      const shellEtag = generateWeakEtag(shellTemplate);
+
+      await options.serverMemoryCache.set(shellCacheKey, {
+        jsonPayload: shellTemplate,
+        etag: shellEtag,
+        tags: combinedPublicTags,
+        createdAt: Date.now(),
+        ttlMs: minPublicStaleTime,
+      });
+    }
+
+    const reqNonce = generateCspNonce();
+    const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
+    const instantiatedShell = shellTemplate.replaceAll('__REKNEW_NONCE__', reqNonce);
+
+    const bodyCloseIndex = instantiatedShell.lastIndexOf('</body>');
+    const shellPrefix =
+      bodyCloseIndex !== -1 ? instantiatedShell.slice(0, bodyCloseIndex) : instantiatedShell;
+    const shellSuffix = bodyCloseIndex !== -1 ? instantiatedShell.slice(bodyCloseIndex) : '';
+
+    const headers = new Headers();
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+    headers.set('Content-Security-Policy', reqCsp);
+    headers.set('Cache-Control', 'no-cache, no-transform');
+    headers.set('X-Reknew-PPR', '1');
+
+    if (request.method === 'HEAD') {
+      return new Response(null, { status: 200, headers });
+    }
+
+    const requestContext = createRequestContext({
+      requestId: reqNonce,
+      currentScope: 'private',
+      cookies: options.getCookies ? options.getCookies(request) : {},
+      headers: options.getHeaders ? options.getHeaders(request) : request.headers,
+      sessionUser: options.getSessionUser ? await options.getSessionUser(request) : undefined,
+    });
+
+    const encoder = new TextEncoder();
+    const prefixBytes = encoder.encode(shellPrefix);
+    const suffixBytes = encoder.encode(shellSuffix);
+
+    const pprStream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(prefixBytes);
+
+        try {
+          await runWithRequestContext(requestContext, async () => {
+            const privateResults = await Promise.all(
+              loaderClassification.privateLoaders.map(async (loader) => {
+                const args = matchedRoute.params;
+                const result = await loader(args);
+                const normalized = normalizeLoaderData(result);
+                const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+                const jsonStr = canonicalJson(normalized);
+                const etag = generateWeakEtag(jsonStr);
+                const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+                const serverStaleTime =
+                  loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+                const staleTime = loader.options?.staleTime ?? 0;
+                const entryMeta = {
+                  data: normalized,
+                  etag,
+                  tags,
+                  scope: 'private' as const,
+                  serverStaleTime,
+                  staleTime,
+                };
+                return { loader, cacheKey, entryMeta };
+              }),
+            );
+
+            for (const item of privateResults) {
+              const pushScript = generatePushScript(reqNonce, item.cacheKey, item.entryMeta);
+              controller.enqueue(encoder.encode(pushScript));
+              if (item.cacheKey !== item.loader.id) {
+                const pushIdScript = generatePushScript(reqNonce, item.loader.id, item.entryMeta);
+                controller.enqueue(encoder.encode(pushIdScript));
+              }
+            }
+          });
+        } catch (err) {
+          controller.error(err);
+          return;
+        }
+
+        controller.enqueue(suffixBytes);
+        controller.close();
+      },
+    });
+
+    return new Response(pprStream, {
+      status: 200,
+      headers,
+    });
   }
 
   const nonce = generateCspNonce();

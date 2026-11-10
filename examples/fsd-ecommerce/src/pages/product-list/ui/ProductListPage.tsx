@@ -1,19 +1,31 @@
+import { Suspense } from 'react';
 import { Image, Link, useAction } from 'reknew';
 import { addToCartAction } from '../../../entities/cart/model/cart.server';
 import { productListLoader } from '../../../entities/product/model/product.server';
 import { userProfileLoader } from '../../../entities/user/model/user.server';
 
+function UserBanner() {
+  const user = userProfileLoader.read({});
+  return (
+    <div data-testid="user-banner">
+      Hello, {user.name} ({user.isLoggedIn ? 'Member' : 'Guest'})
+    </div>
+  );
+}
+
+function UserBannerSkeleton() {
+  return <div data-testid="user-banner-skeleton">Loading user profile...</div>;
+}
+
 export function ProductListPage() {
   const products = productListLoader.read({});
-  const user = userProfileLoader.read({});
-
   const { execute: onAddToCart, isPending } = useAction(addToCartAction);
 
   return (
     <div data-testid="product-list-page">
-      <div data-testid="user-banner">
-        Hello, {user.name} ({user.isLoggedIn ? 'Member' : 'Guest'})
-      </div>
+      <Suspense fallback={<UserBannerSkeleton />}>
+        <UserBanner />
+      </Suspense>
       <h2>Featured Products</h2>
       <div className="product-grid">
         {products.map((product) => (
