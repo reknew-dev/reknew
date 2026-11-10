@@ -51,6 +51,7 @@ export interface ServerCacheStoreAdapter {
 
 export interface ReknewConfig {
   mode: 'stateful' | 'serverless';
+  debug?: boolean | ReknewDebugOptions;
   cache?: {
     maxMemoryBytes?: number;
     storeAdapter?: ServerCacheStoreAdapter;
@@ -393,4 +394,75 @@ export interface RouteManifest {
     preloadChunk?: () => Promise<unknown>;
   }>;
   match: (pathname: string) => MatchedRoute | null;
+}
+
+/**
+ * Fine-grained debug logging options for server and client telemetry.
+ */
+export interface ReknewDebugOptions {
+  ssr?: boolean;
+  hydrate?: boolean;
+  prefetch?: boolean;
+  csr?: boolean;
+  action?: boolean;
+}
+
+/**
+ * Execution and cache status of a loader during SSR or action execution.
+ */
+export type DebugLoaderStatus = 'HIT' | 'MISS' | 'SWR';
+
+/**
+ * Log entry representing the state of an individual loader.
+ */
+export interface DebugLoaderLogEntry {
+  scope: 'public' | 'private';
+  name: string;
+  args?: Record<string, unknown>;
+  status: DebugLoaderStatus;
+  durationMs?: number;
+  ttlSeconds?: number;
+  tags?: string[];
+}
+
+/**
+ * Log event emitted by the SSR rendering pipeline.
+ */
+export interface DebugSsrLogEvent {
+  kind: 'ssr';
+  mode: 'STATIC' | 'HYBRID' | 'DYNAMIC';
+  path: string;
+  status?: 'HIT' | 'MISS';
+  shellStatus?: 'HIT' | 'MISS';
+  durationMs?: number;
+  shellDurationMs?: number;
+  totalDurationMs?: number;
+  ttlSeconds?: number;
+  loaders?: DebugLoaderLogEntry[];
+}
+
+/**
+ * Log event emitted by a server action execution.
+ */
+export interface DebugActionLogEvent {
+  kind: 'action';
+  name: string;
+  args?: Record<string, unknown>;
+  durationMs: number;
+  invalidate?: string[];
+  loaders?: DebugLoaderLogEntry[];
+}
+
+/**
+ * Union of server debug log events.
+ */
+export type DebugLogEvent = DebugSsrLogEvent | DebugActionLogEvent;
+
+/**
+ * Interface for the Reknew unified debug logger.
+ */
+export interface DebugLogger {
+  log(event: DebugLogEvent): void;
+  format(event: DebugLogEvent): string;
+  isEnabled(area: keyof ReknewDebugOptions): boolean;
 }

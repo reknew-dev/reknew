@@ -11,7 +11,11 @@ import {
   handleRpcRequest,
   handleSsr,
 } from '../server';
-import type { AnyHeadDefinition, RouteManifest as RuntimeRouteManifest } from '../types';
+import type {
+  AnyHeadDefinition,
+  ReknewDebugOptions,
+  RouteManifest as RuntimeRouteManifest,
+} from '../types';
 import { transformServerCode } from './ast-transform';
 import {
   extractHeadModule,
@@ -22,6 +26,7 @@ import {
 } from './manifest-generator';
 
 export interface ReknewPluginOptions {
+  debug?: boolean | ReknewDebugOptions;
   security?: {
     serverOnlyPackages?: string[];
   };
@@ -291,6 +296,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
               memoryCache: devMemoryCache,
+              debug: options.debug ?? true,
             });
             if (rpcRes) {
               await sendWebResponse(res, rpcRes);
@@ -420,6 +426,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             manifest: runtimeManifest as unknown as RuntimeRouteManifest,
             bootstrapModules: ['/@id/virtual:reknew/client-entry'],
             serverMemoryCache: devMemoryCache,
+            debug: options.debug ?? true,
           });
 
           res.statusCode = ssrResponse.status;
