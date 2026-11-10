@@ -57,11 +57,32 @@ const originalConsoleError = console.error;
 const originalConsoleWarn = console.warn;
 const originalFetch = globalThis.fetch;
 
-function resetContextRenderer(ctx: unknown): void {
+export function resetContextRenderer(ctx: unknown): void {
   if (ctx && typeof ctx === 'object') {
     (ctx as Record<string, unknown>)._currentRenderer = null;
     (ctx as Record<string, unknown>)._currentRenderer2 = null;
   }
+}
+
+export function resetAllContextRenderers(): void {
+  resetContextRenderer(DataCacheContext);
+  resetContextRenderer(RouterContext);
+  resetContextRenderer(ParamsContext);
+}
+
+function createDebugSafeFetch(original: typeof fetch): typeof fetch {
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : (input as { url: string }).url;
+    if (urlStr?.includes('/_reknew/debug')) {
+      return new Response(null, { status: 204 });
+    }
+    return original(input, init);
+  };
 }
 
 function formatArgs(args: unknown[]): string {
@@ -119,19 +140,14 @@ beforeEach(() => {
   activeExpectedFilters.length = 0;
   unexpectedErrors = [];
 
-  resetContextRenderer(DataCacheContext);
-  resetContextRenderer(RouterContext);
-  resetContextRenderer(ParamsContext);
+  resetAllContextRenderers();
 
   if (typeof originalFetch === 'function') {
-    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const urlStr =
-        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (urlStr.includes('/_reknew/debug')) {
-        return new Response(null, { status: 204 });
-      }
-      return originalFetch(input, init);
-    };
+    const safeFetch = createDebugSafeFetch(originalFetch);
+    globalThis.fetch = safeFetch;
+    if (typeof window !== 'undefined') {
+      window.fetch = safeFetch;
+    }
   }
 
   console.error = (...args: unknown[]) => {
@@ -149,11 +165,12 @@ afterEach(() => {
   console.warn = originalConsoleWarn;
   if (typeof originalFetch === 'function') {
     globalThis.fetch = originalFetch;
+    if (typeof window !== 'undefined') {
+      window.fetch = originalFetch;
+    }
   }
 
-  resetContextRenderer(DataCacheContext);
-  resetContextRenderer(RouterContext);
-  resetContextRenderer(ParamsContext);
+  resetAllContextRenderers();
 
   if (unexpectedErrors.length > 0) {
     const errorDetails = unexpectedErrors.map((err, i) => `  [${i + 1}] ${err}`).join('\n');
