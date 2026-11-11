@@ -11,6 +11,7 @@ import {
 } from '../../packages/reknew/src/server/loader-action';
 import {
   createRequestContext,
+  getRequestContext,
   PublicLoaderSecurityError,
   runWithRequestContext,
 } from '../../packages/reknew/src/server/request-context';
@@ -103,6 +104,75 @@ describe('serverLoader, serverAction, and server control helpers', () => {
     await runWithRequestContext(ctx, async () => {
       await expect(publicLoader({})).rejects.toThrow(PublicLoaderSecurityError);
     });
+  });
+
+  it('throws PublicLoaderSecurityError when public loader attempts ctx.fetch with sensitive headers', async () => {
+    const publicFetchLoader = serverLoader(
+      async () => {
+        const ctx = getRequestContext();
+        if (ctx) {
+          await ctx.fetch('https://api.example.com/data', {
+            headers: { Authorization: 'Bearer token-123' },
+          });
+        }
+        return { ok: true };
+      },
+      {
+        id: 'publicFetchLoader',
+        scope: 'public',
+        schema: { parse: (d) => d as Record<string, never> },
+      },
+    );
+
+    const privateFetchLoader = serverLoader(
+      async () => {
+        const ctx = getRequestContext();
+        if (ctx) {
+          const res = await ctx.fetch('https://api.example.com/user', {
+            headers: { Authorization: 'Bearer valid-token' },
+          });
+          return await res.json();
+        }
+        return { ok: false };
+      },
+      {
+        id: 'privateFetchLoader',
+        scope: 'private',
+        schema: { parse: (d) => d as Record<string, never> },
+      },
+    );
+
+    const originalFetch = globalThis.fetch;
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ user: 'bob' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = mockFetch;
+
+    try {
+      const publicCtx = createRequestContext({
+        requestId: 'req_pub_fetch',
+        currentScope: 'public',
+      });
+
+      await runWithRequestContext(publicCtx, async () => {
+        await expect(publicFetchLoader({})).rejects.toThrow(PublicLoaderSecurityError);
+      });
+
+      const privateCtx = createRequestContext({
+        requestId: 'req_priv_fetch',
+        currentScope: 'private',
+      });
+
+      await runWithRequestContext(privateCtx, async () => {
+        const result = await privateFetchLoader({});
+        expect(result).toEqual({ user: 'bob' });
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it('creates serverAction and tracks invalidated tags in RequestContext', async () => {

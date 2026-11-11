@@ -39,6 +39,7 @@ async function defaultPublicFetcher(
     url += `&rev=${encodeURIComponent(opts.rev)}`;
   }
   const headers = new Headers();
+  headers.set('X-Reknew-Request', '1');
   if (opts.etag) {
     headers.set('If-None-Match', opts.etag);
   }

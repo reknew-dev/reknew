@@ -308,4 +308,65 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(forgedRes.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=300');
     expect(forgedRes.headers.get('x-reknew-rev')).toBeNull();
   });
+
+  it('blocks cross-site requests with 403 Forbidden when preventCrossSite is enabled', async () => {
+    const crossSiteReq = new Request(
+      `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
+    );
+    crossSiteReq.headers.set('sec-fetch-site', 'cross-site');
+
+    const resForbidden = await handlePublicLoader(crossSiteReq, {
+      ...options,
+      preventCrossSite: true,
+    });
+    expect(resForbidden.status).toBe(403);
+    const text = await resForbidden.text();
+    expect(text).toContain('cross-site');
+
+    const sameOriginReq = new Request(
+      `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
+    );
+    sameOriginReq.headers.set('sec-fetch-site', 'same-origin');
+
+    const resAllowed = await handlePublicLoader(sameOriginReq, {
+      ...options,
+      preventCrossSite: true,
+    });
+    expect(resAllowed.status).toBe(200);
+  });
+
+  it('blocks requests lacking X-Reknew-Request header with 403 Forbidden when requireReknewRequest is enabled', async () => {
+    const missingHeaderReq = new Request(
+      `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
+    );
+    const resForbiddenMissing = await handlePublicLoader(missingHeaderReq, {
+      ...options,
+      requireReknewRequest: true,
+    });
+    expect(resForbiddenMissing.status).toBe(403);
+
+    const wrongHeaderReq = new Request(
+      `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
+      {
+        headers: { 'X-Reknew-Request': '0' },
+      },
+    );
+    const resForbiddenWrong = await handlePublicLoader(wrongHeaderReq, {
+      ...options,
+      requireReknewRequest: true,
+    });
+    expect(resForbiddenWrong.status).toBe(403);
+
+    const validReq = new Request(
+      `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
+      {
+        headers: { 'X-Reknew-Request': '1' },
+      },
+    );
+    const resAllowed = await handlePublicLoader(validReq, {
+      ...options,
+      requireReknewRequest: true,
+    });
+    expect(resAllowed.status).toBe(200);
+  });
 });

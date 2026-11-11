@@ -16,6 +16,9 @@ export interface RpcDispatcherOptions {
   userScope?: string;
   memoryCache?: ServerMemoryCache;
   contextInit?: RequestContextOptions;
+  secrets?: [string, ...string[]];
+  preventCrossSite?: boolean;
+  requireReknewRequest?: boolean;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
 }
@@ -33,6 +36,9 @@ export async function handleRpcRequest(
       buildId: options.buildId,
       memoryCache: options.memoryCache,
       contextInit: options.contextInit,
+      secrets: options.secrets,
+      preventCrossSite: options.preventCrossSite,
+      requireReknewRequest: options.requireReknewRequest,
     };
     return handlePublicLoader(request, loaderOptions);
   }

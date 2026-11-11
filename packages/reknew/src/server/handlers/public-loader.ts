@@ -18,6 +18,8 @@ export interface PublicLoaderHandlerOptions {
   memoryCache?: ServerMemoryCache;
   contextInit?: RequestContextOptions;
   secrets?: [string, ...string[]];
+  preventCrossSite?: boolean;
+  requireReknewRequest?: boolean;
 }
 
 export async function handlePublicLoader(
@@ -31,6 +33,15 @@ export async function handlePublicLoader(
   }
 
   const loaderId = match[1];
+
+  if (options.preventCrossSite && request.headers.get('sec-fetch-site') === 'cross-site') {
+    return new Response('Forbidden: cross-site request', { status: 403 });
+  }
+
+  if (options.requireReknewRequest && request.headers.get('x-reknew-request') !== '1') {
+    return new Response('Forbidden: missing X-Reknew-Request header', { status: 403 });
+  }
+
   const clientBuildId = url.searchParams.get('v') ?? request.headers.get('x-build-id');
   const isReloadRequired =
     options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;

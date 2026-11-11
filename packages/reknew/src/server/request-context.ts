@@ -54,6 +54,50 @@ export interface RequestContextData {
 const storage = new AsyncLocalStorage<RequestContextData>();
 setRequestContextGetter(() => storage.getStore());
 
+const SENSITIVE_HEADERS = new Set([
+  'authorization',
+  'cookie',
+  'proxy-authorization',
+  'x-api-key',
+  'x-auth-token',
+  'api-key',
+  'set-cookie',
+]);
+
+function detectSensitiveHeader(input: RequestInfo | URL, fetchInit?: RequestInit): string | null {
+  if (fetchInit?.headers) {
+    if (fetchInit.headers instanceof Headers) {
+      for (const key of SENSITIVE_HEADERS) {
+        if (fetchInit.headers.has(key)) {
+          return key;
+        }
+      }
+    } else if (Array.isArray(fetchInit.headers)) {
+      for (const [key] of fetchInit.headers) {
+        if (typeof key === 'string' && SENSITIVE_HEADERS.has(key.toLowerCase())) {
+          return key;
+        }
+      }
+    } else if (typeof fetchInit.headers === 'object') {
+      for (const key of Object.keys(fetchInit.headers)) {
+        if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
+          return key;
+        }
+      }
+    }
+  }
+
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    for (const key of SENSITIVE_HEADERS) {
+      if (input.headers.has(key)) {
+        return key;
+      }
+    }
+  }
+
+  return null;
+}
+
 interface CachedResponseData {
   body: ArrayBuffer;
   status: number;
@@ -131,10 +175,18 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     return Array.from(executedLoaders.values());
   }
 
+  function getActiveScope(): 'public' | 'private' | undefined {
+    return storage.getStore()?.currentScope ?? currentScope;
+  }
+
   function assertCanAccessPrivate(resourceName: string): void {
-    if (currentScope === 'public') {
+    if (getActiveScope() === 'public') {
+      const isDev = typeof import.meta !== 'undefined' && import.meta.env?.DEV;
+      const guide = isDev
+        ? ` Accessing "${resourceName}" inside a public loader leaks personalized or privileged data to public CDNs and shared memory caches. To resolve this, change the loader to scope: 'private', or remove the "${resourceName}" dependency.`
+        : ` Access to ${resourceName} is forbidden in public scope.`;
       throw new PublicLoaderSecurityError(
-        `Access to ${resourceName} is forbidden in public scope.`,
+        `[Security Guard] Public loader cannot access private resource "${resourceName}".${guide}`,
       );
     }
   }
@@ -176,6 +228,20 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     input: RequestInfo | URL,
     fetchInit?: RequestInit,
   ): Promise<Response> {
+    const activeScope = getActiveScope();
+    if (activeScope === 'public') {
+      const sensitiveHeader = detectSensitiveHeader(input, fetchInit);
+      if (sensitiveHeader) {
+        const isDev = typeof import.meta !== 'undefined' && import.meta.env?.DEV;
+        const guide = isDev
+          ? ` Including sensitive authentication header "${sensitiveHeader}" inside a public loader can leak personalized data or credentials to public CDNs and shared memory caches. To resolve this, change the loader to scope: 'private', or remove the "${sensitiveHeader}" header.`
+          : ` Sensitive header "${sensitiveHeader}" is forbidden in public scope fetch.`;
+        throw new PublicLoaderSecurityError(
+          `[Security Guard] Public loader cannot send sensitive header "${sensitiveHeader}".${guide}`,
+        );
+      }
+    }
+
     const method = (
       fetchInit?.method ?? (input instanceof Request ? input.method : 'GET')
     ).toUpperCase();
