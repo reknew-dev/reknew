@@ -18,6 +18,8 @@ export interface PublicLoaderHandlerOptions {
   memoryCache?: ServerMemoryCache;
   contextInit?: RequestContextOptions;
   secrets?: [string, ...string[]];
+  preventCrossSite?: boolean;
+  requireReknewRequest?: boolean;
 }
 
 export async function handlePublicLoader(

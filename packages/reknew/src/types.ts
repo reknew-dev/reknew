@@ -59,6 +59,8 @@ export interface ReknewConfig {
   security: {
     secrets: [string, ...string[]];
     serverOnlyPackages?: string[];
+    preventPublicLoaderCrossSite?: boolean;
+    requireReknewRequest?: boolean;
   };
   images?: {
     breakpoints?: number[];
