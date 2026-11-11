@@ -320,6 +320,37 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     },
   ): void {
     pendingOverlaySnapshots.delete(key);
+    const inFlight = inFlightPromises.get(key) as
+      | (Promise<unknown> & {
+          status?: 'pending' | 'fulfilled' | 'rejected';
+          value?: unknown;
+          __resolve?: (val: unknown) => void;
+        })
+      | undefined;
+    if (inFlight) {
+      inFlight.status = 'fulfilled';
+      inFlight.value = data;
+      inFlight.__resolve?.(data);
+      inFlightPromises.delete(key);
+    }
+
+    if (!key.includes(':')) {
+      const defaultKey = `${key}:{}`;
+      const defaultInFlight = inFlightPromises.get(defaultKey) as
+        | (Promise<unknown> & {
+            status?: 'pending' | 'fulfilled' | 'rejected';
+            value?: unknown;
+            __resolve?: (val: unknown) => void;
+          })
+        | undefined;
+      if (defaultInFlight) {
+        defaultInFlight.status = 'fulfilled';
+        defaultInFlight.value = data;
+        defaultInFlight.__resolve?.(data);
+        inFlightPromises.delete(defaultKey);
+      }
+    }
+
     const existing = entries.get(key);
     const scope = meta?.scope ?? existing?.scope ?? 'public';
     const staleTimeMs = meta?.staleTime ?? existing?.staleTimeMs ?? meta?.serverRemainingTtlMs ?? 0;
@@ -360,6 +391,19 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     entry.snapshot = computeSnapshot(key, entry, prevRev);
     entries.set(key, entry);
 
+    if (!key.includes(':')) {
+      const defaultKey = `${key}:{}`;
+      const defaultExisting = entries.get(defaultKey);
+      const defaultRev = defaultExisting?.snapshot?.revision ?? 0;
+      const defaultEntry: CacheEntry<unknown> = {
+        ...entry,
+        key: defaultKey,
+        snapshot: computeSnapshot(defaultKey, entry, defaultRev),
+      };
+      entries.set(defaultKey, defaultEntry);
+      notifySubscribers(defaultKey);
+    }
+
     const subs = subscribersByKey.get(key);
     if (!subs || subs.size === 0) {
       markInactive(key, gcTimeMs);
@@ -370,6 +414,37 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
   function setEntryError(key: CacheKey, error: Error): void {
     pendingOverlaySnapshots.delete(key);
+    const inFlight = inFlightPromises.get(key) as
+      | (Promise<unknown> & {
+          status?: 'pending' | 'fulfilled' | 'rejected';
+          reason?: unknown;
+          __reject?: (err: unknown) => void;
+        })
+      | undefined;
+    if (inFlight) {
+      inFlight.status = 'rejected';
+      inFlight.reason = error;
+      inFlight.__reject?.(error);
+      inFlightPromises.delete(key);
+    }
+
+    if (!key.includes(':')) {
+      const defaultKey = `${key}:{}`;
+      const defaultInFlight = inFlightPromises.get(defaultKey) as
+        | (Promise<unknown> & {
+            status?: 'pending' | 'fulfilled' | 'rejected';
+            reason?: unknown;
+            __reject?: (err: unknown) => void;
+          })
+        | undefined;
+      if (defaultInFlight) {
+        defaultInFlight.status = 'rejected';
+        defaultInFlight.reason = error;
+        defaultInFlight.__reject?.(error);
+        inFlightPromises.delete(defaultKey);
+      }
+    }
+
     const existing = entries.get(key);
     const prevRev = existing?.snapshot?.revision ?? 0;
 
@@ -397,6 +472,19 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
     entry.snapshot = computeSnapshot(key, entry, prevRev);
     entries.set(key, entry);
+
+    if (!key.includes(':')) {
+      const defaultKey = `${key}:{}`;
+      const defaultExisting = entries.get(defaultKey);
+      const defaultRev = defaultExisting?.snapshot?.revision ?? 0;
+      const defaultEntry: CacheEntry<unknown> = {
+        ...entry,
+        key: defaultKey,
+        snapshot: computeSnapshot(defaultKey, entry, defaultRev),
+      };
+      entries.set(defaultKey, defaultEntry);
+      notifySubscribers(defaultKey);
+    }
 
     const subs = subscribersByKey.get(key);
     if (!subs || subs.size === 0) {
@@ -777,13 +865,22 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
 
     if (currentSuspendOnMissing) {
-      const pendingPromise = new Promise<TData>(() => {}) as Promise<TData> & {
+      let resolveFn: ((val: TData) => void) | undefined;
+      let rejectFn: ((reason: unknown) => void) | undefined;
+      const pendingPromise = new Promise<TData>((resolve, reject) => {
+        resolveFn = resolve;
+        rejectFn = reject;
+      }) as Promise<TData> & {
         status?: 'pending' | 'fulfilled' | 'rejected';
         value?: TData;
         reason?: unknown;
+        __resolve?: (val: TData) => void;
+        __reject?: (reason: unknown) => void;
       };
       pendingPromise.status = 'pending';
-      inFlightPromises.set(key, pendingPromise);
+      pendingPromise.__resolve = resolveFn;
+      pendingPromise.__reject = rejectFn;
+      inFlightPromises.set(key, pendingPromise as Promise<unknown>);
       return pendingPromise;
     }
 
@@ -825,11 +922,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       reason?: unknown;
     };
 
-    const fetcherPromise = effectiveFetcher(loader.id, args, {
-      etag: currentEntry?.etag,
-      scope: loaderScope,
-      rev,
-    })
+    const fetcherPromise = Promise.resolve(
+      effectiveFetcher(loader.id, args, {
+        etag: currentEntry?.etag,
+        scope: loaderScope,
+        rev,
+      }),
+    )
       .then((res) => {
         inFlightPromises.delete(key);
         if (res.status === 200 && res.data !== undefined) {
