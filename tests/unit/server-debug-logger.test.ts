@@ -513,4 +513,87 @@ describe('createDebugLogger', () => {
     expect(printSpy).toHaveBeenCalledTimes(2);
     expect(printSpy).toHaveBeenCalledWith('[CSR] /posts/1 | (3.0ms)');
   });
+
+  it('formats SSR loader line with [waterfall: unhoisted] diagnostic when unhoisted is detected', () => {
+    const event: DebugSsrLogEvent = {
+      kind: 'ssr',
+      mode: 'DYNAMIC',
+      path: '/posts/123',
+      durationMs: 25.5,
+      loaders: [
+        {
+          scope: 'public',
+          name: 'postDetailLoader',
+          args: { id: '123' },
+          status: 'HIT',
+          durationMs: 0.1,
+          ttlSeconds: 300,
+        },
+        {
+          scope: 'private',
+          name: 'relatedArticlesLoader',
+          args: { category: 'tech' },
+          status: 'MISS',
+          durationMs: 15.2,
+          waterfall: 'unhoisted',
+        },
+      ],
+    };
+
+    const output = formatDebugLog(event);
+    const expected = [
+      '[SSR:DYNAMIC] /posts/123 | (25.5ms)',
+      '  └─ loaders :',
+      '     ├─ [public] postDetailLoader({"id":"123"}) | HIT (0.1ms) | ttl: 300s',
+      '     └─ [private] relatedArticlesLoader({"category":"tech"}) | MISS (15.2ms) | [waterfall: unhoisted]',
+    ].join('\n');
+
+    expect(output).toBe(expected);
+  });
+
+  it('formats CSR client log event with [waterfall: unhoisted] for unhoisted dynamic client loaders', () => {
+    const event: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'CSR',
+      path: '/dashboard',
+      durationMs: 8.5,
+      chunks: [
+        {
+          status: 'HIT',
+          names: ['page.js'],
+          durationMs: 0.0,
+        },
+      ],
+      loaders: [
+        {
+          scope: 'public',
+          name: 'userSessionLoader',
+          args: {},
+          status: 'HIT',
+          durationMs: 0.0,
+          ttlSeconds: 120,
+        },
+        {
+          scope: 'private',
+          name: 'unhoistedMetricsLoader',
+          args: { filter: 'weekly' },
+          status: 'MISS',
+          durationMs: 18.4,
+          waterfall: 'unhoisted',
+        },
+      ],
+    };
+
+    const output = formatDebugLog(event);
+    const expected = [
+      '[CSR] /dashboard | (8.5ms)',
+      '  ├─ chunks  :',
+      '  │  └─ HIT : page.js (0.0ms)',
+      '  └─ loaders :',
+      '     ├─ [public] userSessionLoader() | HIT (0.0ms) | ttl: 120s',
+      '     └─ [private] unhoistedMetricsLoader({"filter":"weekly"}) | MISS (18.4ms) | [waterfall: unhoisted]',
+    ].join('\n');
+
+    expect(output).toBe(expected);
+  });
 });
