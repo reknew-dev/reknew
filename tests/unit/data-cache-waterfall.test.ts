@@ -43,4 +43,29 @@ describe('DataCache unhoisted dynamic loader tracking', () => {
     expect(cache.getUnhoistedKeys?.().has(dynamicKey)).toBe(true);
     expect(cache.getUnhoistedKeys?.().size).toBe(1);
   });
+
+  it('does not mark keys as unhoisted during cache.prefetch', async () => {
+    const fetcher = vi.fn().mockImplementation(async (loaderId, args) => {
+      return {
+        status: 200,
+        data: { loaderId, args },
+        etag: 'W/"etag"',
+        serverRemainingTtlMs: 60000,
+      };
+    });
+
+    const cache = createDataCache({ fetcher });
+    cache.trackHoistedKeys?.(['hoistedKey:{}']);
+
+    const prefetchLoader = {
+      id: 'otherRouteLoader',
+      options: { scope: 'public' as const, staleTime: 60000 },
+      read: () => undefined,
+    };
+
+    cache.prefetch(prefetchLoader, {});
+    await Promise.resolve();
+
+    expect(cache.getUnhoistedKeys?.().size).toBe(0);
+  });
 });
