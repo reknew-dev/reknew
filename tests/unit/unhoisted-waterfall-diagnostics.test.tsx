@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import React, { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
@@ -69,6 +69,34 @@ function PostPage() {
   );
 }
 
+const navTestProductListLoader = __createLoaderProxy<void, string[]>('productListLoader', {
+  scope: 'public',
+  staleTime: 60000,
+});
+
+const navTestCartLoader = __createLoaderProxy<void, { items: string[] }>('cartLoader', {
+  scope: 'private',
+  staleTime: 5000,
+});
+
+function NavTestHomePage() {
+  const products = navTestProductListLoader.read();
+  const { navigate } = useRouter();
+  return (
+    <div>
+      <div data-testid="products">{products.join(', ')}</div>
+      <button type="button" onClick={() => navigate('/cart')}>
+        Go to Cart
+      </button>
+    </div>
+  );
+}
+
+function NavTestCartPage() {
+  const cart = navTestCartLoader.read();
+  return <div data-testid="cart">{cart.items.length} items</div>;
+}
+
 describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
   const env = (import.meta as unknown as { env?: Record<string, unknown> }).env;
   const originalDev = env?.DEV;
@@ -77,9 +105,13 @@ describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
     if (env) {
       env.DEV = true;
     }
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', '/');
+    }
   });
 
   afterEach(() => {
+    cleanup();
     if (env) {
       env.DEV = originalDev;
     }
@@ -250,5 +282,117 @@ describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
       expect(formatted).toContain('dynamicCommentsLoader({"postId":"100","sort":"latest"})');
       expect(formatted).toContain('[waterfall: unhoisted]');
     }
+  });
+
+  it('does not report unmounted previous route loaders as unhoisted waterfall on CSR navigation', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('ok'));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'home',
+          pattern: '/',
+          component: NavTestHomePage,
+          loaders: [navTestProductListLoader as unknown as AnyServerLoader],
+        },
+        {
+          id: 'cart',
+          pattern: '/cart',
+          component: NavTestCartPage,
+          loaders: [navTestCartLoader as unknown as AnyServerLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '/',
+            params: {},
+            chunks: ['home.js'],
+            loaders: [navTestProductListLoader as unknown as AnyServerLoader],
+            component: () => (
+              <React.Suspense fallback={<div>Loading Home...</div>}>
+                <NavTestHomePage />
+              </React.Suspense>
+            ),
+          };
+        }
+        if (pathname === '/cart') {
+          return {
+            id: 'cart',
+            pattern: '/cart',
+            params: {},
+            chunks: ['cart.js'],
+            loaders: [navTestCartLoader as unknown as AnyServerLoader],
+            component: () => (
+              <React.Suspense fallback={<div>Loading Cart...</div>}>
+                <NavTestCartPage />
+              </React.Suspense>
+            ),
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache({
+      fetcher: async (loaderId) => {
+        return {
+          status: 200,
+          data: loaderId === 'productListLoader' ? ['Keyboard', 'Mouse'] : { items: ['Keyboard'] },
+          etag: 'W/"etag"',
+          serverRemainingTtlMs: 60000,
+        };
+      },
+    });
+
+    cache.setEntryData('productListLoader:{}', ['Keyboard', 'Mouse'], {
+      scope: 'public',
+      staleTime: 60000,
+    });
+    cache.setEntryData(
+      'cartLoader:{}',
+      { items: ['Keyboard'] },
+      {
+        scope: 'private',
+        staleTime: 5000,
+      },
+    );
+
+    await act(async () => {
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/" />
+        </DataCacheProvider>,
+      );
+    });
+
+    expect(screen.getByTestId('products').textContent).toBe('Keyboard, Mouse');
+
+    fetchSpy.mockClear();
+
+    await act(async () => {
+      screen.getByText('Go to Cart').click();
+    });
+
+    const cartEl = await screen.findByTestId('cart');
+    expect(cartEl.textContent).toBe('1 items');
+
+    const debugCall = fetchSpy.mock.calls.find((call) => {
+      if (call[0] === '/_reknew/debug') {
+        const payload = JSON.parse(call[1]?.body as string);
+        return payload.path === '/cart';
+      }
+      return false;
+    });
+
+    expect(debugCall).toBeDefined();
+    const event = JSON.parse(debugCall?.[1]?.body as string);
+    expect(event.type).toBe('CSR');
+    expect(event.path).toBe('/cart');
+    const loaderNames = (event.loaders || []).map((l: { name: string }) => l.name);
+    expect(loaderNames).toContain('cartLoader');
+    expect(loaderNames).not.toContain('productListLoader');
   });
 });
