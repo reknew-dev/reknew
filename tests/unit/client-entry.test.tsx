@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { hydrateClient, ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
 import {
   __createLoaderProxy,
   useLoaderData,
 } from '../../packages/reknew/src/runtime/react/use-loader-data';
+import type { RouteManifest } from '../../packages/reknew/src/types';
 
 const articleLoader = __createLoaderProxy<{ id: string }, { title: string }>('articleLoader', {
   scope: 'public',
@@ -89,5 +90,79 @@ describe('client-entry hydration and streaming queue', () => {
 
     expect(cache.getSnapshot('articleLoader:{"id":"1"}').data).toEqual({ title: 'Article 1' });
     expect(root).toBeDefined();
+  });
+
+  it('resolves initial route loader args, tracks hoisted keys, and emits Hydrate telemetry with accurate TTL', () => {
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const rootEl = document.createElement('div');
+    rootEl.id = 'root';
+    rootEl.innerHTML = '<main><h1>Article 1</h1></main>';
+    document.body.appendChild(rootEl);
+
+    const script = document.createElement('script');
+    script.id = '__REKNEW_CACHE__';
+    script.type = 'application/json';
+    script.textContent = JSON.stringify({
+      'articleLoader:{"id":"1"}': {
+        data: { title: 'Article 1' },
+        staleTime: 60_000,
+        serverRemainingTtlMs: 60_000,
+        tags: ['article:1'],
+      },
+    });
+    document.body.appendChild(script);
+
+    const mockManifest = {
+      routes: [
+        {
+          id: 'article_detail',
+          pattern: '^/articles/([^/]+)$',
+          component: ArticleApp,
+          loaders: [
+            {
+              id: 'articleLoader',
+              argsSource: 'params',
+              paramKeyMap: { id: 'id' },
+              options: { scope: 'public' },
+            },
+          ],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/articles/1') {
+          return {
+            ...this.routes[0],
+            params: { id: '1' },
+            chunks: ['ArticleApp'],
+            loaders: this.routes[0]?.loaders,
+          };
+        }
+        return null;
+      },
+    };
+
+    const { cache } = hydrateClient({
+      rootElement: rootEl,
+      element: <ArticleApp />,
+      manifest: mockManifest as unknown as RouteManifest,
+      pathname: '/articles/1',
+    });
+
+    expect(fetchSpy).toHaveBeenCalled();
+    const [debugUrl, debugInit] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(debugUrl).toBe('/_reknew/debug');
+    const debugEvent = JSON.parse(debugInit.body as string);
+    expect(debugEvent.type).toBe('Hydrate');
+    expect(debugEvent.path).toBe('/articles/1');
+    expect(debugEvent.loaders).toBeDefined();
+    expect(debugEvent.loaders.length).toBe(1);
+    expect(debugEvent.loaders[0].name).toBe('articleLoader');
+    expect(debugEvent.loaders[0].args).toEqual({ id: '1' });
+    expect(debugEvent.loaders[0].ttlSeconds).toBeGreaterThanOrEqual(59);
+    expect(debugEvent.loaders[0].tags).toEqual(['article:1']);
+
+    expect(cache.isHoistedKey('articleLoader:{"id":"1"}')).toBe(true);
   });
 });
