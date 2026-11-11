@@ -75,12 +75,15 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
             tags?: string[];
             scope?: 'public' | 'private';
             serverRemainingTtlMs?: number;
+            serverStaleTime?: number;
+            staleTime?: number;
           };
           cache.setEntryData(key, entry.data, {
             etag: entry.etag,
             tags: entry.tags,
             scope: entry.scope,
-            serverRemainingTtlMs: entry.serverRemainingTtlMs,
+            serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
+            staleTime: entry.staleTime,
           });
         } else {
           cache.setEntryData(key, val);
@@ -97,12 +100,15 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
           tags?: string[];
           scope?: 'public' | 'private';
           serverRemainingTtlMs?: number;
+          serverStaleTime?: number;
+          staleTime?: number;
         };
         cache.setEntryData(key, entry.data, {
           etag: entry.etag,
           tags: entry.tags,
           scope: entry.scope,
-          serverRemainingTtlMs: entry.serverRemainingTtlMs,
+          serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
+          staleTime: entry.staleTime,
         });
       } else {
         cache.setEntryData(key, val);
@@ -117,6 +123,7 @@ export interface HydrateClientOptions {
   cache?: DataCache;
   manifest?: RouteManifest;
   pathname?: string;
+  suspendOnMissing?: boolean;
 }
 
 /**
@@ -127,7 +134,14 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
   root?: Root;
 } {
   const startTime = typeof performance !== 'undefined' ? performance.now() : 0;
-  const cache = options.cache ?? createDataCache();
+  const cache =
+    options.cache ??
+    createDataCache({
+      suspendOnMissing: options.suspendOnMissing,
+    });
+  if (options.suspendOnMissing !== undefined) {
+    cache.setSuspendOnMissing(options.suspendOnMissing);
+  }
   ingestInitialCache(cache);
 
   const container =

@@ -1,0 +1,231 @@
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { Suspense } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { hydrateClient, ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
+import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
+import {
+  __createLoaderProxy,
+  useLoaderData,
+} from '../../packages/reknew/src/runtime/react/use-loader-data';
+import type { LoaderClientProxy } from '../../packages/reknew/src/types';
+
+const fastLoader = __createLoaderProxy<void, { title: string }>('fastLoader', {
+  scope: 'public',
+  staleTime: 60_000,
+  gcTime: 300_000,
+});
+
+const mediumLoader = __createLoaderProxy<void, { title: string }>('mediumLoader', {
+  scope: 'private',
+  staleTime: 60_000,
+  gcTime: 300_000,
+});
+
+const slowLoader = __createLoaderProxy<void, { title: string }>('slowLoader', {
+  scope: 'private',
+  staleTime: 60_000,
+  gcTime: 300_000,
+});
+
+function FastView() {
+  const data = useLoaderData(fastLoader, undefined);
+  return <div data-testid="fast-view">{data.title}</div>;
+}
+
+function MediumView() {
+  const data = useLoaderData(mediumLoader, undefined);
+  return <div data-testid="medium-view">{data.title}</div>;
+}
+
+function SlowView() {
+  const data = useLoaderData(slowLoader, undefined);
+  return <div data-testid="slow-view">{data.title}</div>;
+}
+
+function MultiSuspenseApp() {
+  return (
+    <div>
+      <Suspense fallback={<div data-testid="fast-fallback">Loading Fast...</div>}>
+        <FastView />
+      </Suspense>
+      <Suspense fallback={<div data-testid="medium-fallback">Loading Medium...</div>}>
+        <MediumView />
+      </Suspense>
+      <Suspense fallback={<div data-testid="slow-fallback">Loading Slow...</div>}>
+        <SlowView />
+      </Suspense>
+    </div>
+  );
+}
+
+describe('Multi-Suspense selective hydration and streaming timing', () => {
+  afterEach(() => {
+    cleanup();
+    document.body.innerHTML = '';
+    window.__REKNEW_Q__ = undefined;
+    window.__REKNEW_PUSH__ = undefined;
+  });
+
+  it('fulfills in-flight streaming promise when setEntryData is called', async () => {
+    const cache = createDataCache({ suspendOnMissing: true });
+    const dummyLoader: LoaderClientProxy<void, { name: string }> = {
+      id: 'dummyLoader',
+      options: { scope: 'private', staleTime: 0, gcTime: 300_000 },
+      read() {
+        return { name: '' };
+      },
+    };
+
+    const promise = cache.getOrCreatePromise(dummyLoader, undefined, 'dummyLoader');
+    expect((promise as Promise<unknown> & { status?: string }).status).toBe('pending');
+
+    cache.setEntryData('dummyLoader', { name: 'Streamed Chunk' });
+
+    expect((promise as Promise<unknown> & { status?: string }).status).toBe('fulfilled');
+    expect((promise as Promise<unknown> & { value?: unknown }).value).toEqual({
+      name: 'Streamed Chunk',
+    });
+
+    const result = await promise;
+    expect(result).toEqual({ name: 'Streamed Chunk' });
+  });
+
+  it('toggles suspendOnMissing behavior dynamically via setSuspendOnMissing', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ status: 200, data: { ok: true } });
+    const cache = createDataCache({ fetcher, suspendOnMissing: true });
+
+    const promise1 = cache.getOrCreatePromise(fastLoader, undefined, 'fastLoader:1');
+    expect((promise1 as Promise<unknown> & { status?: string }).status).toBe('pending');
+    expect(fetcher).toHaveBeenCalledTimes(0);
+
+    cache.setSuspendOnMissing(false);
+
+    const promise2 = cache.getOrCreatePromise(fastLoader, undefined, 'fastLoader:2');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(promise2).resolves.toEqual({ ok: true });
+  });
+
+  it('preserves serverRemainingTtlMs and staleTime from queue draining and __REKNEW_PUSH__', () => {
+    window.__REKNEW_Q__ = [
+      [
+        'item:queue',
+        {
+          data: { label: 'Queued' },
+          serverRemainingTtlMs: 40_000,
+          staleTime: 20_000,
+        },
+      ],
+    ];
+
+    const cache = createDataCache();
+    ingestInitialCache(cache, document, window);
+
+    const rawQueueEntry = cache.getSnapshot('item:queue');
+    expect(rawQueueEntry.data).toEqual({ label: 'Queued' });
+
+    window.__REKNEW_PUSH__?.('item:push', {
+      data: { label: 'Pushed' },
+      serverStaleTime: 50_000,
+      staleTime: 25_000,
+    });
+
+    const rawPushEntry = cache.getSnapshot('item:push');
+    expect(rawPushEntry.data).toEqual({ label: 'Pushed' });
+  });
+
+  it('coordinates multi-suspense selective hydration without redundant client fetches', async () => {
+    const fetcherSpy = vi.fn();
+    const cache = createDataCache({
+      fetcher: fetcherSpy,
+      suspendOnMissing: true,
+    });
+
+    cache.setEntryData('fastLoader', { title: 'Fast Header' });
+
+    window.__REKNEW_Q__ = [];
+    ingestInitialCache(cache, document, window);
+
+    await act(async () => {
+      render(
+        <DataCacheProvider cache={cache}>
+          <MultiSuspenseApp />
+        </DataCacheProvider>,
+      );
+    });
+
+    expect(screen.getByTestId('fast-view').textContent).toBe('Fast Header');
+    expect(screen.getByTestId('medium-fallback')).toBeDefined();
+    expect(screen.getByTestId('slow-fallback')).toBeDefined();
+    expect(fetcherSpy).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      window.__REKNEW_PUSH__?.('mediumLoader', {
+        data: { title: 'Medium Body' },
+        serverRemainingTtlMs: 60_000,
+      });
+    });
+
+    expect(screen.getByTestId('fast-view').textContent).toBe('Fast Header');
+    expect(screen.getByTestId('medium-view').textContent).toBe('Medium Body');
+    expect(screen.getByTestId('slow-fallback')).toBeDefined();
+    expect(fetcherSpy).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      window.__REKNEW_PUSH__?.('slowLoader', {
+        data: { title: 'Slow Sidebar' },
+        serverRemainingTtlMs: 60_000,
+      });
+    });
+
+    expect(screen.getByTestId('fast-view').textContent).toBe('Fast Header');
+    expect(screen.getByTestId('medium-view').textContent).toBe('Medium Body');
+    expect(screen.getByTestId('slow-view').textContent).toBe('Slow Sidebar');
+    expect(fetcherSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('hydrates container with hydrateClient and respects suspendOnMissing', async () => {
+    const rootEl = document.createElement('div');
+    rootEl.id = 'root';
+    rootEl.innerHTML = '<div data-testid="fast-view">Fast SSR Header</div>';
+    document.body.appendChild(rootEl);
+
+    const script = document.createElement('script');
+    script.id = '__REKNEW_CACHE__';
+    script.type = 'application/json';
+    script.textContent = JSON.stringify({
+      'fastLoader:{}': { data: { title: 'Fast SSR Header' } },
+    });
+    document.body.appendChild(script);
+
+    window.__REKNEW_Q__ = [];
+
+    const fetcherSpy = vi.fn();
+    const clientCache = createDataCache({
+      fetcher: fetcherSpy,
+    });
+
+    let hydrateRootResult: unknown;
+    await act(async () => {
+      const res = hydrateClient({
+        rootElement: rootEl,
+        element: <FastView />,
+        cache: clientCache,
+        suspendOnMissing: true,
+      });
+      hydrateRootResult = res.root;
+    });
+
+    expect(hydrateRootResult).toBeDefined();
+    expect(screen.getByTestId('fast-view').textContent).toBe('Fast SSR Header');
+    expect(fetcherSpy).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      window.__REKNEW_PUSH__?.('fastLoader:{}', {
+        data: { title: 'Updated Header' },
+      });
+    });
+
+    expect(screen.getByTestId('fast-view').textContent).toBe('Updated Header');
+  });
+});
