@@ -312,10 +312,9 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
   it('blocks cross-site requests with 403 Forbidden when preventCrossSite is enabled', async () => {
     const crossSiteReq = new Request(
       `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
-      {
-        headers: { 'Sec-Fetch-Site': 'cross-site' },
-      },
     );
+    crossSiteReq.headers.set('sec-fetch-site', 'cross-site');
+
     const resForbidden = await handlePublicLoader(crossSiteReq, {
       ...options,
       preventCrossSite: true,
@@ -326,10 +325,9 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
 
     const sameOriginReq = new Request(
       `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p1' }))}`,
-      {
-        headers: { 'Sec-Fetch-Site': 'same-origin' },
-      },
     );
+    sameOriginReq.headers.set('sec-fetch-site', 'same-origin');
+
     const resAllowed = await handlePublicLoader(sameOriginReq, {
       ...options,
       preventCrossSite: true,
