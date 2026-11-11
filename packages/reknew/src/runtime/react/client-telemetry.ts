@@ -64,6 +64,7 @@ export function createLoaderDebugEntry(
   cacheContext?: any,
   statusOverride?: DebugLoaderStatus,
   durationMs?: number,
+  waterfall?: boolean | 'unhoisted',
 ): DebugLoaderLogEntry {
   const scope = loader?.scope ?? loader?.options?.scope ?? 'public';
   const name = loader?.name ?? loader?.id ?? 'loader';
@@ -75,6 +76,7 @@ export function createLoaderDebugEntry(
   let status: DebugLoaderStatus = statusOverride ?? 'MISS';
   let ttlSeconds: number | undefined;
   let tags: string[] | undefined;
+  let detectedWaterfall = waterfall;
 
   if (cacheContext?.cache?.getEntry) {
     const entry = cacheContext.cache.getEntry(loader, resolvedArgs);
@@ -94,6 +96,12 @@ export function createLoaderDebugEntry(
         tags = entry.tags;
       }
     }
+    if (!detectedWaterfall && cacheContext.cache.getMemoizedKey) {
+      const key = cacheContext.cache.getMemoizedKey(loader?.id ?? name, resolvedArgs);
+      if (cacheContext.cache.getUnhoistedKeys?.().has(key)) {
+        detectedWaterfall = 'unhoisted';
+      }
+    }
   }
 
   return {
@@ -104,6 +112,7 @@ export function createLoaderDebugEntry(
     durationMs,
     ttlSeconds,
     tags,
+    waterfall: detectedWaterfall,
   };
 }
 

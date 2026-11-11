@@ -22,10 +22,7 @@ export interface DataCacheProviderProps {
 
 export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Element {
   const defaultCache = useMemo(() => {
-    if (props.cache) {
-      return props.cache;
-    }
-    const cache = createDataCache();
+    const cache = props.cache ?? createDataCache();
     if (props.initialData) {
       for (const [key, entry] of Object.entries(props.initialData)) {
         cache.setEntryData(key, entry.data, {

@@ -87,6 +87,49 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
 
   const loaderCache = new Map<string, Promise<unknown>>();
   const fetchCache = new Map<string, Promise<CachedResponseData>>();
+  const trackedHoistedKeys = new Set<string>();
+  const executedLoaders = new Map<
+    string,
+    {
+      loaderId: string;
+      args: unknown;
+      scope: 'public' | 'private';
+      durationMs?: number;
+      tags?: string[];
+      ttlSeconds?: number;
+      status: 'CACHED' | 'HIT' | 'MISS' | 'SWR';
+      isUnhoisted: boolean;
+    }
+  >();
+
+  function trackHoistedKeys(keys: Iterable<string>): void {
+    trackedHoistedKeys.clear();
+    for (const k of keys) {
+      trackedHoistedKeys.add(k);
+    }
+  }
+
+  function isHoistedKey(key: string): boolean {
+    return trackedHoistedKeys.has(key);
+  }
+
+  function recordExecutedLoader(item: {
+    loaderId: string;
+    args: unknown;
+    scope: 'public' | 'private';
+    durationMs?: number;
+    tags?: string[];
+    ttlSeconds?: number;
+    status: 'CACHED' | 'HIT' | 'MISS' | 'SWR';
+  }): void {
+    const key = `${item.loaderId}:${canonicalJson(item.args)}`;
+    const isUnhoisted = trackedHoistedKeys.size > 0 && !trackedHoistedKeys.has(key);
+    executedLoaders.set(key, { ...item, isUnhoisted });
+  }
+
+  function getExecutedLoaders() {
+    return Array.from(executedLoaders.values());
+  }
 
   function assertCanAccessPrivate(resourceName: string): void {
     if (currentScope === 'public') {
@@ -102,11 +145,29 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     executor: () => Promise<T>,
   ): Promise<T> {
     const key = `${loaderId}:${canonicalJson(args)}`;
+    const isUnhoisted = trackedHoistedKeys.size > 0 && !trackedHoistedKeys.has(key);
     const existing = loaderCache.get(key);
+    if (!executedLoaders.has(key)) {
+      executedLoaders.set(key, {
+        loaderId,
+        args,
+        scope: currentScope ?? 'private',
+        status: existing ? 'HIT' : 'MISS',
+        isUnhoisted,
+      });
+    }
     if (existing) {
       return existing as Promise<T>;
     }
-    const promise = executor();
+    const start = performance.now();
+    const promise = executor().then((val) => {
+      const dur = performance.now() - start;
+      const rec = executedLoaders.get(key);
+      if (rec) {
+        rec.durationMs = dur;
+      }
+      return val;
+    });
     loaderCache.set(key, promise);
     return promise;
   }
@@ -172,5 +233,9 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     getHeaders,
     getSessionUser,
     assertCanAccessPrivate,
+    trackHoistedKeys,
+    isHoistedKey,
+    recordExecutedLoader,
+    getExecutedLoaders,
   };
 }
