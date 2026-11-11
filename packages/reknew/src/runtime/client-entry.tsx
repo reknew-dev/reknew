@@ -117,6 +117,7 @@ export interface HydrateClientOptions {
   cache?: DataCache;
   manifest?: RouteManifest;
   pathname?: string;
+  suspendOnMissing?: boolean;
 }
 
 /**

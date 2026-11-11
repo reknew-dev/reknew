@@ -68,6 +68,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const maxInactiveEntries = options.maxInactiveEntries ?? 50;
   const defaultGcTimeMs = options.defaultGcTimeMs ?? 300_000;
   let currentUserScope = options.userScope;
+  let currentSuspendOnMissing = options.suspendOnMissing ?? false;
 
   const entries = new Map<CacheKey, CacheEntry<unknown>>();
   const subscribersByKey = new Map<CacheKey, Set<() => void>>();
@@ -702,6 +703,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
   }
 
+  function setSuspendOnMissing(enabled: boolean): void {
+    currentSuspendOnMissing = enabled;
+  }
+
   function dumpInitialData(
     initialEntries: Array<{
       key: CacheKey;
@@ -771,7 +776,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       return existing as Promise<TData>;
     }
 
-    if (options.suspendOnMissing) {
+    if (currentSuspendOnMissing) {
       const pendingPromise = new Promise<TData>(() => {}) as Promise<TData> & {
         status?: 'pending' | 'fulfilled' | 'rejected';
         value?: TData;
@@ -944,6 +949,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     clearPrivateCache,
     getUserScope,
     setUserScope,
+    setSuspendOnMissing,
     dumpInitialData,
   };
 }

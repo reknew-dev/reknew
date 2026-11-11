@@ -294,6 +294,7 @@ export interface DataCache extends CacheClient {
   clearPrivateCache(newUserScope?: string): void;
   getUserScope(): string | undefined;
   setUserScope(scope: string): void;
+  setSuspendOnMissing(enabled: boolean): void;
   dumpInitialData(
     entries: Array<{
       key: CacheKey;
