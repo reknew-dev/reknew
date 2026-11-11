@@ -79,6 +79,8 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
   const inactiveKeys: CacheKey[] = [];
   const activeRevTokens: Array<{ token: string; expireAt: number; tags: string[] }> = [];
+  const trackedHoistedKeys = new Set<CacheKey>();
+  const unhoistedKeys = new Set<CacheKey>();
   let overlayIdCounter = 0;
 
   const defaultBatchScheduler = createBatchScheduler(async (items) => {
@@ -853,11 +855,35 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     });
   }
 
+  function trackHoistedKeys(keys: Iterable<CacheKey>): void {
+    trackedHoistedKeys.clear();
+    unhoistedKeys.clear();
+    for (const k of keys) {
+      trackedHoistedKeys.add(k);
+    }
+  }
+
+  function isHoistedKey(key: CacheKey): boolean {
+    return trackedHoistedKeys.has(key);
+  }
+
+  function markUnhoistedKey(key: CacheKey): void {
+    unhoistedKeys.add(key);
+  }
+
+  function getUnhoistedKeys(): Set<CacheKey> {
+    return new Set(unhoistedKeys);
+  }
+
   function getOrCreatePromise<TArgs = unknown, TData = unknown>(
     loader: Loader<TArgs, TData>,
     args: TArgs,
     key: CacheKey,
   ): Promise<TData> {
+    if (trackedHoistedKeys.size > 0 && !trackedHoistedKeys.has(key)) {
+      unhoistedKeys.add(key);
+    }
+
     const existing = inFlightPromises.get(key);
     if (existing) {
       return existing as Promise<TData>;
@@ -1049,6 +1075,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     setUserScope,
     setSuspendOnMissing,
     getBatchScheduler: () => defaultBatchScheduler,
+    trackHoistedKeys,
+    isHoistedKey,
+    markUnhoistedKey,
+    getUnhoistedKeys,
     dumpInitialData,
   };
 }
