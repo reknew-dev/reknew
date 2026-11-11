@@ -150,9 +150,13 @@ describe('Client debug telemetry and Vite dev server bridge', () => {
     const loader = { id: 'userLoader', scope: 'private', staleTime: 60_000 };
     const args = { userId: 'u1' };
 
-    cache.setEntryData(cache.getMemoizedKey(loader.id, args), { name: 'Alice' }, {
-      staleTime: 60_000,
-    });
+    cache.setEntryData(
+      cache.getMemoizedKey(loader.id, args),
+      { name: 'Alice' },
+      {
+        staleTime: 60_000,
+      },
+    );
 
     const entry = createLoaderDebugEntry(loader, args, { cache });
     expect(entry.status).toBe('HIT');
