@@ -358,4 +358,122 @@ describe('<Link> component', () => {
     resolveChunk();
     await Promise.resolve();
   });
+
+  it('skips viewport and intent prefetch when Link points to current active route', async () => {
+    const preloadChunk = vi.fn().mockResolvedValue(undefined);
+    const pubLoader = serverLoader(async () => ({ items: [] }), { scope: 'public' });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <div>Home</div>,
+            loaders: [pubLoader as unknown as AnyServerLoader],
+            preloadChunk,
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache();
+    const prefetchSpy = vi.spyOn(cache, 'prefetch');
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/">Home Link</Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    expect(observeSpy).not.toHaveBeenCalled();
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+    await Promise.resolve();
+
+    expect(preloadChunk).not.toHaveBeenCalled();
+    expect(prefetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('excludes skipped private loaders and awaits prefetched loaders in prefetch telemetry', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const pubLoader = serverLoader(async () => ({ name: 'product' }), {
+      id: 'pubProductLoader',
+      scope: 'public',
+      staleTime: 60_000,
+    });
+    const privLoader = serverLoader(async () => ({ count: 1 }), {
+      id: 'privCartLoader',
+      scope: 'private',
+      staleTime: 5_000,
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/cart') {
+          return {
+            id: 'cart',
+            pattern: '^/cart$',
+            params: {},
+            component: () => <div>Cart</div>,
+            loaders: [
+              pubLoader as unknown as AnyServerLoader,
+              privLoader as unknown as AnyServerLoader,
+            ],
+            preloadChunk: vi.fn().mockResolvedValue(undefined),
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache();
+    vi.spyOn(cache, 'prefetch').mockImplementation(async (loader) => {
+      const l = loader as { scope?: string; id?: string };
+      if (l.scope === 'public') {
+        cache.setEntryData(
+          cache.getMemoizedKey(l.id ?? '', {}),
+          { name: 'product' },
+          { staleTime: 60_000 },
+        );
+      }
+    });
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/cart">Cart</Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    if (mockIntersectionCallback && anchor) {
+      mockIntersectionCallback([{ target: anchor, isIntersecting: true }]);
+    }
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(fetchSpy).toHaveBeenCalled();
+    const debugCall = fetchSpy.mock.calls.find((call) => call[0] === '/_reknew/debug');
+    expect(debugCall).toBeDefined();
+    const event = JSON.parse(debugCall?.[1]?.body as string);
+    expect(event.type).toBe('Prefetch');
+    expect(event.path).toBe('/cart');
+    expect(event.loaders).toBeDefined();
+    const loaderNames = event.loaders.map((l: { name: string }) => l.name);
+    expect(loaderNames).toContain('pubProductLoader');
+    expect(loaderNames).not.toContain('privCartLoader');
+  });
 });
