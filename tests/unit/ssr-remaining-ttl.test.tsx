@@ -26,14 +26,11 @@ describe('SSR remaining TTL calculation on static and hybrid cache hits', () => 
       logs.push(event);
     };
 
-    const staticLoader = serverLoader(
-      async () => ({ items: ['item1', 'item2'] }),
-      {
-        id: 'staticProductLoader',
-        scope: 'public',
-        serverStaleTime: 600_000,
-      },
-    );
+    const staticLoader = serverLoader(async () => ({ items: ['item1', 'item2'] }), {
+      id: 'staticProductLoader',
+      scope: 'public',
+      serverStaleTime: 600_000,
+    });
 
     const manifest: RouteManifest = {
       routes: [],
@@ -98,23 +95,17 @@ describe('SSR remaining TTL calculation on static and hybrid cache hits', () => 
       logs.push(event);
     };
 
-    const pubLoader = serverLoader(
-      async () => ({ catalog: 'Tech' }),
-      {
-        id: 'hybridPubLoader',
-        scope: 'public',
-        serverStaleTime: 600_000,
-      },
-    );
+    const pubLoader = serverLoader(async () => ({ catalog: 'Tech' }), {
+      id: 'hybridPubLoader',
+      scope: 'public',
+      serverStaleTime: 600_000,
+    });
 
-    const privLoader = serverLoader(
-      async () => ({ user: 'Alice' }),
-      {
-        id: 'hybridPrivLoader',
-        scope: 'private',
-        staleTime: 5_000,
-      },
-    );
+    const privLoader = serverLoader(async () => ({ user: 'Alice' }), {
+      id: 'hybridPrivLoader',
+      scope: 'private',
+      staleTime: 5_000,
+    });
 
     const manifest: RouteManifest = {
       routes: [],

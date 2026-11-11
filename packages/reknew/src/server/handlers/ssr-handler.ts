@@ -225,20 +225,35 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     const cached = await options.serverMemoryCache.get(cacheKey);
     if (cached) {
       const durationMs = performance.now() - ssrStartTime;
-      const ttlSeconds = Math.max(0, Math.round(cached.ttlMs / 1000));
-      const debugLoaders: DebugLoaderLogEntry[] = (matchedRoute.loaders ?? []).map((loader) => {
-        const resolvedArgs = matchedRoute.params;
-        const tags = loader.options?.cacheTag ? loader.options.cacheTag(resolvedArgs) : [];
-        return {
-          scope: (loader.options?.scope ?? loader.scope ?? 'public') as 'public' | 'private',
-          name: loader.id || loader.name || 'loader',
-          args: resolvedArgs as Record<string, unknown>,
-          status: 'HIT' as const,
-          durationMs: 0.0,
-          ttlSeconds,
-          tags,
-        };
-      });
+      const remainingHtmlTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - Date.now());
+      const ttlSeconds = Math.max(0, Math.round(remainingHtmlTtlMs / 1000));
+      const debugLoaders: DebugLoaderLogEntry[] = await Promise.all(
+        (matchedRoute.loaders ?? []).map(async (loader) => {
+          const resolvedArgs = matchedRoute.params;
+          const tags = loader.options?.cacheTag ? loader.options.cacheTag(resolvedArgs) : [];
+          let loaderTtlSeconds = ttlSeconds;
+          if (options.serverMemoryCache) {
+            const loaderKey = `${loader.id}:${canonicalJson(resolvedArgs)}`;
+            const cachedLoader = await options.serverMemoryCache.get(loaderKey);
+            if (cachedLoader) {
+              const loaderRemainingMs = Math.max(
+                0,
+                cachedLoader.createdAt + cachedLoader.ttlMs - Date.now(),
+              );
+              loaderTtlSeconds = Math.max(0, Math.round(loaderRemainingMs / 1000));
+            }
+          }
+          return {
+            scope: (loader.options?.scope ?? loader.scope ?? 'public') as 'public' | 'private',
+            name: loader.id || loader.name || 'loader',
+            args: resolvedArgs as Record<string, unknown>,
+            status: 'HIT' as const,
+            durationMs: 0.0,
+            ttlSeconds: loaderTtlSeconds,
+            tags,
+          };
+        }),
+      );
 
       emitDebugLog({
         kind: 'ssr',
@@ -256,7 +271,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         headers.set('ETag', cached.etag);
         headers.set(
           'Cache-Control',
-          `public, max-age=0, s-maxage=${Math.max(0, Math.round(cached.ttlMs / 1000))}, stale-while-revalidate=60`,
+          `public, max-age=0, s-maxage=${ttlSeconds}, stale-while-revalidate=60`,
         );
         if (cached.tags.length > 0) {
           headers.set('Cache-Tag', cached.tags.join(', '));
@@ -274,7 +289,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       headers.set('ETag', cached.etag);
       headers.set(
         'Cache-Control',
-        `public, max-age=0, s-maxage=${Math.max(0, Math.round(cached.ttlMs / 1000))}, stale-while-revalidate=60`,
+        `public, max-age=0, s-maxage=${ttlSeconds}, stale-while-revalidate=60`,
       );
       if (cached.tags.length > 0) {
         headers.set('Cache-Tag', cached.tags.join(', '));
@@ -304,17 +319,33 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
     if (cachedShell) {
       shellTemplate = cachedShell.jsonPayload;
-      shellTtlMs = cachedShell.ttlMs;
+      const remainingShellTtlMs = Math.max(
+        0,
+        cachedShell.createdAt + cachedShell.ttlMs - Date.now(),
+      );
+      shellTtlMs = remainingShellTtlMs;
       for (const loader of loaderClassification.publicLoaders) {
         const args = matchedRoute.params;
         const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+        let loaderTtlSeconds = Math.max(0, Math.round(remainingShellTtlMs / 1000));
+        if (options.serverMemoryCache) {
+          const loaderKey = `${loader.id}:${canonicalJson(args)}`;
+          const cachedLoader = await options.serverMemoryCache.get(loaderKey);
+          if (cachedLoader) {
+            const loaderRemainingMs = Math.max(
+              0,
+              cachedLoader.createdAt + cachedLoader.ttlMs - Date.now(),
+            );
+            loaderTtlSeconds = Math.max(0, Math.round(loaderRemainingMs / 1000));
+          }
+        }
         debugLoaders.push({
           scope: 'public',
           name: loader.id || loader.name || 'loader',
           args: args as Record<string, unknown>,
           status: 'HIT',
           durationMs: 0.0,
-          ttlSeconds: Math.max(0, Math.round(cachedShell.ttlMs / 1000)),
+          ttlSeconds: loaderTtlSeconds,
           tags,
         });
       }
