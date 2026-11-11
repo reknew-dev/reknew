@@ -28,6 +28,27 @@ export interface RequestContextData {
   getHeaders(): Headers;
   getSessionUser<T = unknown>(): T | undefined;
   assertCanAccessPrivate(resourceName: string): void;
+  trackHoistedKeys?(keys: Iterable<string>): void;
+  isHoistedKey?(key: string): boolean;
+  recordExecutedLoader?(item: {
+    loaderId: string;
+    args: unknown;
+    scope: 'public' | 'private';
+    durationMs?: number;
+    tags?: string[];
+    ttlSeconds?: number;
+    status: 'CACHED' | 'HIT' | 'MISS' | 'SWR';
+  }): void;
+  getExecutedLoaders?(): Array<{
+    loaderId: string;
+    args: unknown;
+    scope: 'public' | 'private';
+    durationMs?: number;
+    tags?: string[];
+    ttlSeconds?: number;
+    status: 'CACHED' | 'HIT' | 'MISS' | 'SWR';
+    isUnhoisted: boolean;
+  }>;
 }
 
 const storage = new AsyncLocalStorage<RequestContextData>();

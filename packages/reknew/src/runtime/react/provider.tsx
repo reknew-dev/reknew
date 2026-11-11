@@ -63,8 +63,8 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
 
   const getActiveLoaders = useCallback(() => {
     return Array.from(activeLoadersMap.current.values())
-      .slice(0, 10)
-      .map(({ loaderId, args }) => ({ loaderId, args }));
+      .slice(0, 20)
+      .map(({ loaderId, args, key, loader }) => ({ loaderId, args, key, loader }));
   }, []);
 
   useEffect(() => {

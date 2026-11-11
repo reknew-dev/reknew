@@ -297,6 +297,10 @@ export interface DataCache extends CacheClient {
   setUserScope(scope: string): void;
   setSuspendOnMissing(enabled: boolean): void;
   getBatchScheduler?(): BatchScheduler;
+  trackHoistedKeys?(keys: Iterable<CacheKey>): void;
+  isHoistedKey?(key: CacheKey): boolean;
+  markUnhoistedKey?(key: CacheKey): void;
+  getUnhoistedKeys?(): Set<CacheKey>;
   dumpInitialData(
     entries: Array<{
       key: CacheKey;
@@ -461,6 +465,7 @@ export interface DebugLoaderLogEntry {
   durationMs?: number;
   ttlSeconds?: number;
   tags?: string[];
+  waterfall?: boolean | 'unhoisted';
 }
 
 /**
