@@ -8,6 +8,7 @@ import {
   recordLoadedChunks,
 } from './react/client-telemetry';
 import { DataCacheProvider } from './react/provider';
+import { resolveLoaderArgs } from './react/router';
 
 declare global {
   interface Window {
@@ -161,16 +162,33 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
   const pathname =
     options.pathname ??
     (typeof window !== 'undefined' && window.location?.pathname ? window.location.pathname : '/');
+  const searchParams =
+    typeof window !== 'undefined' && window.location?.search
+      ? new URLSearchParams(window.location.search)
+      : new URLSearchParams();
+
+  const matched = options.manifest ? options.manifest.match(pathname) : null;
+
+  if (matched?.loaders && cache.trackHoistedKeys) {
+    const hoistedKeys: string[] = [];
+    for (const loader of matched.loaders) {
+      const resolvedArgs = resolveLoaderArgs(loader, matched.params, searchParams);
+      hoistedKeys.push(cache.getMemoizedKey(loader.id, resolvedArgs));
+    }
+    if (hoistedKeys.length > 0) {
+      cache.trackHoistedKeys(hoistedKeys);
+    }
+  }
 
   if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
-    const matched = options.manifest ? options.manifest.match(pathname) : null;
     const chunkNames = matched?.chunks ?? [];
     recordLoadedChunks(chunkNames);
 
     const cachedLoaders: DebugLoaderLogEntry[] = [];
     if (matched?.loaders) {
       for (const loader of matched.loaders) {
-        cachedLoaders.push(createLoaderDebugEntry(loader, undefined, { cache }, 'CACHED'));
+        const resolvedArgs = resolveLoaderArgs(loader, matched.params, searchParams);
+        cachedLoaders.push(createLoaderDebugEntry(loader, resolvedArgs, { cache }, 'CACHED'));
       }
     }
 

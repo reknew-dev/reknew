@@ -163,6 +163,6 @@ describe('client-entry hydration and streaming queue', () => {
     expect(debugEvent.loaders[0].ttlSeconds).toBeGreaterThanOrEqual(59);
     expect(debugEvent.loaders[0].tags).toEqual(['article:1']);
 
-    expect(cache.isHoistedKey('articleLoader:{"id":"1"}')).toBe(true);
+    expect(cache.isHoistedKey?.('articleLoader:{"id":"1"}')).toBe(true);
   });
 });
