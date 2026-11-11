@@ -1,7 +1,17 @@
-import { use, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
+import {
+  use,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import type { ClientLoaderMeta, LoaderClientProxy } from '../../types';
 import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export function __createLoaderProxy<TArgs, TData>(
   id: string,
@@ -30,7 +40,7 @@ export function useLoaderData<TArgs, TData>(
 
   const suspendedPromiseRef = useRef<{ key: string; promise: Promise<TData> } | null>(null);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!cacheKey) {
       return;
     }
