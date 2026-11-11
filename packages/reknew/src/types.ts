@@ -263,6 +263,7 @@ export interface DataCache extends CacheClient {
     loader: LoaderClientProxy<unknown, TData>,
     args: unknown,
     key: CacheKey,
+    options?: { isPrefetch?: boolean },
   ): Promise<TData>;
   checkAndRevalidateIfStale<TArgs, TData>(
     loader: LoaderClientProxy<TArgs, TData>,

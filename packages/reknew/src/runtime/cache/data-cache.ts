@@ -880,8 +880,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     loader: Loader<TArgs, TData>,
     args: TArgs,
     key: CacheKey,
+    options?: { isPrefetch?: boolean },
   ): Promise<TData> {
-    if (trackedHoistedKeys.size > 0 && !trackedHoistedKeys.has(key)) {
+    if (!options?.isPrefetch && trackedHoistedKeys.size > 0 && !trackedHoistedKeys.has(key)) {
       unhoistedKeys.add(key);
     }
 
@@ -1024,18 +1025,18 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   function fetch<TArgs, TData>(
     loader: Loader<TArgs, TData>,
     args: TArgs,
-    opts?: { force?: boolean },
+    opts?: { force?: boolean; isPrefetch?: boolean },
   ): Promise<TData> {
     const key = getMemoizedKey(loader.id, args);
     const entry = entries.get(key);
     if (!opts?.force && entry && entry.status === 'resolved' && performance.now() < entry.staleAt) {
       return Promise.resolve(entry.snapshot.data as TData);
     }
-    return getOrCreatePromise(loader, args, key);
+    return getOrCreatePromise(loader, args, key, { isPrefetch: opts?.isPrefetch });
   }
 
   function prefetch<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): void {
-    void fetch(loader, args).catch(() => {});
+    void fetch(loader, args, { isPrefetch: true }).catch(() => {});
   }
 
   function subscribe<TArgs>(
