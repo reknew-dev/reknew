@@ -250,6 +250,7 @@ export interface DataCacheOptions {
     status: number;
   }>;
   suspendOnMissing?: boolean;
+  batchSchedulerOptions?: BatchSchedulerOptions;
 }
 
 export interface DataCache extends CacheClient {
@@ -295,6 +296,7 @@ export interface DataCache extends CacheClient {
   getUserScope(): string | undefined;
   setUserScope(scope: string): void;
   setSuspendOnMissing(enabled: boolean): void;
+  getBatchScheduler?(): BatchScheduler;
   dumpInitialData(
     entries: Array<{
       key: CacheKey;
@@ -311,6 +313,35 @@ export interface BatchRequestItem {
   loaderId: string;
   args: unknown;
   etag?: string;
+}
+
+/**
+ * Result of a single loader execution in a batch request.
+ */
+export interface BatchItemResult<T = unknown> {
+  data?: T;
+  etag?: string;
+  tags?: string[];
+  status: number;
+}
+
+/**
+ * Options for configuring the client batch scheduler.
+ */
+export interface BatchSchedulerOptions {
+  maxBatchSize?: number;
+  delayMs?: number;
+  warnOnWaterfall?: boolean;
+}
+
+/**
+ * Client batch scheduler for coalescing private loader requests.
+ */
+export interface BatchScheduler {
+  schedule(item: BatchRequestItem): Promise<unknown>;
+  scheduleDetailed(item: BatchRequestItem): Promise<BatchItemResult>;
+  flush(): Promise<void>;
+  getQueueLength(): number;
 }
 
 export interface BatchResponsePayload {

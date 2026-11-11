@@ -1,20 +1,23 @@
-import type { BatchRequestItem, BatchResponsePayload } from '../../types';
+import type {
+  BatchItemResult,
+  BatchRequestItem,
+  BatchResponsePayload,
+  BatchScheduler,
+  BatchSchedulerOptions,
+} from '../../types';
 import { canonicalJson } from './canonical-json';
 
-export interface BatchScheduler {
-  schedule(item: BatchRequestItem): Promise<unknown>;
-  flush(): Promise<void>;
-}
+export type { BatchItemResult, BatchScheduler, BatchSchedulerOptions };
 
 interface QueuedItem {
   item: BatchRequestItem;
-  resolve: (value: unknown) => void;
+  resolve: (value: BatchItemResult) => void;
   reject: (reason?: unknown) => void;
 }
 
 export function createBatchScheduler(
   fetcher: (items: BatchRequestItem[]) => Promise<BatchResponsePayload>,
-  options: { maxBatchSize?: number; delayMs?: number; warnOnWaterfall?: boolean } = {},
+  options: BatchSchedulerOptions = {},
 ): BatchScheduler {
   const maxBatchSize = options.maxBatchSize ?? 25;
   const delayMs = options.delayMs ?? 4;
@@ -50,12 +53,22 @@ export function createBatchScheduler(
 
           for (const entry of chunk) {
             const key = `${entry.item.loaderId}:${canonicalJson(entry.item.args)}`;
-            if (updated[key] !== undefined) {
-              entry.resolve(updated[key]?.data);
+            const up = updated[key];
+            if (up !== undefined) {
+              entry.resolve({
+                data: up.data,
+                etag: up.etag,
+                tags: up.tags,
+                status: 200,
+              });
             } else if (notModified.has(key)) {
-              entry.resolve(undefined);
+              entry.resolve({
+                status: 304,
+              });
             } else {
-              entry.resolve(undefined);
+              entry.resolve({
+                status: 404,
+              });
             }
           }
         } catch (error) {
@@ -67,7 +80,7 @@ export function createBatchScheduler(
     );
   }
 
-  function schedule(item: BatchRequestItem): Promise<unknown> {
+  function scheduleDetailed(item: BatchRequestItem): Promise<BatchItemResult> {
     if (warnOnWaterfall) {
       console.warn(
         `[Reknew] Dynamic private loader "${item.loaderId}" was scheduled during render and batched via fallback window (${delayMs}ms).`,
@@ -84,8 +97,19 @@ export function createBatchScheduler(
     });
   }
 
+  async function schedule(item: BatchRequestItem): Promise<unknown> {
+    const res = await scheduleDetailed(item);
+    return res.data;
+  }
+
+  function getQueueLength(): number {
+    return queue.length;
+  }
+
   return {
     schedule,
+    scheduleDetailed,
     flush: flushQueue,
+    getQueueLength,
   };
 }

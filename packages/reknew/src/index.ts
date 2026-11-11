@@ -1,5 +1,7 @@
 export {
+  type BatchItemResult,
   type BatchScheduler,
+  type BatchSchedulerOptions,
   createBatchScheduler,
 } from './runtime/cache/batch-scheduler';
 export {
