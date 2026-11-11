@@ -80,9 +80,10 @@ export function createLoaderDebugEntry(
 
   if (cacheContext?.cache?.getEntry) {
     const entry = cacheContext.cache.getEntry(loader, resolvedArgs);
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (!statusOverride) {
       if (entry && entry.status === 'resolved') {
-        const isStale = Date.now() > (entry.staleAt ?? 0);
+        const isStale = now > (entry.staleAt ?? 0);
         status = isStale ? 'SWR' : 'HIT';
       } else {
         status = 'MISS';
@@ -90,7 +91,7 @@ export function createLoaderDebugEntry(
     }
     if (entry) {
       if (typeof entry.staleAt === 'number' && entry.staleAt > 0) {
-        ttlSeconds = Math.max(0, Math.ceil((entry.staleAt - Date.now()) / 1000));
+        ttlSeconds = Math.max(0, Math.ceil((entry.staleAt - now) / 1000));
       }
       if (entry.tags && entry.tags.length > 0) {
         tags = entry.tags;

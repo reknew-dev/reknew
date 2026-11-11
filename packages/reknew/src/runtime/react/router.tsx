@@ -99,7 +99,7 @@ function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
   );
 }
 
-function resolveLoaderArgs(
+export function resolveLoaderArgs(
   loaderDef: unknown,
   params: Record<string, string>,
   searchParams: URLSearchParams,

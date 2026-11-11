@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
+import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import {
+  createLoaderDebugEntry,
   emitClientDebugEvent,
   loadedChunks,
   recordLoadedChunks,
@@ -141,5 +143,24 @@ describe('Client debug telemetry and Vite dev server bridge', () => {
     const printedOutput = printSpy.mock.calls[0]?.[0];
     expect(printedOutput).toContain('[CSR] /posts/2');
     expect(printedOutput).toContain('RootLayout, PostDetailPage');
+  });
+
+  it('computes HIT status and positive ttlSeconds using performance.now', () => {
+    const cache = createDataCache();
+    const loader = { id: 'userLoader', scope: 'private', staleTime: 60_000 };
+    const args = { userId: 'u1' };
+
+    cache.setEntryData(
+      cache.getMemoizedKey(loader.id, args),
+      { name: 'Alice' },
+      {
+        staleTime: 60_000,
+      },
+    );
+
+    const entry = createLoaderDebugEntry(loader, args, { cache });
+    expect(entry.status).toBe('HIT');
+    expect(entry.ttlSeconds).toBeGreaterThanOrEqual(59);
+    expect(entry.ttlSeconds).toBeLessThanOrEqual(60);
   });
 });
