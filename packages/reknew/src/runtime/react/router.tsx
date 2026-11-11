@@ -281,14 +281,74 @@ export function RouterRoot({
         if (currentMatched) {
           const chunkGroups = partitionChunks(currentMatched.chunks ?? []);
           const loaderEntries: DebugLoaderLogEntry[] = [];
+          const seenKeys = new Set<string>();
+
           if (currentMatched.loaders) {
             for (const loader of currentMatched.loaders) {
               const resolvedArgs = resolveLoaderArgs(loader, currentMatched.params, searchParams);
+              const key = cacheContext?.cache
+                ? cacheContext.cache.getMemoizedKey(loader.id, resolvedArgs)
+                : `${loader.id}:${JSON.stringify(resolvedArgs)}`;
+              seenKeys.add(key);
               loaderEntries.push(
                 createLoaderDebugEntry(loader, resolvedArgs, cacheContext, undefined, 0.0),
               );
             }
           }
+
+          if (cacheContext?.cache?.getUnhoistedKeys) {
+            const unhoistedKeys = cacheContext.cache.getUnhoistedKeys();
+            for (const key of unhoistedKeys) {
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                const separatorIdx = key.indexOf(':');
+                const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+                let parsedArgs: unknown = {};
+                if (separatorIdx !== -1) {
+                  try {
+                    parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
+                  } catch {
+                    parsedArgs = {};
+                  }
+                }
+                loaderEntries.push(
+                  createLoaderDebugEntry(
+                    { id: loaderId, options: { scope: 'private' } },
+                    parsedArgs,
+                    cacheContext,
+                    undefined,
+                    0.0,
+                    'unhoisted',
+                  ),
+                );
+              }
+            }
+          }
+
+          if (cacheContext?.getActiveLoaders) {
+            const activeLoaders = cacheContext.getActiveLoaders();
+            for (const active of activeLoaders) {
+              const key =
+                active.key ??
+                (cacheContext.cache
+                  ? cacheContext.cache.getMemoizedKey(active.loaderId, active.args)
+                  : `${active.loaderId}:${JSON.stringify(active.args)}`);
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                loaderEntries.push(
+                  createLoaderDebugEntry(
+                    active.loader ?? { id: active.loaderId, options: { scope: 'private' } },
+                    active.args,
+                    cacheContext,
+                    undefined,
+                    0.0,
+                    'unhoisted',
+                  ),
+                );
+              }
+            }
+          }
+
           emitClientDebugEvent({
             kind: 'client',
             type: 'CSR',
@@ -315,33 +375,56 @@ export function RouterRoot({
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
-    if (typeof window === 'undefined') return;
+  const navigate = useCallback(
+    (to: string, options?: { replace?: boolean }) => {
+      if (typeof window === 'undefined') return;
 
-    if (isReloadRequired()) {
-      window.location.href = to;
-      return;
-    }
+      if (isReloadRequired()) {
+        window.location.href = to;
+        return;
+      }
 
-    navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
-    setNotFoundTriggered(false);
-    setIsNavigating(true);
+      navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
+      setNotFoundTriggered(false);
+      setIsNavigating(true);
 
-    if (options?.replace) {
-      window.history.replaceState(null, '', to);
-    } else {
-      window.history.pushState(null, '', to);
-    }
+      if (options?.replace) {
+        window.history.replaceState(null, '', to);
+      } else {
+        window.history.pushState(null, '', to);
+      }
 
-    try {
-      const url = new URL(to, window.location.origin);
-      setPathname(url.pathname);
-      setSearchParams(url.searchParams);
-    } catch {
-      setPathname(to);
-      setSearchParams(new URLSearchParams());
-    }
-  }, []);
+      if (manifest && cacheContext?.cache?.trackHoistedKeys) {
+        try {
+          const dummyUrl = new URL(to, window.location.origin);
+          const targetMatched = manifest.match(dummyUrl.pathname);
+          if (targetMatched?.loaders) {
+            const hoistedKeys: string[] = [];
+            for (const l of targetMatched.loaders) {
+              const resolvedArgs = resolveLoaderArgs(
+                l,
+                targetMatched.params,
+                dummyUrl.searchParams,
+              );
+              const key = cacheContext.cache.getMemoizedKey(l.id, resolvedArgs);
+              hoistedKeys.push(key);
+            }
+            cacheContext.cache.trackHoistedKeys(hoistedKeys);
+          }
+        } catch {}
+      }
+
+      try {
+        const url = new URL(to, window.location.origin);
+        setPathname(url.pathname);
+        setSearchParams(url.searchParams);
+      } catch {
+        setPathname(to);
+        setSearchParams(new URLSearchParams());
+      }
+    },
+    [cacheContext, manifest],
+  );
 
   const matched = manifest ? manifest.match(pathname) : null;
   const currentParams = matched?.params ?? {};

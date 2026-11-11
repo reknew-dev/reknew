@@ -1,0 +1,254 @@
+import { act, render, screen } from '@testing-library/react';
+import React, { useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
+import { RouterRoot, useRouter } from '../../packages/reknew/src/runtime/react/router';
+import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
+import { formatDebugLog } from '../../packages/reknew/src/server/debug-logger';
+import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
+import { serverLoader } from '../../packages/reknew/src/server/loader-action';
+import type {
+  AnyServerLoader,
+  DebugLogEvent,
+  RouteManifest,
+} from '../../packages/reknew/src/types';
+
+const categoriesLoader = __createLoaderProxy<void, string[]>('categoriesLoader', {
+  scope: 'public',
+  staleTime: 60000,
+});
+
+const itemDetailLoader = __createLoaderProxy<{ itemId: string }, { id: string; name: string }>(
+  'itemDetailLoader',
+  {
+    scope: 'private',
+    staleTime: 60000,
+  },
+);
+
+function CatalogPage() {
+  const [selectedId] = useState('item-99');
+  const detail = itemDetailLoader.read({ itemId: selectedId });
+  return (
+    <div>
+      <div data-testid="detail">{detail.name}</div>
+    </div>
+  );
+}
+
+function Navigator() {
+  const { navigate } = useRouter();
+  return (
+    <button type="button" onClick={() => navigate('/catalog')}>
+      Go to Catalog
+    </button>
+  );
+}
+
+const postHeaderLoader = serverLoader(
+  async (args: { id: string }) => {
+    return { id: args.id, title: `Post Header ${args.id}` };
+  },
+  { id: 'postHeaderLoader', scope: 'public', staleTime: 300000 },
+);
+
+const dynamicCommentsLoader = serverLoader(
+  async (args: { postId: string; sort: string }) => {
+    return [{ id: 'c1', text: `Comment for ${args.postId} sorted by ${args.sort}` }];
+  },
+  { id: 'dynamicCommentsLoader', scope: 'private' },
+);
+
+function PostPage() {
+  const comments = dynamicCommentsLoader.read({ postId: '100', sort: 'latest' });
+  return (
+    <div>
+      <div data-testid="comment-count">{comments.length} comments</div>
+    </div>
+  );
+}
+
+describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
+  const env = (import.meta as unknown as { env?: Record<string, unknown> }).env;
+  const originalDev = env?.DEV;
+
+  beforeEach(() => {
+    if (env) {
+      env.DEV = true;
+    }
+  });
+
+  afterEach(() => {
+    if (env) {
+      env.DEV = originalDev;
+    }
+    vi.restoreAllMocks();
+  });
+
+  it('tags only dynamic unhoisted loader with [waterfall: unhoisted] during CSR route navigation', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('ok'));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'catalog',
+          pattern: '/catalog',
+          component: CatalogPage,
+          chunks: ['catalog.js'],
+          loaders: [categoriesLoader as unknown as AnyServerLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/catalog') {
+          return {
+            id: 'catalog',
+            pattern: '/catalog',
+            params: {},
+            chunks: ['catalog.js'],
+            loaders: [categoriesLoader as unknown as AnyServerLoader],
+            component: () => (
+              <React.Suspense fallback={<div data-testid="loading">Loading...</div>}>
+                <CatalogPage />
+              </React.Suspense>
+            ),
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache({
+      fetcher: async (loaderId, args) => {
+        return {
+          status: 200,
+          data:
+            loaderId === 'categoriesLoader'
+              ? ['Electronics', 'Books']
+              : {
+                  id: (args as { itemId: string }).itemId,
+                  name: `Product ${(args as { itemId: string }).itemId}`,
+                },
+          etag: 'W/"etag"',
+          serverRemainingTtlMs: 60000,
+        };
+      },
+    });
+
+    cache.setEntryData('categoriesLoader:{}', ['Electronics', 'Books'], {
+      scope: 'public',
+      staleTime: 60000,
+      etag: 'W/"cat-etag"',
+    });
+
+    await act(async () => {
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/">
+            <Navigator />
+          </RouterRoot>
+        </DataCacheProvider>,
+      );
+    });
+
+    await act(async () => {
+      screen.getByText('Go to Catalog').click();
+    });
+
+    const detailEl = await screen.findByTestId('detail');
+    expect(detailEl.textContent).toBe('Product item-99');
+
+    expect(fetchSpy).toHaveBeenCalled();
+    const debugCall = fetchSpy.mock.calls.find((call) => call[0] === '/_reknew/debug');
+    expect(debugCall).toBeDefined();
+
+    const payload = JSON.parse(debugCall?.[1]?.body as string) as DebugLogEvent;
+    expect(payload.kind).toBe('client');
+    if (payload.kind === 'client') {
+      expect(payload.type).toBe('CSR');
+      expect(payload.path).toBe('/catalog');
+      expect(payload.loaders).toBeDefined();
+      expect(payload.loaders?.length).toBeGreaterThanOrEqual(2);
+
+      const catEntry = payload.loaders?.find((l) => l.name === 'categoriesLoader');
+      const detailEntry = payload.loaders?.find((l) => l.name === 'itemDetailLoader');
+
+      expect(catEntry).toBeDefined();
+      expect(catEntry?.waterfall).toBeUndefined();
+
+      expect(detailEntry).toBeDefined();
+      expect(detailEntry?.waterfall).toBe('unhoisted');
+
+      const formatted = formatDebugLog(payload);
+      expect(formatted).toContain('categoriesLoader');
+      expect(formatted).not.toContain('categoriesLoader() | HIT (0.0ms) | [waterfall: unhoisted]');
+      expect(formatted).toContain('itemDetailLoader({"itemId":"item-99"})');
+      expect(formatted).toContain('[waterfall: unhoisted]');
+    }
+  });
+
+  it('tags dynamic unhoisted loader with [waterfall: unhoisted] during SSR streaming render', async () => {
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'post',
+          pattern: '/posts/:id',
+          component: PostPage,
+          loaders: [postHeaderLoader],
+        },
+      ],
+      match(pathname: string) {
+        const match = pathname.match(/^\/posts\/([^/]+)$/);
+        if (match?.[1]) {
+          return {
+            id: 'post',
+            pattern: '/posts/:id',
+            params: { id: match[1] },
+            loaders: [postHeaderLoader],
+            component: () => (
+              <React.Suspense fallback={<div>Loading comments...</div>}>
+                <PostPage />
+              </React.Suspense>
+            ),
+          };
+        }
+        return null;
+      },
+    };
+
+    const emittedLogs: DebugLogEvent[] = [];
+    const request = new Request('http://localhost:3000/posts/100');
+
+    const response = await handleSsr(request, {
+      manifest,
+      onLog: (event) => emittedLogs.push(event),
+    });
+
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('comment-count');
+
+    const ssrEvent = emittedLogs.find((e) => e.kind === 'ssr');
+    expect(ssrEvent).toBeDefined();
+
+    if (ssrEvent && ssrEvent.kind === 'ssr') {
+      expect(ssrEvent.loaders).toBeDefined();
+      expect(ssrEvent.loaders?.length).toBeGreaterThanOrEqual(2);
+
+      const headerLoader = ssrEvent.loaders?.find((l) => l.name === 'postHeaderLoader');
+      const commentsLoader = ssrEvent.loaders?.find((l) => l.name === 'dynamicCommentsLoader');
+
+      expect(headerLoader).toBeDefined();
+      expect(headerLoader?.waterfall).toBeUndefined();
+
+      expect(commentsLoader).toBeDefined();
+      expect(commentsLoader?.waterfall).toBe('unhoisted');
+
+      const formatted = formatDebugLog(ssrEvent);
+      expect(formatted).toContain('postHeaderLoader');
+      expect(formatted).toContain('dynamicCommentsLoader({"postId":"100","sort":"latest"})');
+      expect(formatted).toContain('[waterfall: unhoisted]');
+    }
+  });
+});

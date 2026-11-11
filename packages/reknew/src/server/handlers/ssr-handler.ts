@@ -21,6 +21,7 @@ import type {
 } from '../../types';
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
+import { getServerLoaderById } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
 import {
@@ -640,6 +641,24 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const effectiveMemoryCache = options.disableHtmlCache ? undefined : options.serverMemoryCache;
 
+      const hoistedKeys = (matchedRoute.loaders ?? []).map(
+        (l) => `${l.id}:${canonicalJson(matchedRoute.params)}`,
+      );
+      if (matchedRoute.head?.loader) {
+        const headArgs = matchedRoute.head.getArgs
+          ? matchedRoute.head.getArgs({
+              params: matchedRoute.params,
+              searchParams: url.searchParams,
+            })
+          : undefined;
+        hoistedKeys.push(
+          headArgs !== undefined
+            ? `${matchedRoute.head.loader.id}:${canonicalJson(headArgs)}`
+            : matchedRoute.head.loader.id,
+        );
+      }
+      requestContext.trackHoistedKeys?.(hoistedKeys);
+
       if (matchedRoute.head) {
         let headLoaderData: unknown;
 
@@ -846,9 +865,23 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const minServerStaleTime = allStaleTimes.length > 0 ? Math.min(...allStaleTimes) : 300_000;
       const combinedTags = Array.from(new Set(allTags));
 
+      const serverCache = createDataCache({
+        fetcher: async (loaderId, args) => {
+          const l = getServerLoaderById(loaderId);
+          if (l) {
+            const data = await runWithRequestContext(requestContext, () => l(args));
+            return {
+              status: 200,
+              data: normalizeLoaderData(data),
+            };
+          }
+          return { status: 404 };
+        },
+      });
+
       const appTree = React.createElement(
         DataCacheProvider,
-        { initialData: initialCache },
+        { initialData: initialCache, cache: serverCache },
         React.createElement(RouterRoot, {
           manifest: options.manifest,
           initialPath: url.pathname,
@@ -925,6 +958,25 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           return new Response(null, { status: 200, headers });
         }
 
+        if (requestContext.getExecutedLoaders) {
+          const unhoisted = requestContext.getExecutedLoaders().filter((l) => l.isUnhoisted);
+          for (const item of unhoisted) {
+            debugLoaders.push({
+              scope: item.scope,
+              name: item.loaderId,
+              args:
+                typeof item.args === 'object' && item.args !== null
+                  ? (item.args as Record<string, unknown>)
+                  : {},
+              status: item.status,
+              durationMs: item.durationMs,
+              tags: item.tags,
+              ttlSeconds: item.ttlSeconds,
+              waterfall: 'unhoisted',
+            });
+          }
+        }
+
         const totalDurationMs = performance.now() - ssrStartTime;
         emitDebugLog({
           kind: 'ssr',
@@ -969,6 +1021,25 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           controller.close();
         },
       });
+
+      if (requestContext.getExecutedLoaders) {
+        const unhoisted = requestContext.getExecutedLoaders().filter((l) => l.isUnhoisted);
+        for (const item of unhoisted) {
+          debugLoaders.push({
+            scope: item.scope,
+            name: item.loaderId,
+            args:
+              typeof item.args === 'object' && item.args !== null
+                ? (item.args as Record<string, unknown>)
+                : {},
+            status: item.status,
+            durationMs: item.durationMs,
+            tags: item.tags,
+            ttlSeconds: item.ttlSeconds,
+            waterfall: 'unhoisted',
+          });
+        }
+      }
 
       const totalDurationMs = performance.now() - ssrStartTime;
       emitDebugLog({

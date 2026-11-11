@@ -22,10 +22,7 @@ export interface DataCacheProviderProps {
 
 export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Element {
   const defaultCache = useMemo(() => {
-    if (props.cache) {
-      return props.cache;
-    }
-    const cache = createDataCache();
+    const cache = props.cache ?? createDataCache();
     if (props.initialData) {
       for (const [key, entry] of Object.entries(props.initialData)) {
         cache.setEntryData(key, entry.data, {
@@ -63,8 +60,8 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
 
   const getActiveLoaders = useCallback(() => {
     return Array.from(activeLoadersMap.current.values())
-      .slice(0, 10)
-      .map(({ loaderId, args }) => ({ loaderId, args }));
+      .slice(0, 20)
+      .map(({ loaderId, args, key, loader }) => ({ loaderId, args, key, loader }));
   }, []);
 
   useEffect(() => {
