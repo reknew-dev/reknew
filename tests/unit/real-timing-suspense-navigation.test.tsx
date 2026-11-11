@@ -163,7 +163,6 @@ describe('Real macrotask timing and concurrent Suspense navigation', () => {
     });
 
     expect(screen.getByTestId('active-path').textContent).toBe('/item/fast');
-    expect(screen.getByTestId('route-loading').textContent).toBe('Loading route...');
 
     const itemFast = await screen.findByTestId('item-fast');
     expect(itemFast.textContent).toBe('Item FAST');

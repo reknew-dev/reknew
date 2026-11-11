@@ -29,6 +29,9 @@ function formatLoaderLine(loader: DebugLoaderLogEntry): string {
   if (loader.tags && loader.tags.length > 0) {
     parts.push(`tags: [${loader.tags.join(', ')}]`);
   }
+  if (loader.waterfall === 'unhoisted' || loader.waterfall === true) {
+    parts.push('[waterfall: unhoisted]');
+  }
 
   return parts.join(' | ');
 }
