@@ -81,23 +81,20 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const activeRevTokens: Array<{ token: string; expireAt: number; tags: string[] }> = [];
   let overlayIdCounter = 0;
 
-  const defaultBatchScheduler = createBatchScheduler(
-    async (items) => {
-      const response = await globalThis.fetch('/_reknew/private-batch', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Reknew-Request': '1',
-        },
-        body: JSON.stringify({ loaders: items }),
-      });
-      if (!response.ok) {
-        throw new Error(`Private batch request failed: ${response.status}`);
-      }
-      return await response.json();
-    },
-    { delayMs: 4 },
-  );
+  const defaultBatchScheduler = createBatchScheduler(async (items) => {
+    const response = await globalThis.fetch('/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Reknew-Request': '1',
+      },
+      body: JSON.stringify({ loaders: items }),
+    });
+    if (!response.ok) {
+      throw new Error(`Private batch request failed: ${response.status}`);
+    }
+    return await response.json();
+  }, options.batchSchedulerOptions ?? { delayMs: 4 });
 
   const effectiveFetcher =
     options.fetcher ??
@@ -111,10 +108,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             args,
             etag: opts.etag,
           };
-          const data = await defaultBatchScheduler.schedule(item);
+          const res = await defaultBatchScheduler.scheduleDetailed(item);
           return {
-            data,
-            status: 200,
+            data: res.data,
+            etag: res.etag,
+            tags: res.tags,
+            status: res.status,
           };
         }
       : undefined);
@@ -1049,6 +1048,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     getUserScope,
     setUserScope,
     setSuspendOnMissing,
+    getBatchScheduler: () => defaultBatchScheduler,
     dumpInitialData,
   };
 }
