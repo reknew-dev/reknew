@@ -101,4 +101,68 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
       expect(() => ctx.assertCanAccessPrivate('privateLoader')).not.toThrow();
     });
   });
+
+  it('throws PublicLoaderSecurityError when ctx.fetch is called with sensitive headers in public scope', async () => {
+    const ctx = createRequestContext({
+      requestId: 'req_6',
+      currentScope: 'public',
+    });
+
+    await runWithRequestContext(ctx, async () => {
+      await expect(
+        ctx.fetch('https://api.example.com/protected', {
+          headers: { Authorization: 'Bearer my-secret-token' },
+        }),
+      ).rejects.toThrow(PublicLoaderSecurityError);
+
+      await expect(
+        ctx.fetch('https://api.example.com/protected', {
+          headers: new Headers({ cookie: 'session_id=abc' }),
+        }),
+      ).rejects.toThrow(PublicLoaderSecurityError);
+
+      await expect(
+        ctx.fetch('https://api.example.com/protected', {
+          headers: [['Proxy-Authorization', 'Basic xyz']],
+        }),
+      ).rejects.toThrow(PublicLoaderSecurityError);
+
+      await expect(
+        ctx.fetch(
+          new Request('https://api.example.com/protected', {
+            headers: { 'X-Api-Key': 'my-api-key' },
+          }),
+        ),
+      ).rejects.toThrow(PublicLoaderSecurityError);
+    });
+  });
+
+  it('allows sensitive headers in ctx.fetch when running in private scope', async () => {
+    const originalFetch = globalThis.fetch;
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ user: 'alice' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = mockFetch;
+
+    try {
+      const ctx = createRequestContext({
+        requestId: 'req_7',
+        currentScope: 'private',
+      });
+
+      await runWithRequestContext(ctx, async () => {
+        const res = await ctx.fetch('https://api.example.com/user', {
+          headers: { Authorization: 'Bearer valid-user-token' },
+        });
+        expect(res.status).toBe(200);
+        const data = await res.json();
+        expect(data).toEqual({ user: 'alice' });
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });
