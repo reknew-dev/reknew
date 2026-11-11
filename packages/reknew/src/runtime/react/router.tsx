@@ -530,9 +530,14 @@ export function Link({
   children,
   ...restProps
 }: LinkProps) {
-  const { navigate, manifest } = useRouter();
+  const { navigate, manifest, pathname, searchParams } = useRouter();
   const cacheContext = useContext(DataCacheContext);
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
+
+  const targetPath = to.split('?')[0] || '/';
+  const targetQuery = to.split('?')[1] ?? '';
+  const currentQuery = searchParams ? searchParams.toString() : '';
+  const isCurrentRoute = targetPath === pathname && targetQuery === currentQuery;
 
   const mergedRef: RefCallback<HTMLAnchorElement> = useCallback(
     (node: HTMLAnchorElement | null) => {
@@ -548,10 +553,9 @@ export function Link({
 
   const executePrefetch = useCallback(
     async (trigger: 'viewport' | 'intent') => {
-      if (!manifest) {
+      if (!manifest || isCurrentRoute) {
         return;
       }
-      const targetPath = to.split('?')[0] || '/';
       const matched = manifest.match(targetPath);
       if (!matched) {
         return;
@@ -574,16 +578,21 @@ export function Link({
         );
       }
 
-      const loaderEntries: DebugLoaderLogEntry[] = [];
+      const prefetchedLoaders: Array<{
+        loader: unknown;
+        resolvedArgs: unknown;
+      }> = [];
+
       if (cacheContext && matched.loaders) {
         const queryPart = to.split('?')[1] ?? '';
         const searchParams = new URLSearchParams(queryPart);
         for (const loader of matched.loaders) {
           const scope = loader.scope ?? (loader.options as { scope?: string })?.scope ?? 'private';
           const resolvedArgs = resolveLoaderArgs(loader, matched.params, searchParams);
+          let shouldPrefetch = false;
           if (trigger === 'viewport') {
             if (prefetch === 'all' || (prefetch === 'public' && scope === 'public')) {
-              cacheContext.cache.prefetch(loader, resolvedArgs);
+              shouldPrefetch = true;
             }
           } else {
             if (
@@ -591,11 +600,16 @@ export function Link({
               prefetch === 'all' ||
               (prefetch === 'public' && scope === 'private')
             ) {
-              cacheContext.cache.prefetch(loader, resolvedArgs);
+              shouldPrefetch = true;
             }
           }
 
-          loaderEntries.push(createLoaderDebugEntry(loader, resolvedArgs, cacheContext));
+          if (shouldPrefetch) {
+            prefetchedLoaders.push({ loader, resolvedArgs });
+            prefetchTasks.push(
+              Promise.resolve(cacheContext.cache.prefetch(loader, resolvedArgs)).catch(() => {}),
+            );
+          }
         }
       }
 
@@ -631,42 +645,39 @@ export function Link({
         const chunkGroups = initialChunkGroups.map((g) =>
           g.status === 'MISS' ? { ...g, durationMs: chunkDuration || totalDuration } : g,
         );
-        const finalLoaders = loaderEntries.map((l, idx) => {
-          if (l.status === 'MISS' && cacheContext) {
-            const loader = matched.loaders?.[idx];
-            const resolvedArgs = loader
-              ? resolveLoaderArgs(
-                  loader,
-                  matched.params,
-                  new URLSearchParams(to.split('?')[1] ?? ''),
-                )
-              : l.args;
-            return createLoaderDebugEntry(
-              loader ?? { id: l.name },
-              resolvedArgs,
-              cacheContext,
-              'MISS',
-              totalDuration,
+        const finalLoaders: DebugLoaderLogEntry[] = [];
+        if (cacheContext) {
+          for (const item of prefetchedLoaders) {
+            finalLoaders.push(
+              createLoaderDebugEntry(
+                item.loader,
+                item.resolvedArgs,
+                cacheContext,
+                undefined,
+                totalDuration,
+              ),
             );
           }
-          return l;
-        });
+        }
 
-        emitClientDebugEvent({
-          kind: 'client',
-          type: 'Prefetch',
-          path: to,
-          durationMs: totalDuration,
-          chunks: chunkGroups.length > 0 ? chunkGroups : undefined,
-          loaders: finalLoaders.length > 0 ? finalLoaders : undefined,
-        });
+        if (chunkGroups.length > 0 || finalLoaders.length > 0) {
+          emitClientDebugEvent({
+            kind: 'client',
+            type: 'Prefetch',
+            path: to,
+            durationMs: totalDuration,
+            chunks: chunkGroups.length > 0 ? chunkGroups : undefined,
+            loaders: finalLoaders.length > 0 ? finalLoaders : undefined,
+          });
+        }
       }
     },
-    [manifest, cacheContext, to, prefetch],
+    [manifest, cacheContext, to, prefetch, isCurrentRoute, targetPath],
   );
 
   useEffect(() => {
     if (
+      isCurrentRoute ||
       !anchorRef.current ||
       prefetch === 'none' ||
       prefetch === 'intent' ||
@@ -686,18 +697,18 @@ export function Link({
 
     observer.observe(anchorRef.current);
     return () => observer.disconnect();
-  }, [to, prefetch, executePrefetch]);
+  }, [to, prefetch, executePrefetch, isCurrentRoute]);
 
   const handleMouseEnter = (event: MouseEvent<HTMLAnchorElement>) => {
     onMouseEnter?.(event);
-    if (prefetch === 'intent' || prefetch === 'public' || prefetch === 'all') {
+    if (!isCurrentRoute && (prefetch === 'intent' || prefetch === 'public' || prefetch === 'all')) {
       void defaultPrefetchQueue.enqueue(() => executePrefetch('intent'), `intent:${to}`);
     }
   };
 
   const handleTouchStart = (event: React.TouchEvent<HTMLAnchorElement>) => {
     onTouchStart?.(event);
-    if (prefetch === 'intent' || prefetch === 'public' || prefetch === 'all') {
+    if (!isCurrentRoute && (prefetch === 'intent' || prefetch === 'public' || prefetch === 'all')) {
       void defaultPrefetchQueue.enqueue(() => executePrefetch('intent'), `intent:${to}`);
     }
   };

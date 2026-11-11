@@ -67,7 +67,7 @@ export function createLoaderDebugEntry(
   waterfall?: boolean | 'unhoisted',
 ): DebugLoaderLogEntry {
   const scope = loader?.scope ?? loader?.options?.scope ?? 'public';
-  const name = loader?.name ?? loader?.id ?? 'loader';
+  const name = loader?.id ?? loader?.name ?? 'loader';
   const args =
     resolvedArgs && typeof resolvedArgs === 'object' && Object.keys(resolvedArgs).length > 0
       ? (resolvedArgs as Record<string, unknown>)
