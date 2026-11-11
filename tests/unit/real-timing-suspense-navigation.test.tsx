@@ -98,7 +98,7 @@ describe('Real macrotask timing and concurrent Suspense navigation', () => {
     const cache = createDataCache({
       fetcher: async (_loaderId, rawArgs) => {
         const { id } = rawArgs as { id: string };
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await new Promise((resolve) => setTimeout(resolve, 75));
         return {
           status: 200,
           data: { id, name: `Item ${id.toUpperCase()}` },
