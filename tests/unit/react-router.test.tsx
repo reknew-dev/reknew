@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import React, { type ReactNode } from 'react';
+import React, { type ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadedChunks } from '../../packages/reknew/src/runtime/react/client-telemetry';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { RouterRoot, useParams, useRouter } from '../../packages/reknew/src/runtime/react/router';
 import type {
@@ -63,6 +64,75 @@ function CustomLoading() {
 }
 
 let activeSuspensePromise: Promise<string> | null = null;
+let persistentMountCount = 0;
+let persistentUnmountCount = 0;
+let nestedOuterMounts = 0;
+let nestedInnerMounts = 0;
+
+function PersistentRootLayout({ children }: { children: ReactNode }) {
+  const [clicks, setClicks] = useState(0);
+  const { navigate } = useRouter();
+  useEffect(() => {
+    persistentMountCount += 1;
+    return () => {
+      persistentUnmountCount += 1;
+    };
+  }, []);
+
+  return (
+    <div data-testid="persistent-root">
+      <button type="button" data-testid="layout-inc" onClick={() => setClicks((c) => c + 1)}>
+        clicks:{clicks}
+      </button>
+      <button type="button" data-testid="go-cart" onClick={() => navigate('/cart')}>
+        Cart
+      </button>
+      <main>{children}</main>
+    </div>
+  );
+}
+
+function PersistentHomePage() {
+  return <div data-testid="home-view">Home View</div>;
+}
+
+function PersistentCartPage() {
+  return <div data-testid="cart-view">Cart View</div>;
+}
+
+function NestedOuterLayout({ children }: { children: ReactNode }) {
+  const { navigate } = useRouter();
+  useEffect(() => {
+    nestedOuterMounts += 1;
+  }, []);
+  return (
+    <div data-testid="outer-layout">
+      <button
+        type="button"
+        data-testid="go-settings"
+        onClick={() => navigate('/dashboard/settings')}
+      >
+        Settings
+      </button>
+      {children}
+    </div>
+  );
+}
+
+function NestedDashboardLayout({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    nestedInnerMounts += 1;
+  }, []);
+  return <section data-testid="dashboard-layout">{children}</section>;
+}
+
+function NestedOverviewPage() {
+  return <div data-testid="overview-page">Overview</div>;
+}
+
+function NestedSettingsPage() {
+  return <div data-testid="settings-page">Settings</div>;
+}
 
 function SlowPage() {
   const value = activeSuspensePromise ? React.use(activeSuspensePromise) : 'Done';
@@ -109,6 +179,7 @@ const mockManifest: RouteManifest = {
 describe('RouterRoot & hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.history.pushState({}, '', '/');
   });
 
   afterEach(() => {
@@ -280,5 +351,119 @@ describe('RouterRoot & hooks', () => {
     expect(screen.getByTestId('slow-page').textContent).toBe('Loaded Data');
     expect(screen.getByTestId('nav-button').textContent).toBe('Go');
     activeSuspensePromise = null;
+  });
+
+  it('preserves shared RootLayout instance and internal state without remounting across CSR navigations', async () => {
+    persistentMountCount = 0;
+    persistentUnmountCount = 0;
+
+    const persistentManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/?$',
+            params: {},
+            component: PersistentHomePage,
+            layout: PersistentRootLayout,
+            chunks: ['PersistentRootLayout', 'HomePage'],
+            layoutChunks: ['PersistentRootLayout'],
+          };
+        }
+        if (pathname === '/cart') {
+          return {
+            id: 'cart',
+            pattern: '^/cart/?$',
+            params: {},
+            component: PersistentCartPage,
+            layout: PersistentRootLayout,
+            chunks: ['PersistentRootLayout', 'CartPage'],
+            layoutChunks: ['PersistentRootLayout'],
+          };
+        }
+        return null;
+      },
+    };
+
+    loadedChunks.clear();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 204 }));
+
+    render(<RouterRoot manifest={persistentManifest} initialPath="/" />);
+
+    expect(screen.getByTestId('home-view')).not.toBeNull();
+    expect(persistentMountCount).toBe(1);
+    expect(persistentUnmountCount).toBe(0);
+
+    fireEvent.click(screen.getByTestId('layout-inc'));
+    expect(screen.getByTestId('layout-inc').textContent).toBe('clicks:1');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('go-cart'));
+    });
+
+    expect(screen.getByTestId('cart-view')).not.toBeNull();
+    expect(persistentMountCount).toBe(1);
+    expect(persistentUnmountCount).toBe(0);
+    expect(screen.getByTestId('layout-inc').textContent).toBe('clicks:1');
+
+    const debugBodies = fetchSpy.mock.calls
+      .filter((call) => call[0] === '/_reknew/debug')
+      .map((call) => JSON.parse((call[1]?.body as string) ?? '{}'));
+    const csrEvent = debugBodies.find((ev) => ev.type === 'CSR' && ev.path === '/cart');
+    expect(csrEvent).toBeDefined();
+    const reportedChunkNames = (csrEvent.chunks ?? []).flatMap((g: { names: string[] }) => g.names);
+    expect(reportedChunkNames).toContain('CartPage');
+    expect(reportedChunkNames).not.toContain('PersistentRootLayout');
+
+    fetchSpy.mockRestore();
+  });
+
+  it('composes nested layouts from outermost to innermost while keeping shared layouts mounted', async () => {
+    nestedOuterMounts = 0;
+    nestedInnerMounts = 0;
+
+    const nestedManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/dashboard/overview') {
+          return {
+            id: 'overview',
+            pattern: '^/dashboard/overview/?$',
+            params: {},
+            component: NestedOverviewPage,
+            layouts: [NestedOuterLayout, NestedDashboardLayout],
+          };
+        }
+        if (pathname === '/dashboard/settings') {
+          return {
+            id: 'settings',
+            pattern: '^/dashboard/settings/?$',
+            params: {},
+            component: NestedSettingsPage,
+            layouts: [NestedOuterLayout, NestedDashboardLayout],
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot manifest={nestedManifest} initialPath="/dashboard/overview" />);
+
+    expect(screen.getByTestId('outer-layout')).not.toBeNull();
+    expect(screen.getByTestId('dashboard-layout')).not.toBeNull();
+    expect(screen.getByTestId('overview-page')).not.toBeNull();
+    expect(nestedOuterMounts).toBe(1);
+    expect(nestedInnerMounts).toBe(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('go-settings'));
+    });
+
+    expect(screen.getByTestId('settings-page')).not.toBeNull();
+    expect(nestedOuterMounts).toBe(1);
+    expect(nestedInnerMounts).toBe(1);
   });
 });

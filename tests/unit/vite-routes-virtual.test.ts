@@ -51,4 +51,35 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(routesCode).toContain('get head()');
     expect(routesCode).toContain('chunks: ["RootLayout","HomePage"]');
   });
+
+  it('emits nested layouts array and layoutChunks in virtual:reknew/routes for nested layout trees', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'dashboard'), { recursive: true });
+
+    writeFileSync(join(appDir, 'layout.tsx'), 'export default function RootLayout() {}');
+    writeFileSync(
+      join(appDir, 'dashboard', 'layout.tsx'),
+      'export default function DashboardLayout() {}',
+    );
+    writeFileSync(
+      join(appDir, 'dashboard', 'page.tsx'),
+      'export default function DashboardPage() {}',
+    );
+
+    const plugin = reknew();
+    const configResolved = plugin.configResolved as (config: { root: string }) => void;
+    configResolved({ root: tempDir });
+
+    const buildStart = plugin.buildStart as () => void;
+    buildStart();
+
+    const load = plugin.load as (id: string) => string | null;
+    const routesCode = load('\0virtual:reknew/routes');
+
+    expect(routesCode).not.toBeNull();
+    expect(routesCode).toContain('import("/app/layout.tsx")');
+    expect(routesCode).toContain('import("/app/dashboard/layout.tsx")');
+    expect(routesCode).toMatch(/layouts:\s*\[_comp_\d+,\s*_comp_\d+\]/);
+    expect(routesCode).toContain('layoutChunks: ["RootLayout","DashboardLayout"]');
+  });
 });

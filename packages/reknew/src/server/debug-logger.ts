@@ -120,7 +120,9 @@ function formatActionLog(event: DebugActionLogEvent): string {
 
 function formatClientLog(event: DebugClientLogEvent): string {
   const duration = event.durationMs !== undefined ? ` | (${event.durationMs.toFixed(1)}ms)` : '';
-  const header = `[${event.type}] ${event.path}${duration}`;
+  const typeLabel =
+    event.type === 'Prefetch' && event.trigger ? `${event.type}:${event.trigger}` : event.type;
+  const header = `[${typeLabel}] ${event.path}${duration}`;
   const lines: string[] = [header];
 
   const chunks = event.chunks;

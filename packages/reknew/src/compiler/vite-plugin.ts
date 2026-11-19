@@ -364,11 +364,15 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             ? await server.ssrLoadModule(resolve(projectRoot, matchedEntry.pageFile))
             : {};
 
-          let layoutMod: Record<string, unknown> | null = null;
+          const layoutComponents: Array<React.ComponentType<unknown>> = [];
           if (server.ssrLoadModule && matchedEntry.layoutFiles.length > 0) {
-            const layoutFile = matchedEntry.layoutFiles[0];
-            if (layoutFile) {
-              layoutMod = await server.ssrLoadModule(resolve(projectRoot, layoutFile));
+            for (const layoutFile of matchedEntry.layoutFiles) {
+              if (layoutFile) {
+                const mod = await server.ssrLoadModule(resolve(projectRoot, layoutFile));
+                if (mod?.default) {
+                  layoutComponents.push(mod.default as React.ComponentType<unknown>);
+                }
+              }
             }
           }
 
@@ -422,11 +426,14 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                 id: matchedEntry.id,
                 pattern: matchedEntry.pattern,
                 component: pageMod.default as React.ComponentType<unknown>,
-                layout: layoutMod?.default as React.ComponentType<unknown> | undefined,
+                layout: layoutComponents[0],
+                layouts: layoutComponents,
                 loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
                 notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
                 error: errorMod?.default as React.ComponentType<unknown> | undefined,
                 loaders: routeLoaders,
+                chunks: matchedEntry.chunks,
+                layoutChunks: matchedEntry.layoutChunks,
                 head: headDef,
               },
             ],
@@ -438,11 +445,14 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                   pattern: matchedEntry.pattern,
                   params: m.params,
                   component: pageMod.default as React.ComponentType<unknown>,
-                  layout: layoutMod?.default as React.ComponentType<unknown> | undefined,
+                  layout: layoutComponents[0],
+                  layouts: layoutComponents,
                   loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
                   notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
                   error: errorMod?.default as React.ComponentType<unknown> | undefined,
                   loaders: routeLoaders,
+                  chunks: matchedEntry.chunks,
+                  layoutChunks: matchedEntry.layoutChunks,
                   head: headDef,
                 };
               }
@@ -570,9 +580,10 @@ bootstrap();
           const pageRef = route.pageFile
             ? (fileVarMap.get(route.pageFile) ?? 'undefined')
             : 'undefined';
-          const layoutRef = route.layoutFiles[0]
-            ? (fileVarMap.get(route.layoutFiles[0]) ?? 'undefined')
-            : 'undefined';
+          const layoutRefs = route.layoutFiles
+            .map((lf) => fileVarMap.get(lf))
+            .filter((v): v is string => Boolean(v));
+          const layoutRef = layoutRefs[0] ?? 'undefined';
           const loadingRef = route.loadingFile
             ? (fileVarMap.get(route.loadingFile) ?? 'undefined')
             : 'undefined';
@@ -585,7 +596,7 @@ bootstrap();
 
           const chunkComponents = [
             pageRef !== 'undefined' ? pageRef : null,
-            layoutRef !== 'undefined' ? layoutRef : null,
+            ...layoutRefs,
             loadingRef !== 'undefined' ? loadingRef : null,
           ].filter(Boolean);
 
@@ -608,11 +619,13 @@ bootstrap();
     paramNames: ${JSON.stringify(route.paramNames)},
     component: ${pageRef},
     layout: ${layoutRef},
+    layouts: [${layoutRefs.join(', ')}],
     loading: ${loadingRef},
     error: ${errorRef},
     notFound: ${notFoundRef},
     loaders: ${JSON.stringify(clientLoaders)},
     chunks: ${JSON.stringify(route.chunks ?? [])},
+    layoutChunks: ${JSON.stringify(route.layoutChunks ?? [])},
     get head() {
       return ${pageRef}?.getModule?.()?.head ?? null;
     },
@@ -683,11 +696,13 @@ function match(pathname) {
         params,
         component: r.component,
         layout: r.layout,
+        layouts: r.layouts,
         loading: r.loading,
         error: r.error,
         notFound: r.notFound,
         loaders: r.loaders,
         chunks: r.chunks,
+        layoutChunks: r.layoutChunks,
         get head() {
           return r.head;
         },

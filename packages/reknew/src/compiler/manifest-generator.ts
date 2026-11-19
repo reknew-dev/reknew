@@ -624,6 +624,18 @@ function resolveComponentName(ast: any, relPath: string): string {
   return fallbackComponentNameFromPath(relPath);
 }
 
+function hoistedLoaderSignature(l: HoistedLoaderAnalysis): string {
+  const argsMeta =
+    l.argsSource === 'literal'
+      ? JSON.stringify(l.literalArgs ?? {})
+      : l.argsSource === 'params'
+        ? JSON.stringify(l.paramKeyMap ?? {})
+        : l.argsSource === 'searchParams'
+          ? JSON.stringify(l.searchParamKeyMap ?? {})
+          : '';
+  return `${l.loaderName}:${l.argsSource}:${argsMeta}`;
+}
+
 /**
  * Analyzes route module AST for createHead presence and hoistable loader calls.
  */
@@ -693,10 +705,11 @@ export function analyzeRouteModule(
               }
             }
           }
-          if (!seenLoaders.has(headLoaderName)) {
-            const parsed = parseHoistableArgsNode(extractedArgsNode, headLoaderName);
-            if (parsed) {
-              seenLoaders.add(headLoaderName);
+          const parsed = parseHoistableArgsNode(extractedArgsNode, headLoaderName);
+          if (parsed) {
+            const sig = hoistedLoaderSignature(parsed);
+            if (!seenLoaders.has(sig)) {
+              seenLoaders.add(sig);
               hoistedLoaders.push(parsed);
             }
           }
@@ -715,11 +728,14 @@ export function analyzeRouteModule(
         loaderName = callee.name;
       }
 
-      if (loaderName && !seenLoaders.has(loaderName)) {
+      if (loaderName) {
         const parsed = parseHoistableArgsNode(node.arguments[0], loaderName);
         if (parsed) {
-          seenLoaders.add(loaderName);
-          hoistedLoaders.push(parsed);
+          const sig = hoistedLoaderSignature(parsed);
+          if (!seenLoaders.has(sig)) {
+            seenLoaders.add(sig);
+            hoistedLoaders.push(parsed);
+          }
         }
       }
     }
@@ -822,6 +838,7 @@ export interface ManifestRouteEntry extends RouteRecord {
   componentChunks: string[];
   hoistedLoaders: HoistedLoaderAnalysis[];
   chunks?: string[];
+  layoutChunks?: string[];
 }
 
 export interface RouteManifest {
@@ -960,6 +977,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     let headChunk = pageAnalysis.hasHead ? `${route.pageFile}?reknew-head` : undefined;
     const combinedLoaders = [...pageAnalysis.hoistedLoaders];
     const combinedChunks: string[] = [];
+    const layoutChunks: string[] = [];
 
     for (const layoutRel of route.layoutFiles) {
       const lAnalysis = analyzeImportTree(layoutRel);
@@ -971,6 +989,9 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
       }
       combinedLoaders.push(...lAnalysis.hoistedLoaders);
       for (const chunk of lAnalysis.chunks) {
+        if (!layoutChunks.includes(chunk)) {
+          layoutChunks.push(chunk);
+        }
         if (!combinedChunks.includes(chunk)) {
           combinedChunks.push(chunk);
         }
@@ -986,8 +1007,9 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     const uniqueLoaders: HoistedLoaderAnalysis[] = [];
     const seenLoaders = new Set<string>();
     for (const l of combinedLoaders) {
-      if (!seenLoaders.has(l.loaderName)) {
-        seenLoaders.add(l.loaderName);
+      const sig = hoistedLoaderSignature(l);
+      if (!seenLoaders.has(sig)) {
+        seenLoaders.add(sig);
         uniqueLoaders.push(l);
       }
     }
@@ -1000,6 +1022,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
       componentChunks: [...route.layoutFiles, route.pageFile],
       hoistedLoaders: uniqueLoaders,
       chunks: combinedChunks,
+      layoutChunks,
     });
   }
 
