@@ -497,4 +497,62 @@ describe('DataCache core store', () => {
       'cachedOnly:{}',
     ]);
   });
+
+  it('computes serverRemainingTtlMs from Cache-Control s-maxage and Age headers on 200 and 304 public loader responses', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: { id: 'age1', name: 'Aged 200' },
+            etag: 'W/"age-v1"',
+            tags: ['article:age1'],
+            serverStaleTime: 300_000,
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=0, s-maxage=300',
+              Age: '290',
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 304,
+          headers: {
+            ETag: 'W/"age-v1"',
+            'Cache-Control': 'public, max-age=0, s-maxage=300',
+            Age: '295',
+          },
+        }),
+      );
+
+    const cache = createDataCache();
+    const ageLoader: LoaderClientProxy<{ id: string }, { id: string; name: string }> = {
+      id: 'ageLoader',
+      options: {
+        scope: 'public',
+        staleTime: 60_000,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+      read: () => ({ id: 'age1', name: 'Aged' }),
+    };
+
+    await cache.fetch(ageLoader, { id: 'age1' });
+    const entryAfter200 = cache.getEntry(ageLoader, { id: 'age1' });
+    expect((entryAfter200?.staleAt ?? 0) - performance.now()).toBeLessThanOrEqual(10_500);
+    expect((entryAfter200?.staleAt ?? 0) - performance.now()).toBeGreaterThanOrEqual(9_000);
+
+    vi.advanceTimersByTime(15_000);
+    await cache.fetch(ageLoader, { id: 'age1' });
+    const entryAfter304 = cache.getEntry(ageLoader, { id: 'age1' });
+    expect((entryAfter304?.staleAt ?? 0) - performance.now()).toBeLessThanOrEqual(5_500);
+    expect((entryAfter304?.staleAt ?? 0) - performance.now()).toBeGreaterThanOrEqual(4_500);
+
+    fetchSpy.mockRestore();
+  });
 });
