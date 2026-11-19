@@ -188,6 +188,9 @@ export interface ActionResponsePayload<TResult = unknown> {
       data: unknown;
       etag?: string;
       tags?: string[];
+      scope?: 'public' | 'private';
+      staleTime?: number;
+      serverStaleTime?: number;
     }
   >;
   invalidatedTags?: string[];
@@ -275,7 +278,17 @@ export interface DataCache extends CacheClient {
     updater: (prev: TData | undefined) => TData,
   ): () => void;
   applyActionSuccess(
-    updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
+    updatedLoaders: Record<
+      CacheKey,
+      {
+        data: unknown;
+        etag?: string;
+        tags?: string[];
+        scope?: 'public' | 'private';
+        staleTime?: number;
+        serverStaleTime?: number;
+      }
+    >,
     invalidatedTags: string[],
     rev?: string,
   ): void;
@@ -292,6 +305,7 @@ export interface DataCache extends CacheClient {
       scope?: 'public' | 'private';
       staleTime?: number;
       gcTime?: number;
+      hydrated?: boolean;
     },
   ): void;
   setEntryError(key: CacheKey, error: Error): void;
@@ -300,6 +314,7 @@ export interface DataCache extends CacheClient {
   setUserScope(scope: string): void;
   setSuspendOnMissing(enabled: boolean): void;
   getBatchScheduler?(): BatchScheduler;
+  getActionTargetKeys?(): CacheKey[];
   trackHoistedKeys?(keys: Iterable<CacheKey>): void;
   isHoistedKey?(key: CacheKey): boolean;
   markUnhoistedKey?(key: CacheKey): void;
