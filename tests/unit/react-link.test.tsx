@@ -476,4 +476,86 @@ describe('<Link> component', () => {
     expect(loaderNames).toContain('pubProductLoader');
     expect(loaderNames).not.toContain('privCartLoader');
   });
+
+  it('emits viewport and intent triggers and filters shared persistent layoutChunks in prefetch telemetry', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const privLoader = serverLoader(async () => ({ items: [] }), {
+      id: 'privCartLoader',
+      scope: 'private',
+      staleTime: 5_000,
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <div>Home</div>,
+            chunks: ['RootLayout', 'HomePage'],
+            layoutChunks: ['RootLayout'],
+          };
+        }
+        if (pathname === '/cart') {
+          return {
+            id: 'cart',
+            pattern: '^/cart$',
+            params: {},
+            component: () => <div>Cart</div>,
+            chunks: ['RootLayout', 'CartPage'],
+            layoutChunks: ['RootLayout'],
+            loaders: [privLoader as unknown as AnyServerLoader],
+            preloadChunk: vi.fn().mockResolvedValue(undefined),
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache();
+    vi.spyOn(cache, 'prefetch').mockImplementation(async (loader) => {
+      const l = loader as { id?: string };
+      cache.setEntryData(cache.getMemoizedKey(l.id ?? '', {}), { items: [] }, { staleTime: 5_000 });
+    });
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/cart">Cart</Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    if (mockIntersectionCallback && anchor) {
+      mockIntersectionCallback([{ target: anchor, isIntersecting: true }]);
+    }
+    await new Promise((r) => setTimeout(r, 15));
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+    await new Promise((r) => setTimeout(r, 15));
+
+    const events = fetchSpy.mock.calls
+      .filter((call) => call[0] === '/_reknew/debug')
+      .map((call) => JSON.parse(call[1]?.body as string));
+
+    const viewportEv = events.find((e) => e.type === 'Prefetch' && e.trigger === 'viewport');
+    const intentEv = events.find((e) => e.type === 'Prefetch' && e.trigger === 'intent');
+
+    expect(viewportEv).toBeDefined();
+    const viewportChunkNames = (viewportEv.chunks ?? []).flatMap(
+      (g: { names: string[] }) => g.names,
+    );
+    expect(viewportChunkNames).toContain('CartPage');
+    expect(viewportChunkNames).not.toContain('RootLayout');
+
+    expect(intentEv).toBeDefined();
+    expect(intentEv.loaders?.map((l: { name: string }) => l.name)).toContain('privCartLoader');
+  });
 });

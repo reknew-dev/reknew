@@ -233,6 +233,50 @@ describe('Debug logger tree formatter (formatDebugLog)', () => {
 
     expect(output).toBe(expected);
   });
+
+  it('formats Prefetch client log events with viewport and intent trigger labels', () => {
+    const viewportEvent: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'Prefetch',
+      trigger: 'viewport',
+      path: '/cart',
+      durationMs: 3.2,
+      chunks: [{ status: 'MISS', names: ['CartPage'], durationMs: 3.0 }],
+    };
+
+    expect(formatDebugLog(viewportEvent)).toBe(
+      [
+        '[Prefetch:viewport] /cart | (3.2ms)',
+        '  └─ chunks  :',
+        '     └─ MISS : CartPage (3.0ms)',
+      ].join('\n'),
+    );
+
+    const intentEvent: DebugClientLogEvent = {
+      kind: 'client',
+      type: 'Prefetch',
+      trigger: 'intent',
+      path: '/cart',
+      durationMs: 4.8,
+      loaders: [
+        {
+          scope: 'private',
+          name: 'cartLoader',
+          status: 'HIT',
+          durationMs: 4.5,
+          ttlSeconds: 5,
+        },
+      ],
+    };
+
+    expect(formatDebugLog(intentEvent)).toBe(
+      [
+        '[Prefetch:intent] /cart | (4.8ms)',
+        '  └─ loaders :',
+        '     └─ [private] cartLoader() | HIT (4.5ms) | ttl: 5s',
+      ].join('\n'),
+    );
+  });
 });
 
 describe('createDebugLogger', () => {
