@@ -698,6 +698,7 @@ export function Link({
           emitClientDebugEvent({
             kind: 'client',
             type: 'Prefetch',
+            trigger,
             path: to,
             durationMs: totalDuration,
             chunks: chunkGroups.length > 0 ? chunkGroups : undefined,
