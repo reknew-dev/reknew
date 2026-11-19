@@ -419,6 +419,8 @@ export interface MatchedRoute {
   component: React.ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
   layout?: React.ComponentType<any>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic nested layout components
+  layouts?: Array<React.ComponentType<any>>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic loading components
   loading?: React.ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic error components
@@ -429,6 +431,7 @@ export interface MatchedRoute {
   loaders?: AnyServerLoader[];
   preloadChunk?: () => Promise<unknown>;
   chunks?: string[];
+  layoutChunks?: string[];
 }
 
 /**
@@ -442,6 +445,8 @@ export interface RouteManifest {
     component: React.ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
     layout?: React.ComponentType<any>;
+    // biome-ignore lint/suspicious/noExplicitAny: dynamic nested layout components
+    layouts?: Array<React.ComponentType<any>>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic loading components
     loading?: React.ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic error components
@@ -452,6 +457,7 @@ export interface RouteManifest {
     loaders?: AnyServerLoader[];
     preloadChunk?: () => Promise<unknown>;
     chunks?: string[];
+    layoutChunks?: string[];
   }>;
   match: (pathname: string) => MatchedRoute | null;
 }
@@ -530,6 +536,7 @@ export interface DebugClientLogEvent {
   kind: 'client';
   type: 'Hydrate' | 'Prefetch' | 'CSR';
   path: string;
+  trigger?: 'viewport' | 'intent';
   durationMs?: number;
   chunks?: DebugChunkLogGroup[];
   loaders?: DebugLoaderLogEntry[];

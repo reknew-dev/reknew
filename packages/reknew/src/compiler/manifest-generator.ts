@@ -822,6 +822,7 @@ export interface ManifestRouteEntry extends RouteRecord {
   componentChunks: string[];
   hoistedLoaders: HoistedLoaderAnalysis[];
   chunks?: string[];
+  layoutChunks?: string[];
 }
 
 export interface RouteManifest {
