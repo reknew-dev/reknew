@@ -265,6 +265,9 @@ export function RouterRoot({
   const [isNavigating, setIsNavigating] = useState(false);
   const [notFoundTriggered, setNotFoundTriggered] = useState(false);
   const navStartTimeRef = useRef<number | null>(null);
+  const prevLayoutChunksRef = useRef<Set<string>>(
+    new Set(manifest?.match(pathname)?.layoutChunks ?? []),
+  );
 
   const handleRouteResolved = useCallback(() => {
     setIsNavigating(false);
@@ -279,7 +282,13 @@ export function RouterRoot({
       if (manifest) {
         const currentMatched = manifest.match(pathname);
         if (currentMatched) {
-          const chunkGroups = partitionChunks(currentMatched.chunks ?? []);
+          const currentLayoutChunkSet = new Set(currentMatched.layoutChunks ?? []);
+          const swappedChunks = (currentMatched.chunks ?? []).filter(
+            (chunk) =>
+              !(prevLayoutChunksRef.current.has(chunk) && currentLayoutChunkSet.has(chunk)),
+          );
+          prevLayoutChunksRef.current = currentLayoutChunkSet;
+          const chunkGroups = partitionChunks(swappedChunks);
           const loaderEntries: DebugLoaderLogEntry[] = [];
           const seenKeys = new Set<string>();
 
@@ -385,6 +394,9 @@ export function RouterRoot({
       }
 
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
+      if (manifest) {
+        prevLayoutChunksRef.current = new Set(manifest.match(pathname)?.layoutChunks ?? []);
+      }
       setNotFoundTriggered(false);
       setIsNavigating(true);
 
@@ -423,7 +435,7 @@ export function RouterRoot({
         setSearchParams(new URLSearchParams());
       }
     },
-    [cacheContext, manifest],
+    [cacheContext, manifest, pathname],
   );
 
   const matched = manifest ? manifest.match(pathname) : null;
@@ -468,27 +480,52 @@ export function RouterRoot({
   if (manifest) {
     if (!matched || notFoundTriggered) {
       routeElement = (
-        <>
+        <RouteErrorBoundary
+          key={pathname}
+          onRedirect={(location) => navigate(location, { replace: true })}
+          onNotFound={() => setNotFoundTriggered(true)}
+          notFoundComponent={EffectiveNotFound}
+          errorComponent={EffectiveError}
+        >
           <EffectiveNotFound />
           <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
-        </>
+        </RouteErrorBoundary>
       );
     } else {
       const Component = matched.component;
-      const Layout = matched.layout;
-      const innerPage = (
-        <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
-          <Component params={currentParams} searchParams={searchParams} />
-          <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
-        </Suspense>
+      const layoutList =
+        matched.layouts && matched.layouts.length > 0
+          ? matched.layouts
+          : matched.layout
+            ? [matched.layout]
+            : [];
+      let content: ReactNode = (
+        <RouteErrorBoundary
+          key={pathname}
+          onRedirect={(location) => navigate(location, { replace: true })}
+          onNotFound={() => setNotFoundTriggered(true)}
+          notFoundComponent={EffectiveNotFound}
+          errorComponent={EffectiveError}
+        >
+          <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
+            <Component params={currentParams} searchParams={searchParams} />
+            <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
+          </Suspense>
+        </RouteErrorBoundary>
       );
-      routeElement = Layout ? (
-        <Layout params={currentParams} searchParams={searchParams}>
-          {innerPage}
-        </Layout>
-      ) : (
-        innerPage
-      );
+
+      for (let i = layoutList.length - 1; i >= 0; i--) {
+        const LayoutComponent = layoutList[i];
+        if (LayoutComponent) {
+          content = (
+            <LayoutComponent params={currentParams} searchParams={searchParams}>
+              {content}
+            </LayoutComponent>
+          );
+        }
+      }
+
+      routeElement = content;
     }
   }
 
@@ -503,16 +540,8 @@ export function RouterRoot({
   return (
     <RouterContext value={routerValue}>
       <ParamsContext value={currentParams}>
-        <RouteErrorBoundary
-          key={pathname}
-          onRedirect={(location) => navigate(location, { replace: true })}
-          onNotFound={() => setNotFoundTriggered(true)}
-          notFoundComponent={EffectiveNotFound}
-          errorComponent={EffectiveError}
-        >
-          {children}
-          {routeElement}
-        </RouteErrorBoundary>
+        {children}
+        {routeElement}
       </ParamsContext>
     </RouterContext>
   );
@@ -562,7 +591,12 @@ export function Link({
       }
 
       const prefetchStartTime = typeof performance !== 'undefined' ? performance.now() : 0;
-      const initialChunkGroups = partitionChunks(matched.chunks ?? []);
+      const activeLayoutChunks = new Set(manifest.match(pathname)?.layoutChunks ?? []);
+      const targetLayoutChunks = new Set(matched.layoutChunks ?? []);
+      const prefetchableChunks = (matched.chunks ?? []).filter(
+        (chunk) => !(activeLayoutChunks.has(chunk) && targetLayoutChunks.has(chunk)),
+      );
+      const initialChunkGroups = partitionChunks(prefetchableChunks);
       let chunkDuration = 0;
       const prefetchTasks: Promise<unknown>[] = [];
 
@@ -672,7 +706,7 @@ export function Link({
         }
       }
     },
-    [manifest, cacheContext, to, prefetch, isCurrentRoute, targetPath],
+    [manifest, cacheContext, to, prefetch, isCurrentRoute, targetPath, pathname],
   );
 
   useEffect(() => {
