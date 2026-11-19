@@ -476,4 +476,25 @@ describe('DataCache core store', () => {
     const afterTouch = cache.getEntry(zeroStaleLoader, {});
     expect((afterTouch?.staleAt ?? 0) - performance.now()).toBeLessThanOrEqual(0);
   });
+
+  it('returns prioritized deduplicated action target keys (overlays, then subscribers, then cached entries)', () => {
+    const cache = createDataCache();
+    cache.setEntryData('cachedOnly:{}', { ok: true });
+    cache.setEntryData('subscribedKey:{"id":"1"}', { ok: true });
+    cache.setEntryData('overlayKey:{}', { count: 1 });
+
+    cache.subscribeKey('subscribedKey:{"id":"1"}', () => {});
+    cache.applyOptimistic<{ count: number }>('overlayKey:{}', (prev) => ({
+      count: (prev?.count ?? 0) + 1,
+    }));
+    cache.applyOptimistic<{ v: number }>('unmountedOverlay:{}', () => ({ v: 1 }));
+
+    const keys = cache.getActionTargetKeys?.() ?? [];
+    expect(keys).toEqual([
+      'overlayKey:{}',
+      'unmountedOverlay:{}',
+      'subscribedKey:{"id":"1"}',
+      'cachedOnly:{}',
+    ]);
+  });
 });
