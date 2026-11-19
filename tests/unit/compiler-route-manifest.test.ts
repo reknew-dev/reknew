@@ -190,4 +190,51 @@ export default function Page() {
     const unknownMatch = matchRoute(manifest, '/unknown/route/not/found');
     expect(unknownMatch).toBeNull();
   });
+
+  it('preserves distinct multi-call hoisted loaders and tracks layoutChunks separately from page chunks', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'dashboard'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'layout.tsx'),
+      `
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return <div>{children}</div>;
+}
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'dashboard', 'layout.tsx'),
+      `
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  return <section>{children}</section>;
+}
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'dashboard', 'page.tsx'),
+      `
+import { categoryLoader } from './loaders';
+export default function DashboardPage() {
+  const fresh = categoryLoader.read({ type: 'new' });
+  const popular = categoryLoader.read({ type: 'best' });
+  return <div>{fresh.length + popular.length}</div>;
+}
+`,
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const dashboardRoute = manifest.routes.find((r) => r.path === '/dashboard');
+    expect(dashboardRoute).toBeDefined();
+
+    const categoryCalls =
+      dashboardRoute?.hoistedLoaders.filter((l) => l.loaderName === 'categoryLoader') ?? [];
+    expect(categoryCalls).toHaveLength(2);
+    expect(categoryCalls.map((c) => c.literalArgs)).toEqual([{ type: 'new' }, { type: 'best' }]);
+
+    expect(dashboardRoute?.layoutChunks).toEqual(['RootLayout', 'DashboardLayout']);
+    expect(dashboardRoute?.chunks).toContain('DashboardPage');
+  });
 });
