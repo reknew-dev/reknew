@@ -673,6 +673,20 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
   }
 
+  function parseCacheKey(key: CacheKey): { loaderId: string; args: unknown } {
+    const separatorIdx = key.indexOf(':');
+    const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+    let parsedArgs: unknown;
+    if (separatorIdx !== -1) {
+      try {
+        parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
+      } catch {
+        parsedArgs = undefined;
+      }
+    }
+    return { loaderId, args: parsedArgs };
+  }
+
   async function invalidate(
     target: CacheTag | Loader<unknown, unknown>,
     args?: unknown,
@@ -686,10 +700,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           entry.staleAt = 0;
           const subs = subscribersByKey.get(key);
           if (subs && subs.size > 0 && effectiveFetcher) {
-            const separatorIdx = key.indexOf(':');
-            const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+            const { loaderId, args: parsedArgs } = parseCacheKey(key);
             const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
-            const promise = effectiveFetcher(loaderId, args, {
+            const promise = effectiveFetcher(loaderId, parsedArgs, {
               etag: entry.etag,
               scope: entry.scope,
               rev,
@@ -698,9 +711,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
                 if (res.status === 200 && res.data !== undefined) {
                   setEntryData(key, res.data, {
                     etag: res.etag,
-                    tags: res.tags,
+                    tags: res.tags ?? entry.tags,
                     serverRemainingTtlMs: res.serverRemainingTtlMs,
                     scope: entry.scope,
+                    staleTime: entry.staleTimeMs,
+                    gcTime: entry.gcTimeMs,
                   });
                 } else if (res.status === 304) {
                   touchEntry(key, res.serverRemainingTtlMs);
@@ -733,9 +748,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
               if (res.status === 200 && res.data !== undefined) {
                 setEntryData(key, res.data, {
                   etag: res.etag,
-                  tags: res.tags,
+                  tags: res.tags ?? entry.tags,
                   serverRemainingTtlMs: res.serverRemainingTtlMs,
                   scope: entry.scope,
+                  staleTime: entry.staleTimeMs,
+                  gcTime: entry.gcTimeMs,
                 });
               } else if (res.status === 304) {
                 touchEntry(key, res.serverRemainingTtlMs);
