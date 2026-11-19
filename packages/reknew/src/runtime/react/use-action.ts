@@ -10,6 +10,22 @@ import type {
 import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
 
+const MAX_ACTIVE_LOADERS = 10;
+
+function parseTargetKey(key: string): { loaderId: string; args: unknown } {
+  const separatorIdx = key.indexOf(':');
+  const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+  let parsedArgs: unknown = {};
+  if (separatorIdx !== -1) {
+    try {
+      parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
+    } catch {
+      parsedArgs = {};
+    }
+  }
+  return { loaderId, args: parsedArgs };
+}
+
 type ActionExecutor<TArgs, TResult> = (payload: {
   args: TArgs;
   activeLoaders: Array<{ loaderId: string; args: unknown }>;
@@ -83,6 +99,7 @@ export function useAction<TArgs, TResult>(
       setError(undefined);
 
       const rollbacks: Array<() => void> = [];
+      const optimisticTargets: Array<{ key: string; loaderId: string; args: unknown }> = [];
 
       if (options.optimistic) {
         const optimisticCache: CacheClient = {
@@ -93,6 +110,7 @@ export function useAction<TArgs, TResult>(
             updater: TLData | ((prev: TLData | undefined) => TLData),
           ) {
             const key = cache.getMemoizedKey(loader.id, loaderArgs);
+            optimisticTargets.push({ key, loaderId: loader.id, args: loaderArgs });
             const rollback = cache.applyOptimistic<TLData>(key, (prev) =>
               typeof updater === 'function'
                 ? (updater as (p: TLData | undefined) => TLData)(prev)
@@ -104,7 +122,36 @@ export function useAction<TArgs, TResult>(
         options.optimistic(args, optimisticCache);
       }
 
-      const activeLoaders = context?.getActiveLoaders() ?? [];
+      const activeLoaders: Array<{ loaderId: string; args: unknown }> = [];
+      const seenKeys = new Set<string>();
+
+      const pushTarget = (key: string, loaderId: string, targetArgs: unknown) => {
+        if (activeLoaders.length >= MAX_ACTIVE_LOADERS || seenKeys.has(key)) {
+          return;
+        }
+        seenKeys.add(key);
+        activeLoaders.push({ loaderId, args: targetArgs });
+      };
+
+      for (const target of optimisticTargets) {
+        pushTarget(target.key, target.loaderId, target.args);
+      }
+
+      const mountedLoaders = context?.getActiveLoaders() ?? [];
+      for (const mounted of mountedLoaders) {
+        const key = mounted.key ?? cache.getMemoizedKey(mounted.loaderId, mounted.args);
+        pushTarget(key, mounted.loaderId, mounted.args);
+      }
+
+      const cacheTargetKeys = cache.getActionTargetKeys?.() ?? [];
+      for (const key of cacheTargetKeys) {
+        if (activeLoaders.length >= MAX_ACTIVE_LOADERS) {
+          break;
+        }
+        const { loaderId, args: parsedArgs } = parseTargetKey(key);
+        pushTarget(key, loaderId, parsedArgs);
+      }
+
       const executor = (action as unknown as { __executor?: ActionExecutor<TArgs, TResult> })
         .__executor;
 

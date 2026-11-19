@@ -255,4 +255,117 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     const json = await res.json();
     expect(json.rev).toBeUndefined();
   });
+
+  it('re-executes zero-arg loaders matching invalidatedTags even when absent from activeLoaders and attaches scope/TTL metadata', async () => {
+    const cartTag = createTag(() => 'user-cart');
+    const cartItems: Array<{ productId: string; quantity: number }> = [];
+    let cartExecCount = 0;
+
+    const cartLoader = serverLoader(
+      async () => {
+        cartExecCount += 1;
+        return [...cartItems];
+      },
+      {
+        id: 'cartLoader',
+        scope: 'private',
+        staleTime: 5_000,
+        cacheTag: () => [cartTag()],
+      },
+    );
+
+    const addToCartAction = serverAction(
+      async ({ productId }: { productId: string }) => {
+        cartItems.push({ productId, quantity: 1 });
+        invalidate(cartTag());
+        return { ok: true };
+      },
+      {
+        id: 'addToCartAction',
+      },
+    );
+
+    const loggedEvents: Array<{ loaders?: Array<{ name: string }> }> = [];
+    const req = new Request('https://example.com/_reknew/action/addToCartAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: { productId: 'p1' },
+        activeLoaders: [],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { addToCartAction },
+      loaders: { cartLoader, articleLoader },
+      userScope: 'hmac_u1',
+      onLog: (ev) => {
+        if (ev.kind === 'action') {
+          loggedEvents.push(ev);
+        }
+      },
+    });
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(cartExecCount).toBe(1);
+    expect(json.updatedLoaders['cartLoader:{}']).toBeDefined();
+    expect(json.updatedLoaders['cartLoader:{}'].data).toEqual([{ productId: 'p1', quantity: 1 }]);
+    expect(json.updatedLoaders['cartLoader:{}'].scope).toBe('private');
+    expect(json.updatedLoaders['cartLoader:{}'].staleTime).toBe(5_000);
+    expect(json.updatedLoaders['cartLoader:{}'].tags).toEqual(['user-cart']);
+    expect(loggedEvents[0]?.loaders?.map((l) => l.name)).toContain('cartLoader');
+  });
+
+  it('does not duplicate execution when a zero-arg matching loader is already listed in activeLoaders', async () => {
+    const cartTag = createTag(() => 'user-cart');
+    let cartExecCount = 0;
+
+    const cartLoader = serverLoader(
+      async () => {
+        cartExecCount += 1;
+        return [{ productId: 'p1', quantity: 2 }];
+      },
+      {
+        id: 'cartLoader',
+        scope: 'private',
+        staleTime: 5_000,
+        cacheTag: () => [cartTag()],
+      },
+    );
+
+    const addToCartAction = serverAction(
+      async () => {
+        invalidate(cartTag());
+        return { ok: true };
+      },
+      {
+        id: 'addToCartAction',
+      },
+    );
+
+    const req = new Request('https://example.com/_reknew/action/addToCartAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [{ loaderId: 'cartLoader', args: {} }],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { addToCartAction },
+      loaders: { cartLoader },
+      userScope: 'hmac_u1',
+    });
+
+    expect(res.status).toBe(200);
+    expect(cartExecCount).toBe(1);
+  });
 });

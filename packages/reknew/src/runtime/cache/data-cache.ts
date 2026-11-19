@@ -82,6 +82,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const activeRevTokens: Array<{ token: string; expireAt: number; tags: string[] }> = [];
   const trackedHoistedKeys = new Set<CacheKey>();
   const unhoistedKeys = new Set<CacheKey>();
+  const skipInitialRevalidateKeys = new Set<CacheKey>();
   let overlayIdCounter = 0;
 
   const defaultBatchScheduler = createBatchScheduler(async (items) => {
@@ -215,9 +216,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const effectiveTtl =
       entry.scope === 'public'
         ? serverRemainingTtlMs !== undefined
-          ? entry.staleTimeMs > 0
-            ? Math.min(entry.staleTimeMs, serverRemainingTtlMs)
-            : serverRemainingTtlMs
+          ? Math.min(entry.staleTimeMs, serverRemainingTtlMs)
           : entry.staleTimeMs
         : entry.staleTimeMs;
     entry.staleAt = performance.now() + effectiveTtl;
@@ -319,6 +318,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       scope?: 'public' | 'private';
       staleTime?: number;
       gcTime?: number;
+      hydrated?: boolean;
     },
   ): void {
     pendingOverlaySnapshots.delete(key);
@@ -360,11 +360,21 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const effectiveTtl =
       scope === 'public'
         ? meta?.serverRemainingTtlMs !== undefined
-          ? staleTimeMs > 0
-            ? Math.min(staleTimeMs, meta.serverRemainingTtlMs)
-            : meta.serverRemainingTtlMs
+          ? Math.min(staleTimeMs, meta.serverRemainingTtlMs)
           : staleTimeMs
         : staleTimeMs;
+
+    if (meta?.hydrated) {
+      skipInitialRevalidateKeys.add(key);
+      if (!key.includes(':')) {
+        skipInitialRevalidateKeys.add(`${key}:{}`);
+      }
+    } else {
+      skipInitialRevalidateKeys.delete(key);
+      if (!key.includes(':')) {
+        skipInitialRevalidateKeys.delete(`${key}:{}`);
+      }
+    }
 
     const prevRev = existing?.snapshot?.revision ?? 0;
 
@@ -577,7 +587,17 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   }
 
   function applyActionSuccess(
-    updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
+    updatedLoaders: Record<
+      CacheKey,
+      {
+        data: unknown;
+        etag?: string;
+        tags?: string[];
+        scope?: 'public' | 'private';
+        staleTime?: number;
+        serverStaleTime?: number;
+      }
+    >,
     invalidatedTags: string[],
     rev?: string,
   ): void {
@@ -585,11 +605,18 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       addRevisionToken(rev, invalidatedTags);
     }
     for (const [key, update] of Object.entries(updatedLoaders)) {
+      skipInitialRevalidateKeys.delete(key);
       overlaysByKey.delete(key);
       pendingOverlaySnapshots.delete(key);
       const existing = entries.get(key);
       const prevRev = existing?.snapshot?.revision ?? 0;
       const gcTimeMs = existing?.gcTimeMs ?? defaultGcTimeMs;
+      const scope = update.scope ?? existing?.scope ?? 'public';
+      const staleTimeMs = update.staleTime ?? existing?.staleTimeMs ?? 0;
+      const effectiveTtl =
+        scope === 'public' && update.serverStaleTime !== undefined
+          ? Math.min(staleTimeMs, update.serverStaleTime)
+          : staleTimeMs;
 
       const entry: CacheEntry<unknown> = {
         key,
@@ -598,9 +625,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         error: undefined,
         etag: update.etag ?? existing?.etag,
         tags: update.tags ?? existing?.tags ?? [],
-        scope: existing?.scope ?? 'public',
-        staleAt: performance.now() + (existing?.staleTimeMs ?? 0),
-        staleTimeMs: existing?.staleTimeMs ?? 0,
+        scope,
+        staleAt: performance.now() + effectiveTtl,
+        staleTimeMs,
         gcTimeMs,
         isRevalidating: false,
         lastRevalidateErrorAt: 0,
@@ -627,6 +654,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const tagSet = new Set(invalidatedTags);
       for (const [key, entry] of entries.entries()) {
         if (!updatedLoaders[key] && entry.tags.some((tag) => tagSet.has(tag))) {
+          skipInitialRevalidateKeys.delete(key);
           entry.staleAt = 0;
           overlaysByKey.delete(key);
           pendingOverlaySnapshots.delete(key);
@@ -634,25 +662,20 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           notifySubscribers(key);
 
           const subs = subscribersByKey.get(key);
-          if (subs && subs.size > 0 && options.fetcher && !inFlightPromises.has(key)) {
-            const separatorIdx = key.indexOf(':');
-            const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
-            let parsedArgs: unknown;
-            if (separatorIdx !== -1) {
-              try {
-                parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
-              } catch {
-                parsedArgs = undefined;
-              }
-            }
-            const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
-            void options
-              .fetcher(loaderId, parsedArgs, { etag: entry.etag, scope: entry.scope, rev })
+          if (subs && subs.size > 0 && effectiveFetcher && !inFlightPromises.has(key)) {
+            const { loaderId, args: parsedArgs } = parseCacheKey(key);
+            const revToken =
+              entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
+            void effectiveFetcher(loaderId, parsedArgs, {
+              etag: entry.etag,
+              scope: entry.scope,
+              rev: revToken,
+            })
               .then((res) => {
                 if (res.status === 200 && res.data !== undefined) {
                   setEntryData(key, res.data, {
                     etag: res.etag,
-                    tags: res.tags,
+                    tags: res.tags ?? entry.tags,
                     serverRemainingTtlMs: res.serverRemainingTtlMs,
                     scope: entry.scope,
                     staleTime: entry.staleTimeMs,
@@ -673,6 +696,20 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
   }
 
+  function parseCacheKey(key: CacheKey): { loaderId: string; args: unknown } {
+    const separatorIdx = key.indexOf(':');
+    const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+    let parsedArgs: unknown;
+    if (separatorIdx !== -1) {
+      try {
+        parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
+      } catch {
+        parsedArgs = undefined;
+      }
+    }
+    return { loaderId, args: parsedArgs };
+  }
+
   async function invalidate(
     target: CacheTag | Loader<unknown, unknown>,
     args?: unknown,
@@ -683,13 +720,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const tag = target;
       for (const [key, entry] of entries.entries()) {
         if (entry.tags.includes(tag)) {
+          skipInitialRevalidateKeys.delete(key);
           entry.staleAt = 0;
           const subs = subscribersByKey.get(key);
           if (subs && subs.size > 0 && effectiveFetcher) {
-            const separatorIdx = key.indexOf(':');
-            const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
+            const { loaderId, args: parsedArgs } = parseCacheKey(key);
             const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
-            const promise = effectiveFetcher(loaderId, args, {
+            const promise = effectiveFetcher(loaderId, parsedArgs, {
               etag: entry.etag,
               scope: entry.scope,
               rev,
@@ -698,9 +735,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
                 if (res.status === 200 && res.data !== undefined) {
                   setEntryData(key, res.data, {
                     etag: res.etag,
-                    tags: res.tags,
+                    tags: res.tags ?? entry.tags,
                     serverRemainingTtlMs: res.serverRemainingTtlMs,
                     scope: entry.scope,
+                    staleTime: entry.staleTimeMs,
+                    gcTime: entry.gcTimeMs,
                   });
                 } else if (res.status === 304) {
                   touchEntry(key, res.serverRemainingTtlMs);
@@ -720,6 +759,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const key = getMemoizedKey(loader.id, args);
       const entry = entries.get(key);
       if (entry) {
+        skipInitialRevalidateKeys.delete(key);
         entry.staleAt = 0;
         const subs = subscribersByKey.get(key);
         if (subs && subs.size > 0 && effectiveFetcher) {
@@ -733,9 +773,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
               if (res.status === 200 && res.data !== undefined) {
                 setEntryData(key, res.data, {
                   etag: res.etag,
-                  tags: res.tags,
+                  tags: res.tags ?? entry.tags,
                   serverRemainingTtlMs: res.serverRemainingTtlMs,
                   scope: entry.scope,
+                  staleTime: entry.staleTimeMs,
+                  gcTime: entry.gcTimeMs,
                 });
               } else if (res.status === 304) {
                 touchEntry(key, res.serverRemainingTtlMs);
@@ -876,6 +918,34 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     return new Set(unhoistedKeys);
   }
 
+  function getActionTargetKeys(): CacheKey[] {
+    const result: CacheKey[] = [];
+    const seen = new Set<CacheKey>();
+
+    for (const [key, overlays] of overlaysByKey.entries()) {
+      if (overlays.length > 0 && !seen.has(key)) {
+        seen.add(key);
+        result.push(key);
+      }
+    }
+
+    for (const [key, subs] of subscribersByKey.entries()) {
+      if (subs.size > 0 && !seen.has(key)) {
+        seen.add(key);
+        result.push(key);
+      }
+    }
+
+    for (const key of entries.keys()) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(key);
+      }
+    }
+
+    return result;
+  }
+
   function getOrCreatePromise<TArgs = unknown, TData = unknown>(
     loader: Loader<TArgs, TData>,
     args: TArgs,
@@ -967,7 +1037,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             tags: res.tags,
             serverRemainingTtlMs: res.serverRemainingTtlMs,
             scope: loaderScope,
-            staleTime: loader.options.staleTime,
+            staleTime: loader.options.staleTime ?? 0,
             gcTime: loader.options.gcTime,
           });
           return resolvedValue;
@@ -1011,6 +1081,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   ): void {
     const entry = entries.get(key);
     if (!entry) {
+      return;
+    }
+    if (skipInitialRevalidateKeys.has(key)) {
+      skipInitialRevalidateKeys.delete(key);
       return;
     }
     if (entry.isRevalidating || inFlightPromises.has(key)) {
@@ -1077,6 +1151,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     setUserScope,
     setSuspendOnMissing,
     getBatchScheduler: () => defaultBatchScheduler,
+    getActionTargetKeys,
     trackHoistedKeys,
     isHoistedKey,
     markUnhoistedKey,

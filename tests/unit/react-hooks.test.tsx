@@ -141,6 +141,31 @@ function RevActionComponent({
   );
 }
 
+function ActionPayloadCapComponent({
+  mountedLoader,
+  optimisticLoader,
+  actionProxy,
+}: {
+  mountedLoader: LoaderClientProxy<{ id: string }, { id: string; title: string }>;
+  optimisticLoader: LoaderClientProxy<Record<string, never>, { items: number }>;
+  actionProxy: ActionClientProxy<Record<string, never>, { ok: boolean }>;
+}) {
+  const article = mountedLoader.read(DEFAULT_ARTICLE_ARGS);
+  const { execute } = useAction(actionProxy, {
+    optimistic: (_args, c: CacheClient) => {
+      c.setData(optimisticLoader, {}, (prev) => ({ items: (prev?.items ?? 0) + 1 }));
+    },
+  });
+  return (
+    <div>
+      <span>mounted:{article.title}</span>
+      <button type="button" onClick={() => void execute({})}>
+        Submit Cap Action
+      </button>
+    </div>
+  );
+}
+
 describe('React runtime hooks & DataCacheProvider', () => {
   afterEach(() => {
     cleanup();
@@ -484,5 +509,83 @@ describe('React runtime hooks & DataCacheProvider', () => {
     expect(screen.getByText('result:true')).toBeDefined();
 
     fetchSpy.mockRestore();
+  });
+
+  it('prioritizes optimistic targets, mounted loaders, and cached entries in useAction while capping activeLoaders at 10 clean items', async () => {
+    const cache = createDataCache();
+    const mountedLoader = __createLoaderProxy<{ id: string }, { id: string; title: string }>(
+      'mountedLoader',
+      {
+        scope: 'public',
+        staleTime: 60_000,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+    );
+    const cartLoader = __createLoaderProxy<Record<string, never>, { items: number }>('cartLoader', {
+      scope: 'private',
+      staleTime: 5_000,
+      gcTime: 300_000,
+      revalidateOnFocus: true,
+    });
+
+    cache.setEntryData(cache.getMemoizedKey(mountedLoader.id, DEFAULT_ARTICLE_ARGS), {
+      id: '1',
+      title: 'Mounted Article',
+    });
+    for (let i = 0; i < 12; i++) {
+      cache.setEntryData(`cachedLoader_${i}:{"idx":${i}}`, { idx: i });
+    }
+
+    let receivedActiveLoaders: Array<Record<string, unknown>> = [];
+    const actionProxy = __createActionProxy<Record<string, never>, { ok: boolean }>(
+      'capAction',
+      async (payload) => {
+        receivedActiveLoaders = payload.activeLoaders as Array<Record<string, unknown>>;
+        return {
+          actionResult: { ok: true },
+          updatedLoaders: {
+            'cartLoader:{}': {
+              data: { items: 1 },
+              etag: 'W/"cart-1"',
+              tags: ['user-cart'],
+              scope: 'private',
+              staleTime: 5_000,
+            },
+          },
+          invalidatedTags: ['user-cart'],
+        };
+      },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <ActionPayloadCapComponent
+          mountedLoader={mountedLoader}
+          optimisticLoader={cartLoader}
+          actionProxy={actionProxy}
+        />
+      </DataCacheProvider>,
+    );
+
+    const btn = screen.getByRole('button', { name: 'Submit Cap Action' });
+    await act(async () => {
+      btn.click();
+    });
+
+    expect(receivedActiveLoaders).toHaveLength(10);
+    expect(receivedActiveLoaders[0]).toEqual({ loaderId: 'cartLoader', args: {} });
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'mountedLoader',
+      args: { id: '1' },
+    });
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'cachedLoader_0',
+      args: { idx: 0 },
+    });
+    for (const item of receivedActiveLoaders) {
+      expect(Object.keys(item).sort()).toEqual(['args', 'loaderId']);
+    }
+    expect(cache.getData(cartLoader, {})).toEqual({ items: 1 });
   });
 });

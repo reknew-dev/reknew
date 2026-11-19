@@ -265,4 +265,236 @@ describe('DataCache core store', () => {
     expect(afterSnapshot.status).toBe('resolved');
     expect(afterSnapshot.data).toEqual({ id: '1', name: 'Preserved SWR' });
   });
+
+  it('parses args from cache key and preserves staleTime, gcTime, and tags when invalidating by tag', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      data: { id: '42', name: 'Refreshed Article' },
+      etag: 'W/"v2"',
+      status: 200,
+    });
+    const cache = createDataCache({ fetcher });
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '42' });
+
+    cache.setEntryData(
+      key,
+      { id: '42', name: 'Initial Article' },
+      {
+        etag: 'W/"v1"',
+        tags: ['article:42'],
+        scope: 'public',
+        staleTime: 45_000,
+        gcTime: 180_000,
+      },
+    );
+    cache.subscribeKey(key, () => {});
+
+    await cache.invalidate('article:42' as CacheTag);
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      dummyLoader.id,
+      { id: '42' },
+      expect.objectContaining({
+        etag: 'W/"v1"',
+        scope: 'public',
+      }),
+    );
+
+    const updated = cache.getEntry(dummyLoader, { id: '42' });
+    expect(updated?.baseData).toEqual({ id: '42', name: 'Refreshed Article' });
+    expect(updated?.staleTimeMs).toBe(45_000);
+    expect(updated?.gcTimeMs).toBe(180_000);
+    expect(updated?.tags).toEqual(['article:42']);
+    expect((updated?.staleAt ?? 0) - performance.now()).toBeGreaterThan(40_000);
+  });
+
+  it('preserves staleTime, gcTime, and tags when invalidating by loader and args', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      data: { id: '7', name: 'Refreshed By Loader' },
+      etag: 'W/"v3"',
+      status: 200,
+    });
+    const cache = createDataCache({ fetcher });
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '7' });
+
+    cache.setEntryData(
+      key,
+      { id: '7', name: 'Old By Loader' },
+      {
+        etag: 'W/"v1"',
+        tags: ['article:7'],
+        scope: 'public',
+        staleTime: 30_000,
+        gcTime: 120_000,
+      },
+    );
+    cache.subscribeKey(key, () => {});
+
+    await cache.invalidate(dummyLoader, { id: '7' });
+
+    const updated = cache.getEntry(dummyLoader, { id: '7' });
+    expect(updated?.baseData).toEqual({ id: '7', name: 'Refreshed By Loader' });
+    expect(updated?.staleTimeMs).toBe(30_000);
+    expect(updated?.gcTimeMs).toBe(120_000);
+    expect(updated?.tags).toEqual(['article:7']);
+  });
+
+  it('refetches active invalidated entries via default effectiveFetcher when no custom fetcher option is provided', async () => {
+    vi.useRealTimers();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: { id: '9', name: 'Fetched Via Default Fetcher' },
+          etag: 'W/"v9"',
+          tags: ['article:9'],
+          serverStaleTime: 120_000,
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    );
+
+    const cache = createDataCache();
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '9' });
+
+    cache.setEntryData(
+      key,
+      { id: '9', name: 'Old Default Fetcher' },
+      {
+        etag: 'W/"v1"',
+        tags: ['article:9'],
+        scope: 'public',
+        staleTime: 60_000,
+        gcTime: 240_000,
+      },
+    );
+    cache.subscribeKey(key, () => {});
+
+    cache.applyActionSuccess({}, ['article:9']);
+
+    await vi.waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await vi.waitFor(() => {
+      expect(cache.getData(dummyLoader, { id: '9' })).toEqual({
+        id: '9',
+        name: 'Fetched Via Default Fetcher',
+      });
+    });
+
+    const refreshed = cache.getEntry(dummyLoader, { id: '9' });
+    expect(refreshed?.staleTimeMs).toBe(60_000);
+    expect(refreshed?.gcTimeMs).toBe(240_000);
+    expect(refreshed?.etag).toBe('W/"v9"');
+
+    fetchSpy.mockRestore();
+  });
+
+  it('preserves scope and staleTime metadata on newly populated entries from applyActionSuccess updatedLoaders', () => {
+    const cache = createDataCache({ userScope: 'user_a' });
+    const cartKey = 'cartLoader:{}';
+
+    cache.applyActionSuccess(
+      {
+        [cartKey]: {
+          data: [{ productId: 'p1', quantity: 2 }],
+          etag: 'W/"cart-v2"',
+          tags: ['user-cart'],
+          scope: 'private',
+          staleTime: 5_000,
+        },
+      },
+      ['user-cart'],
+    );
+
+    const cartLoaderProxy: LoaderClientProxy<Record<string, never>, unknown> = {
+      id: 'cartLoader',
+      options: { scope: 'private', staleTime: 5_000, gcTime: 300_000, revalidateOnFocus: true },
+      read: () => [],
+    };
+    const entry = cache.getEntry(cartLoaderProxy, {});
+    expect(entry?.scope).toBe('private');
+    expect(entry?.staleTimeMs).toBe(5_000);
+    expect((entry?.staleAt ?? 0) - performance.now()).toBeGreaterThan(4_000);
+
+    cache.setUserScope('guest');
+    expect(cache.getSnapshot(cartKey).status).toBe('pending');
+  });
+
+  it('honors explicit staleTime: 0 for public loaders and skips only initial post-hydration revalidation', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      status: 304,
+      serverRemainingTtlMs: 300_000,
+    });
+    const cache = createDataCache({ fetcher });
+    const zeroStaleLoader: LoaderClientProxy<Record<string, never>, { title: string }> = {
+      id: 'zeroStalePublicLoader',
+      options: {
+        scope: 'public',
+        staleTime: 0,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+      read: () => ({ title: 'Home' }),
+    };
+    const key = cache.getMemoizedKey(zeroStaleLoader.id, {});
+
+    cache.setEntryData(
+      key,
+      { title: 'SSR Home' },
+      {
+        etag: 'W/"ssr-v1"',
+        scope: 'public',
+        staleTime: 0,
+        serverRemainingTtlMs: 300_000,
+        hydrated: true,
+      },
+    );
+
+    const entry = cache.getEntry(zeroStaleLoader, {});
+    expect(entry?.staleTimeMs).toBe(0);
+    expect(entry?.staleAt ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(performance.now());
+
+    cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
+    expect(fetcher).toHaveBeenCalledTimes(0);
+
+    cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      zeroStaleLoader.id,
+      {},
+      expect.objectContaining({
+        etag: 'W/"ssr-v1"',
+        scope: 'public',
+      }),
+    );
+
+    await Promise.resolve();
+    const afterTouch = cache.getEntry(zeroStaleLoader, {});
+    expect((afterTouch?.staleAt ?? 0) - performance.now()).toBeLessThanOrEqual(0);
+  });
+
+  it('returns prioritized deduplicated action target keys (overlays, then subscribers, then cached entries)', () => {
+    const cache = createDataCache();
+    cache.setEntryData('cachedOnly:{}', { ok: true });
+    cache.setEntryData('subscribedKey:{"id":"1"}', { ok: true });
+    cache.setEntryData('overlayKey:{}', { count: 1 });
+
+    cache.subscribeKey('subscribedKey:{"id":"1"}', () => {});
+    cache.applyOptimistic<{ count: number }>('overlayKey:{}', (prev) => ({
+      count: (prev?.count ?? 0) + 1,
+    }));
+    cache.applyOptimistic<{ v: number }>('unmountedOverlay:{}', () => ({ v: 1 }));
+
+    const keys = cache.getActionTargetKeys?.() ?? [];
+    expect(keys).toEqual([
+      'overlayKey:{}',
+      'unmountedOverlay:{}',
+      'subscribedKey:{"id":"1"}',
+      'cachedOnly:{}',
+    ]);
+  });
 });

@@ -30,6 +30,7 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
           tags: entry.tags,
           serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
           staleTime: entry.staleTime,
+          hydrated: true,
         });
       }
     }
