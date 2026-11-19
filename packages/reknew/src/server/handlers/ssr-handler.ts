@@ -8,6 +8,7 @@ import {
 } from '../../runtime/cache/canonical-json';
 import { createDataCache } from '../../runtime/cache/data-cache';
 import { renderHeadElements } from '../../runtime/react/head';
+import { resolveLoaderArgs } from '../../runtime/react/router';
 import type {
   AnyServerLoader,
   DebugLoaderLogEntry,
@@ -229,7 +230,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const ttlSeconds = Math.max(0, Math.round(remainingHtmlTtlMs / 1000));
       const debugLoaders: DebugLoaderLogEntry[] = await Promise.all(
         (matchedRoute.loaders ?? []).map(async (loader) => {
-          const resolvedArgs = matchedRoute.params;
+          const resolvedArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
           const tags = loader.options?.cacheTag ? loader.options.cacheTag(resolvedArgs) : [];
           let loaderTtlSeconds = ttlSeconds;
           if (options.serverMemoryCache) {
@@ -325,7 +326,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       );
       shellTtlMs = remainingShellTtlMs;
       for (const loader of loaderClassification.publicLoaders) {
-        const args = matchedRoute.params;
+        const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
         const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
         let loaderTtlSeconds = Math.max(0, Math.round(remainingShellTtlMs / 1000));
         if (options.serverMemoryCache) {
@@ -422,7 +423,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       }
 
       for (const loader of loaderClassification.publicLoaders) {
-        const args = matchedRoute.params;
+        const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
         const entry = await resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache);
 
         if (isRedirectEnvelope(entry)) {
@@ -580,7 +581,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           await runWithRequestContext(requestContext, async () => {
             const privateResults = await Promise.all(
               loaderClassification.privateLoaders.map(async (loader) => {
-                const args = matchedRoute.params;
+                const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
                 const result = await loader(args);
                 const normalized = normalizeLoaderData(result);
                 const cacheKey = `${loader.id}:${canonicalJson(args)}`;
@@ -622,7 +623,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     });
 
     for (const loader of loaderClassification.privateLoaders) {
-      const args = matchedRoute.params;
+      const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
       const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
       debugLoaders.push({
         scope: 'private',
@@ -673,7 +674,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const effectiveMemoryCache = options.disableHtmlCache ? undefined : options.serverMemoryCache;
 
       const hoistedKeys = (matchedRoute.loaders ?? []).map(
-        (l) => `${l.id}:${canonicalJson(matchedRoute.params)}`,
+        (l) =>
+          `${l.id}:${canonicalJson(resolveLoaderArgs(l, matchedRoute.params, url.searchParams))}`,
       );
       if (matchedRoute.head?.loader) {
         const headArgs = matchedRoute.head.getArgs
@@ -784,7 +786,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       if (matchedRoute.loaders) {
         for (const loader of matchedRoute.loaders) {
           const scope = loader.options?.scope ?? loader.scope;
-          const args = matchedRoute.params;
+          const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
 
           if (scope === 'public') {
             const entry = await resolvePublicLoaderEntry(loader, args, effectiveMemoryCache);

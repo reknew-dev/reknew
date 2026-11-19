@@ -398,15 +398,30 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           const routeLoaders: AnyServerLoader[] = [];
           const allLoaders = effectiveGetAllLoaders();
           for (const hoisted of matchedEntry.hoistedLoaders) {
+            let foundLoader: AnyServerLoader | undefined;
             if (pageMod[hoisted.loaderName]) {
-              routeLoaders.push(pageMod[hoisted.loaderName] as AnyServerLoader);
+              foundLoader = pageMod[hoisted.loaderName] as AnyServerLoader;
             } else {
               for (const [id, loader] of allLoaders) {
                 if (id.includes(hoisted.loaderName)) {
-                  routeLoaders.push(loader);
+                  foundLoader = loader;
                   break;
                 }
               }
+            }
+            if (foundLoader) {
+              const targetLoader = foundLoader;
+              const wrappedLoader = Object.assign(
+                (...callArgs: unknown[]) => targetLoader(...callArgs),
+                targetLoader,
+                {
+                  argsSource: hoisted.argsSource,
+                  literalArgs: hoisted.literalArgs,
+                  paramKeyMap: hoisted.paramKeyMap,
+                  searchParamKeyMap: hoisted.searchParamKeyMap,
+                },
+              ) as AnyServerLoader;
+              routeLoaders.push(wrappedLoader);
             }
           }
 
