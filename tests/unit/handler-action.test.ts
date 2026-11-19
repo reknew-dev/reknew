@@ -161,6 +161,13 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
       createdAt: Date.now(),
       ttlMs: 60000,
     });
+    await memoryCache.set('otherCached:{"id":"a1"}', {
+      jsonPayload: JSON.stringify({ id: 'a1', old: true }),
+      etag: 'W/"old_other"',
+      tags: ['article:a1'],
+      createdAt: Date.now(),
+      ttlMs: 60000,
+    });
 
     const customOptions = {
       ...options,
@@ -198,7 +205,13 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     });
     expect(json.updatedLoaders['userLoader:{"id":"u1"}']).toBeUndefined();
 
-    expect(await memoryCache.get('articleLoader:{"id":"a1"}')).toBeNull();
+    expect(await memoryCache.get('otherCached:{"id":"a1"}')).toBeNull();
+    const refreshedMem = await memoryCache.get('articleLoader:{"id":"a1"}');
+    expect(refreshedMem).not.toBeNull();
+    expect(JSON.parse(refreshedMem?.jsonPayload ?? '{}').data).toEqual({
+      id: 'a1',
+      likes: 11,
+    });
   });
 
   it('attaches X-Reload-Required: true header when buildId mismatches', async () => {
@@ -367,5 +380,69 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
 
     expect(res.status).toBe(200);
     expect(cartExecCount).toBe(1);
+  });
+
+  it('converts loader TTL from milliseconds to seconds in action debug telemetry and runs public loaders under public scope', async () => {
+    const pubTag = createTag(() => 'pub-list');
+    const privTag = createTag(() => 'priv-cart');
+
+    const pubListLoader = serverLoader(async () => [{ id: 'p1' }], {
+      id: 'pubListLoader',
+      scope: 'public',
+      serverStaleTime: 600_000,
+      staleTime: 60_000,
+      cacheTag: () => [pubTag()],
+    });
+
+    const privCartLoader = serverLoader(async () => [{ id: 'c1' }], {
+      id: 'privCartLoader',
+      scope: 'private',
+      staleTime: 5_000,
+      cacheTag: () => [privTag()],
+    });
+
+    const mutateBothAction = serverAction(
+      async () => {
+        invalidate(pubTag());
+        invalidate(privTag());
+        return { ok: true };
+      },
+      { id: 'mutateBothAction' },
+    );
+
+    const loggedEvents: Array<{
+      loaders?: Array<{ name: string; ttlSeconds?: number; scope: string }>;
+    }> = [];
+
+    const req = new Request('https://example.com/_reknew/action/mutateBothAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [
+          { loaderId: 'pubListLoader', args: {} },
+          { loaderId: 'privCartLoader', args: {} },
+        ],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { mutateBothAction },
+      loaders: { pubListLoader, privCartLoader },
+      onLog: (ev) => {
+        if (ev.kind === 'action') {
+          loggedEvents.push(ev);
+        }
+      },
+    });
+
+    expect(res.status).toBe(200);
+    const pubLog = loggedEvents[0]?.loaders?.find((l) => l.name === 'pubListLoader');
+    const privLog = loggedEvents[0]?.loaders?.find((l) => l.name === 'privCartLoader');
+    expect(pubLog?.ttlSeconds).toBe(600);
+    expect(privLog?.ttlSeconds).toBe(5);
   });
 });
