@@ -55,9 +55,10 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
                 scope: entry.scope,
                 serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
                 staleTime: entry.staleTime,
+                hydrated: true,
               });
             } else {
-              cache.setEntryData(key, value);
+              cache.setEntryData(key, value, { hydrated: true });
             }
           }
         }
@@ -85,9 +86,10 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
             scope: entry.scope,
             serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
             staleTime: entry.staleTime,
+            hydrated: true,
           });
         } else {
-          cache.setEntryData(key, val);
+          cache.setEntryData(key, val, { hydrated: true });
         }
       }
       queue.length = 0;
@@ -110,9 +112,10 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
           scope: entry.scope,
           serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
           staleTime: entry.staleTime,
+          hydrated: true,
         });
       } else {
-        cache.setEntryData(key, val);
+        cache.setEntryData(key, val, { hydrated: true });
       }
     };
   }

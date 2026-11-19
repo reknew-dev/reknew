@@ -82,6 +82,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const activeRevTokens: Array<{ token: string; expireAt: number; tags: string[] }> = [];
   const trackedHoistedKeys = new Set<CacheKey>();
   const unhoistedKeys = new Set<CacheKey>();
+  const skipInitialRevalidateKeys = new Set<CacheKey>();
   let overlayIdCounter = 0;
 
   const defaultBatchScheduler = createBatchScheduler(async (items) => {
@@ -215,9 +216,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const effectiveTtl =
       entry.scope === 'public'
         ? serverRemainingTtlMs !== undefined
-          ? entry.staleTimeMs > 0
-            ? Math.min(entry.staleTimeMs, serverRemainingTtlMs)
-            : serverRemainingTtlMs
+          ? Math.min(entry.staleTimeMs, serverRemainingTtlMs)
           : entry.staleTimeMs
         : entry.staleTimeMs;
     entry.staleAt = performance.now() + effectiveTtl;
@@ -319,6 +318,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       scope?: 'public' | 'private';
       staleTime?: number;
       gcTime?: number;
+      hydrated?: boolean;
     },
   ): void {
     pendingOverlaySnapshots.delete(key);
@@ -360,11 +360,21 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const effectiveTtl =
       scope === 'public'
         ? meta?.serverRemainingTtlMs !== undefined
-          ? staleTimeMs > 0
-            ? Math.min(staleTimeMs, meta.serverRemainingTtlMs)
-            : meta.serverRemainingTtlMs
+          ? Math.min(staleTimeMs, meta.serverRemainingTtlMs)
           : staleTimeMs
         : staleTimeMs;
+
+    if (meta?.hydrated) {
+      skipInitialRevalidateKeys.add(key);
+      if (!key.includes(':')) {
+        skipInitialRevalidateKeys.add(`${key}:{}`);
+      }
+    } else {
+      skipInitialRevalidateKeys.delete(key);
+      if (!key.includes(':')) {
+        skipInitialRevalidateKeys.delete(`${key}:{}`);
+      }
+    }
 
     const prevRev = existing?.snapshot?.revision ?? 0;
 
@@ -595,6 +605,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       addRevisionToken(rev, invalidatedTags);
     }
     for (const [key, update] of Object.entries(updatedLoaders)) {
+      skipInitialRevalidateKeys.delete(key);
       overlaysByKey.delete(key);
       pendingOverlaySnapshots.delete(key);
       const existing = entries.get(key);
@@ -643,6 +654,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const tagSet = new Set(invalidatedTags);
       for (const [key, entry] of entries.entries()) {
         if (!updatedLoaders[key] && entry.tags.some((tag) => tagSet.has(tag))) {
+          skipInitialRevalidateKeys.delete(key);
           entry.staleAt = 0;
           overlaysByKey.delete(key);
           pendingOverlaySnapshots.delete(key);
@@ -708,6 +720,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const tag = target;
       for (const [key, entry] of entries.entries()) {
         if (entry.tags.includes(tag)) {
+          skipInitialRevalidateKeys.delete(key);
           entry.staleAt = 0;
           const subs = subscribersByKey.get(key);
           if (subs && subs.size > 0 && effectiveFetcher) {
@@ -746,6 +759,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const key = getMemoizedKey(loader.id, args);
       const entry = entries.get(key);
       if (entry) {
+        skipInitialRevalidateKeys.delete(key);
         entry.staleAt = 0;
         const subs = subscribersByKey.get(key);
         if (subs && subs.size > 0 && effectiveFetcher) {
@@ -995,7 +1009,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             tags: res.tags,
             serverRemainingTtlMs: res.serverRemainingTtlMs,
             scope: loaderScope,
-            staleTime: loader.options.staleTime,
+            staleTime: loader.options.staleTime ?? 0,
             gcTime: loader.options.gcTime,
           });
           return resolvedValue;
@@ -1039,6 +1053,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   ): void {
     const entry = entries.get(key);
     if (!entry) {
+      return;
+    }
+    if (skipInitialRevalidateKeys.has(key)) {
+      skipInitialRevalidateKeys.delete(key);
       return;
     }
     if (entry.isRevalidating || inFlightPromises.has(key)) {
