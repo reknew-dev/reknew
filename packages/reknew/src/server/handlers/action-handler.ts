@@ -122,53 +122,131 @@ export async function handleAction(
     await options.memoryCache.invalidateTags(invalidatedTags);
   }
 
-  const updatedLoaders: Record<string, { data: unknown; etag: string; tags: string[] }> = {};
+  const updatedLoaders: Record<
+    string,
+    {
+      data: unknown;
+      etag: string;
+      tags: string[];
+      scope: 'public' | 'private';
+      staleTime?: number;
+      serverStaleTime?: number;
+    }
+  > = {};
   const debugLoaderEntries: DebugLoaderLogEntry[] = [];
 
-  if (
-    invalidatedTags.length > 0 &&
-    payload.activeLoaders &&
-    payload.activeLoaders.length > 0 &&
-    options.loaders
-  ) {
+  if (invalidatedTags.length > 0 && options.loaders) {
     const tagSet = new Set(invalidatedTags);
+    const executedKeys = new Set<string>();
 
-    for (const active of payload.activeLoaders) {
-      const loader: AnyServerLoader | undefined = options.loaders[active.loaderId];
-      if (!loader) {
+    const runMatchedLoader = async (
+      loader: AnyServerLoader,
+      loaderArgs: unknown,
+      tags: string[],
+    ): Promise<void> => {
+      const key = `${loader.id}:${canonicalJson(loaderArgs)}`;
+      if (executedKeys.has(key)) {
+        return;
+      }
+      executedKeys.add(key);
+
+      const loaderStart = performance.now();
+      const rawData = await runWithRequestContext(ctx, () => loader(loaderArgs));
+      const loaderDurationMs = performance.now() - loaderStart;
+      const data = normalizeLoaderData(rawData);
+      const etag = generateWeakEtag(canonicalJson(data));
+      const loaderScope: 'public' | 'private' =
+        (loader.scope ?? (loader.options as { scope?: 'public' | 'private' })?.scope) === 'public'
+          ? 'public'
+          : 'private';
+      const staleTime = loader.options?.staleTime;
+      const serverStaleTime =
+        loaderScope === 'public'
+          ? (loader.options as { serverStaleTime?: number })?.serverStaleTime
+          : undefined;
+
+      updatedLoaders[key] = {
+        data,
+        etag,
+        tags,
+        scope: loaderScope,
+        ...(staleTime !== undefined ? { staleTime } : {}),
+        ...(serverStaleTime !== undefined ? { serverStaleTime } : {}),
+      };
+
+      debugLoaderEntries.push({
+        scope: loaderScope,
+        name: loader.id || loader.name || 'loader',
+        args: loaderArgs as Record<string, unknown>,
+        status: 'MISS',
+        durationMs: loaderDurationMs,
+        ttlSeconds: loader.options?.serverStaleTime ?? loader.options?.staleTime,
+        tags,
+      });
+    };
+
+    if (payload.activeLoaders && payload.activeLoaders.length > 0) {
+      for (const active of payload.activeLoaders) {
+        const loader: AnyServerLoader | undefined = options.loaders[active.loaderId];
+        if (!loader) {
+          continue;
+        }
+
+        let loaderArgs = active.args;
+        if (loader.options.schema) {
+          try {
+            loaderArgs = loader.options.schema.parse(active.args);
+          } catch {
+            continue;
+          }
+        }
+
+        let tags: string[] = [];
+        if (loader.options.cacheTag) {
+          try {
+            tags = loader.options.cacheTag(loaderArgs);
+          } catch {
+            continue;
+          }
+        }
+
+        if (tags.some((tag: string) => tagSet.has(tag))) {
+          await runMatchedLoader(loader, loaderArgs, tags);
+        }
+      }
+    }
+
+    for (const loader of Object.values(options.loaders)) {
+      if (Object.keys(updatedLoaders).length >= 10) {
+        break;
+      }
+      if (!loader.options.cacheTag) {
         continue;
       }
 
-      let loaderArgs = active.args;
+      let defaultArgs: unknown = {};
       if (loader.options.schema) {
         try {
-          loaderArgs = loader.options.schema.parse(active.args);
+          defaultArgs = loader.options.schema.parse({});
         } catch {
           continue;
         }
       }
 
-      const tags: string[] = loader.options.cacheTag ? loader.options.cacheTag(loaderArgs) : [];
-      const isMatched = tags.some((tag: string) => tagSet.has(tag));
+      const defaultKey = `${loader.id}:${canonicalJson(defaultArgs)}`;
+      if (executedKeys.has(defaultKey)) {
+        continue;
+      }
 
-      if (isMatched) {
-        const loaderStart = performance.now();
-        const rawData = await runWithRequestContext(ctx, () => loader(loaderArgs));
-        const loaderDurationMs = performance.now() - loaderStart;
-        const data = normalizeLoaderData(rawData);
-        const etag = generateWeakEtag(canonicalJson(data));
-        const key = `${loader.id}:${canonicalJson(loaderArgs)}`;
-        updatedLoaders[key] = { data, etag, tags };
+      let tags: string[] = [];
+      try {
+        tags = loader.options.cacheTag(defaultArgs);
+      } catch {
+        continue;
+      }
 
-        debugLoaderEntries.push({
-          scope: loader.scope ?? (loader.options as { scope?: string })?.scope ?? 'private',
-          name: loader.id || loader.name || 'loader',
-          args: loaderArgs as Record<string, unknown>,
-          status: 'MISS',
-          durationMs: loaderDurationMs,
-          ttlSeconds: loader.options?.serverStaleTime ?? loader.options?.staleTime,
-          tags,
-        });
+      if (tags.some((tag: string) => tagSet.has(tag))) {
+        await runMatchedLoader(loader, defaultArgs, tags);
       }
     }
   }
