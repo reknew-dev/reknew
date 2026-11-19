@@ -918,6 +918,34 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     return new Set(unhoistedKeys);
   }
 
+  function getActionTargetKeys(): CacheKey[] {
+    const result: CacheKey[] = [];
+    const seen = new Set<CacheKey>();
+
+    for (const [key, overlays] of overlaysByKey.entries()) {
+      if (overlays.length > 0 && !seen.has(key)) {
+        seen.add(key);
+        result.push(key);
+      }
+    }
+
+    for (const [key, subs] of subscribersByKey.entries()) {
+      if (subs.size > 0 && !seen.has(key)) {
+        seen.add(key);
+        result.push(key);
+      }
+    }
+
+    for (const key of entries.keys()) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(key);
+      }
+    }
+
+    return result;
+  }
+
   function getOrCreatePromise<TArgs = unknown, TData = unknown>(
     loader: Loader<TArgs, TData>,
     args: TArgs,
@@ -1123,6 +1151,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     setUserScope,
     setSuspendOnMissing,
     getBatchScheduler: () => defaultBatchScheduler,
+    getActionTargetKeys,
     trackHoistedKeys,
     isHoistedKey,
     markUnhoistedKey,
