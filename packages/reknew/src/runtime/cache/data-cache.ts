@@ -577,7 +577,17 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   }
 
   function applyActionSuccess(
-    updatedLoaders: Record<CacheKey, { data: unknown; etag?: string; tags?: string[] }>,
+    updatedLoaders: Record<
+      CacheKey,
+      {
+        data: unknown;
+        etag?: string;
+        tags?: string[];
+        scope?: 'public' | 'private';
+        staleTime?: number;
+        serverStaleTime?: number;
+      }
+    >,
     invalidatedTags: string[],
     rev?: string,
   ): void {
@@ -590,6 +600,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const existing = entries.get(key);
       const prevRev = existing?.snapshot?.revision ?? 0;
       const gcTimeMs = existing?.gcTimeMs ?? defaultGcTimeMs;
+      const scope = update.scope ?? existing?.scope ?? 'public';
+      const staleTimeMs = update.staleTime ?? existing?.staleTimeMs ?? 0;
+      const effectiveTtl =
+        scope === 'public' && update.serverStaleTime !== undefined
+          ? Math.min(staleTimeMs, update.serverStaleTime)
+          : staleTimeMs;
 
       const entry: CacheEntry<unknown> = {
         key,
@@ -598,9 +614,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         error: undefined,
         etag: update.etag ?? existing?.etag,
         tags: update.tags ?? existing?.tags ?? [],
-        scope: existing?.scope ?? 'public',
-        staleAt: performance.now() + (existing?.staleTimeMs ?? 0),
-        staleTimeMs: existing?.staleTimeMs ?? 0,
+        scope,
+        staleAt: performance.now() + effectiveTtl,
+        staleTimeMs,
         gcTimeMs,
         isRevalidating: false,
         lastRevalidateErrorAt: 0,
@@ -634,25 +650,20 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           notifySubscribers(key);
 
           const subs = subscribersByKey.get(key);
-          if (subs && subs.size > 0 && options.fetcher && !inFlightPromises.has(key)) {
-            const separatorIdx = key.indexOf(':');
-            const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
-            let parsedArgs: unknown;
-            if (separatorIdx !== -1) {
-              try {
-                parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
-              } catch {
-                parsedArgs = undefined;
-              }
-            }
-            const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
-            void options
-              .fetcher(loaderId, parsedArgs, { etag: entry.etag, scope: entry.scope, rev })
+          if (subs && subs.size > 0 && effectiveFetcher && !inFlightPromises.has(key)) {
+            const { loaderId, args: parsedArgs } = parseCacheKey(key);
+            const revToken =
+              entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
+            void effectiveFetcher(loaderId, parsedArgs, {
+              etag: entry.etag,
+              scope: entry.scope,
+              rev: revToken,
+            })
               .then((res) => {
                 if (res.status === 200 && res.data !== undefined) {
                   setEntryData(key, res.data, {
                     etag: res.etag,
-                    tags: res.tags,
+                    tags: res.tags ?? entry.tags,
                     serverRemainingTtlMs: res.serverRemainingTtlMs,
                     scope: entry.scope,
                     staleTime: entry.staleTimeMs,
