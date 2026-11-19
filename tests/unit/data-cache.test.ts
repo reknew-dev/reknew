@@ -423,4 +423,57 @@ describe('DataCache core store', () => {
     cache.setUserScope('guest');
     expect(cache.getSnapshot(cartKey).status).toBe('pending');
   });
+
+  it('honors explicit staleTime: 0 for public loaders and skips only initial post-hydration revalidation', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      status: 304,
+      serverRemainingTtlMs: 300_000,
+    });
+    const cache = createDataCache({ fetcher });
+    const zeroStaleLoader: LoaderClientProxy<Record<string, never>, { title: string }> = {
+      id: 'zeroStalePublicLoader',
+      options: {
+        scope: 'public',
+        staleTime: 0,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+      read: () => ({ title: 'Home' }),
+    };
+    const key = cache.getMemoizedKey(zeroStaleLoader.id, {});
+
+    cache.setEntryData(
+      key,
+      { title: 'SSR Home' },
+      {
+        etag: 'W/"ssr-v1"',
+        scope: 'public',
+        staleTime: 0,
+        serverRemainingTtlMs: 300_000,
+        hydrated: true,
+      },
+    );
+
+    const entry = cache.getEntry(zeroStaleLoader, {});
+    expect(entry?.staleTimeMs).toBe(0);
+    expect(entry?.staleAt ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(performance.now());
+
+    cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
+    expect(fetcher).toHaveBeenCalledTimes(0);
+
+    cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      zeroStaleLoader.id,
+      {},
+      expect.objectContaining({
+        etag: 'W/"ssr-v1"',
+        scope: 'public',
+      }),
+    );
+
+    await Promise.resolve();
+    const afterTouch = cache.getEntry(zeroStaleLoader, {});
+    expect((afterTouch?.staleAt ?? 0) - performance.now()).toBeLessThanOrEqual(0);
+  });
 });
