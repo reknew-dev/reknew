@@ -265,4 +265,77 @@ describe('DataCache core store', () => {
     expect(afterSnapshot.status).toBe('resolved');
     expect(afterSnapshot.data).toEqual({ id: '1', name: 'Preserved SWR' });
   });
+
+  it('parses args from cache key and preserves staleTime, gcTime, and tags when invalidating by tag', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      data: { id: '42', name: 'Refreshed Article' },
+      etag: 'W/"v2"',
+      status: 200,
+    });
+    const cache = createDataCache({ fetcher });
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '42' });
+
+    cache.setEntryData(
+      key,
+      { id: '42', name: 'Initial Article' },
+      {
+        etag: 'W/"v1"',
+        tags: ['article:42'],
+        scope: 'public',
+        staleTime: 45_000,
+        gcTime: 180_000,
+      },
+    );
+    cache.subscribeKey(key, () => {});
+
+    await cache.invalidate('article:42' as CacheTag);
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      dummyLoader.id,
+      { id: '42' },
+      expect.objectContaining({
+        etag: 'W/"v1"',
+        scope: 'public',
+      }),
+    );
+
+    const updated = cache.getEntry(dummyLoader, { id: '42' });
+    expect(updated?.baseData).toEqual({ id: '42', name: 'Refreshed Article' });
+    expect(updated?.staleTimeMs).toBe(45_000);
+    expect(updated?.gcTimeMs).toBe(180_000);
+    expect(updated?.tags).toEqual(['article:42']);
+    expect((updated?.staleAt ?? 0) - performance.now()).toBeGreaterThan(40_000);
+  });
+
+  it('preserves staleTime, gcTime, and tags when invalidating by loader and args', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      data: { id: '7', name: 'Refreshed By Loader' },
+      etag: 'W/"v3"',
+      status: 200,
+    });
+    const cache = createDataCache({ fetcher });
+    const key = cache.getMemoizedKey(dummyLoader.id, { id: '7' });
+
+    cache.setEntryData(
+      key,
+      { id: '7', name: 'Old By Loader' },
+      {
+        etag: 'W/"v1"',
+        tags: ['article:7'],
+        scope: 'public',
+        staleTime: 30_000,
+        gcTime: 120_000,
+      },
+    );
+    cache.subscribeKey(key, () => {});
+
+    await cache.invalidate(dummyLoader, { id: '7' });
+
+    const updated = cache.getEntry(dummyLoader, { id: '7' });
+    expect(updated?.baseData).toEqual({ id: '7', name: 'Refreshed By Loader' });
+    expect(updated?.staleTimeMs).toBe(30_000);
+    expect(updated?.gcTimeMs).toBe(120_000);
+    expect(updated?.tags).toEqual(['article:7']);
+  });
 });
