@@ -102,7 +102,7 @@ export async function handlePublicLoader(
     }
   }
 
-  function buildHeaders(etag: string): Headers {
+  function buildHeaders(etag: string, ageSeconds?: number): Headers {
     const headers = new Headers();
     headers.set('Content-Type', 'application/json');
     headers.set('ETag', etag);
@@ -111,6 +111,9 @@ export async function handlePublicLoader(
       headers.set('X-Reknew-Rev', 'bypass');
     } else {
       headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
+      if (ageSeconds !== undefined && ageSeconds >= 0) {
+        headers.set('Age', String(ageSeconds));
+      }
     }
     if (isReloadRequired) {
       headers.set('X-Reload-Required', 'true');
@@ -123,15 +126,28 @@ export async function handlePublicLoader(
   if (!isBypassedByRev && options.memoryCache) {
     const cached = await options.memoryCache.get(cacheKey);
     if (cached) {
+      const now = Date.now();
+      const elapsedMs = Math.max(0, now - cached.createdAt);
+      const ageSeconds = Math.floor(elapsedMs / 1000);
+      const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - now);
+
       if (matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
         return new Response(null, {
           status: 304,
-          headers: buildHeaders(cached.etag),
+          headers: buildHeaders(cached.etag, ageSeconds),
         });
       }
-      return new Response(cached.jsonPayload, {
+      let responseBody = cached.jsonPayload;
+      try {
+        const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
+        responseBody = JSON.stringify({
+          ...parsed,
+          serverStaleTime: remainingTtlMs,
+        });
+      } catch {}
+      return new Response(responseBody, {
         status: 200,
-        headers: buildHeaders(cached.etag),
+        headers: buildHeaders(cached.etag, ageSeconds),
       });
     }
   }
