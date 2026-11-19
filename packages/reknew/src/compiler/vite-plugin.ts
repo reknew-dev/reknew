@@ -30,6 +30,7 @@ import {
 export interface ReknewPluginOptions {
   debug?: boolean | ReknewDebugOptions | DebugLoggerOptions;
   security?: {
+    secrets?: [string, ...string[]];
     serverOnlyPackages?: string[];
   };
 }
@@ -325,6 +326,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
               memoryCache: devMemoryCache,
+              secrets: options.security?.secrets ?? ['reknew-dev-secret'],
               debug: options.debug ?? true,
             });
             if (rpcRes) {
