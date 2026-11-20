@@ -412,7 +412,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             if (foundLoader) {
               const targetLoader = foundLoader;
               const wrappedLoader = Object.assign(
-                (...callArgs: unknown[]) => targetLoader(...callArgs),
+                (args?: unknown) => targetLoader(args),
                 targetLoader,
                 {
                   argsSource: hoisted.argsSource,
