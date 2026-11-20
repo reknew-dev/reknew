@@ -67,12 +67,25 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
 
   useEffect(() => {
     let broadcast: BroadcastChannel | null = null;
+    let isApplyingRemote = false;
+
+    const applyRemoteScope = (nextScope: string | undefined) => {
+      if (nextScope === undefined || nextScope === defaultCache.getUserScope()) {
+        return;
+      }
+      isApplyingRemote = true;
+      try {
+        defaultCache.clearPrivateCache(nextScope);
+      } finally {
+        isApplyingRemote = false;
+      }
+    };
 
     if (typeof BroadcastChannel !== 'undefined') {
       broadcast = new BroadcastChannel('__reknew_auth__');
       broadcast.onmessage = (event: MessageEvent) => {
         if (event.data?.type === 'auth:change') {
-          defaultCache.clearPrivateCache(event.data.userScope);
+          applyRemoteScope(event.data.userScope);
         }
       };
     }
@@ -81,7 +94,7 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
       if (event.key === '__reknew_auth__' && event.newValue) {
         try {
           const parsed = JSON.parse(event.newValue) as { userScope?: string };
-          defaultCache.clearPrivateCache(parsed.userScope);
+          applyRemoteScope(parsed.userScope);
         } catch {}
       }
     }
@@ -90,7 +103,24 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
       window.addEventListener('storage', onStorage);
     }
 
+    const unsubscribeScope = defaultCache.subscribeUserScope?.((newScope, prevScope) => {
+      if (isApplyingRemote || prevScope === undefined || newScope === prevScope) {
+        return;
+      }
+      if (broadcast) {
+        broadcast.postMessage({ type: 'auth:change', userScope: newScope });
+      } else if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(
+            '__reknew_auth__',
+            JSON.stringify({ userScope: newScope, ts: Date.now() }),
+          );
+        } catch {}
+      }
+    });
+
     return () => {
+      unsubscribeScope?.();
       broadcast?.close();
       if (typeof window !== 'undefined') {
         window.removeEventListener('storage', onStorage);

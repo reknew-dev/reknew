@@ -1,4 +1,5 @@
 import type {
+  BatchResponsePayload,
   CacheClient,
   CacheEntry,
   CacheKey,
@@ -102,6 +103,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const trackedHoistedKeys = new Set<CacheKey>();
   const unhoistedKeys = new Set<CacheKey>();
   const skipInitialRevalidateKeys = new Set<CacheKey>();
+  const userScopeListeners = new Set<(newScope: string, prevScope?: string) => void>();
   let overlayIdCounter = 0;
 
   const defaultBatchScheduler = createBatchScheduler(async (items) => {
@@ -116,7 +118,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     if (!response.ok) {
       throw new Error(`Private batch request failed: ${response.status}`);
     }
-    return await response.json();
+    const payload = (await response.json()) as BatchResponsePayload;
+    if (typeof payload.userScope === 'string') {
+      setUserScope(payload.userScope);
+    }
+    return payload;
   }, options.batchSchedulerOptions ?? { delayMs: 4 });
 
   const effectiveFetcher =
@@ -815,6 +821,22 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     await Promise.all(promises);
   }
 
+  function notifyUserScopeChange(newScope: string, prevScope?: string): void {
+    options.onUserScopeChange?.(newScope, prevScope);
+    for (const listener of userScopeListeners) {
+      listener(newScope, prevScope);
+    }
+  }
+
+  function subscribeUserScope(
+    listener: (newScope: string, prevScope?: string) => void,
+  ): () => void {
+    userScopeListeners.add(listener);
+    return () => {
+      userScopeListeners.delete(listener);
+    };
+  }
+
   function clearPrivateCache(newUserScope?: string): void {
     const prevScope = currentUserScope;
     currentUserScope = newUserScope;
@@ -833,8 +855,8 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       }
     }
 
-    if (newUserScope !== undefined && newUserScope !== prevScope && options.onUserScopeChange) {
-      options.onUserScopeChange(newUserScope, prevScope);
+    if (newUserScope !== undefined && newUserScope !== prevScope) {
+      notifyUserScopeChange(newUserScope, prevScope);
     }
   }
 
@@ -849,8 +871,8 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       return;
     }
     currentUserScope = scope;
-    if (scope !== prev && options.onUserScopeChange) {
-      options.onUserScopeChange(scope, prev);
+    if (scope !== prev) {
+      notifyUserScopeChange(scope, prev);
     }
   }
 
@@ -1168,6 +1190,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     clearPrivateCache,
     getUserScope,
     setUserScope,
+    subscribeUserScope,
     setSuspendOnMissing,
     getBatchScheduler: () => defaultBatchScheduler,
     getActionTargetKeys,
