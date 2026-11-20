@@ -137,19 +137,33 @@ export async function handleAction(
 
   if (invalidatedTags.length > 0 && options.loaders) {
     const tagSet = new Set(invalidatedTags);
-    const executedKeys = new Set<string>();
+    const scheduledKeys = new Set<string>();
+    const matchedTasks: Array<{
+      key: string;
+      loader: AnyServerLoader;
+      loaderArgs: unknown;
+      tags: string[];
+    }> = [];
 
-    const runMatchedLoader = async (
-      loader: AnyServerLoader,
-      loaderArgs: unknown,
-      tags: string[],
-    ): Promise<void> => {
-      const key = `${loader.id}:${canonicalJson(loaderArgs)}`;
-      if (executedKeys.has(key)) {
+    const scheduleTask = (loader: AnyServerLoader, loaderArgs: unknown, tags: string[]): void => {
+      if (matchedTasks.length >= 10) {
         return;
       }
-      executedKeys.add(key);
+      const key = `${loader.id}:${canonicalJson(loaderArgs)}`;
+      if (scheduledKeys.has(key)) {
+        return;
+      }
+      scheduledKeys.add(key);
+      matchedTasks.push({ key, loader, loaderArgs, tags });
+    };
 
+    const runMatchedLoader = async (task: {
+      key: string;
+      loader: AnyServerLoader;
+      loaderArgs: unknown;
+      tags: string[];
+    }): Promise<void> => {
+      const { key, loader, loaderArgs, tags } = task;
       const loaderScope: 'public' | 'private' =
         (loader.scope ?? (loader.options as { scope?: 'public' | 'private' })?.scope) === 'public'
           ? 'public'
@@ -174,18 +188,20 @@ export async function handleAction(
 
       if (loaderScope === 'public' && options.memoryCache) {
         const effectiveServerStaleTime = serverStaleTime ?? 300_000;
-        await options.memoryCache.set(key, {
-          jsonPayload: JSON.stringify({
-            data,
+        if (effectiveServerStaleTime > 0) {
+          await options.memoryCache.set(key, {
+            jsonPayload: JSON.stringify({
+              data,
+              etag,
+              tags,
+              serverStaleTime: effectiveServerStaleTime,
+            }),
             etag,
             tags,
-            serverStaleTime: effectiveServerStaleTime,
-          }),
-          etag,
-          tags,
-          createdAt: Date.now(),
-          ttlMs: effectiveServerStaleTime,
-        });
+            createdAt: Date.now(),
+            ttlMs: effectiveServerStaleTime,
+          });
+        }
       }
 
       updatedLoaders[key] = {
@@ -197,7 +213,7 @@ export async function handleAction(
         ...(serverStaleTime !== undefined ? { serverStaleTime } : {}),
       };
 
-      const rawTtlMs = loader.options?.serverStaleTime ?? loader.options?.staleTime;
+      const rawTtlMs = loaderScope === 'public' ? (serverStaleTime ?? 300_000) : staleTime;
       debugLoaderEntries.push({
         scope: loaderScope,
         name: loader.id || loader.name || 'loader',
@@ -235,13 +251,13 @@ export async function handleAction(
         }
 
         if (tags.some((tag: string) => tagSet.has(tag))) {
-          await runMatchedLoader(loader, loaderArgs, tags);
+          scheduleTask(loader, loaderArgs, tags);
         }
       }
     }
 
     for (const loader of Object.values(options.loaders)) {
-      if (Object.keys(updatedLoaders).length >= 10) {
+      if (matchedTasks.length >= 10) {
         break;
       }
       if (!loader.options.cacheTag) {
@@ -260,7 +276,7 @@ export async function handleAction(
       }
 
       const defaultKey = `${loader.id}:${canonicalJson(defaultArgs)}`;
-      if (executedKeys.has(defaultKey)) {
+      if (scheduledKeys.has(defaultKey)) {
         continue;
       }
 
@@ -272,8 +288,12 @@ export async function handleAction(
       }
 
       if (tags.some((tag: string) => tagSet.has(tag))) {
-        await runMatchedLoader(loader, defaultArgs, tags);
+        scheduleTask(loader, defaultArgs, tags);
       }
+    }
+
+    if (matchedTasks.length > 0) {
+      await Promise.allSettled(matchedTasks.map((task) => runMatchedLoader(task)));
     }
   }
 

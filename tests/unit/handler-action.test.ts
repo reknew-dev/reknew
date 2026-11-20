@@ -7,6 +7,10 @@ import {
   serverLoader,
 } from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import {
+  getRequestContext,
+  PublicLoaderSecurityError,
+} from '../../packages/reknew/src/server/request-context';
 import type { Schema } from '../../packages/reknew/src/types';
 
 describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
@@ -386,20 +390,35 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     const pubTag = createTag(() => 'pub-list');
     const privTag = createTag(() => 'priv-cart');
 
-    const pubListLoader = serverLoader(async () => [{ id: 'p1' }], {
-      id: 'pubListLoader',
-      scope: 'public',
-      serverStaleTime: 600_000,
-      staleTime: 60_000,
-      cacheTag: () => [pubTag()],
-    });
+    let observedPubScope: string | undefined;
+    let observedPrivScope: string | undefined;
 
-    const privCartLoader = serverLoader(async () => [{ id: 'c1' }], {
-      id: 'privCartLoader',
-      scope: 'private',
-      staleTime: 5_000,
-      cacheTag: () => [privTag()],
-    });
+    const pubListLoader = serverLoader(
+      async () => {
+        observedPubScope = getRequestContext()?.currentScope;
+        return [{ id: 'p1' }];
+      },
+      {
+        id: 'pubListLoader',
+        scope: 'public',
+        serverStaleTime: 600_000,
+        staleTime: 60_000,
+        cacheTag: () => [pubTag()],
+      },
+    );
+
+    const privCartLoader = serverLoader(
+      async () => {
+        observedPrivScope = getRequestContext()?.currentScope;
+        return [{ id: 'c1' }];
+      },
+      {
+        id: 'privCartLoader',
+        scope: 'private',
+        staleTime: 5_000,
+        cacheTag: () => [privTag()],
+      },
+    );
 
     const mutateBothAction = serverAction(
       async () => {
@@ -440,10 +459,284 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     });
 
     expect(res.status).toBe(200);
+    expect(observedPubScope).toBe('public');
+    expect(observedPrivScope).toBe('private');
     const pubLog = loggedEvents[0]?.loaders?.find((l) => l.name === 'pubListLoader');
     const privLog = loggedEvents[0]?.loaders?.find((l) => l.name === 'privCartLoader');
+    expect(pubLog?.scope).toBe('public');
+    expect(privLog?.scope).toBe('private');
     expect(pubLog?.ttlSeconds).toBe(600);
     expect(privLog?.ttlSeconds).toBe(5);
+  });
+
+  it('enforces public scope security guard and isolates security errors without aborting the committed action', async () => {
+    const sharedTag = createTag(() => 'shared-resource');
+    const memoryCache = createServerMemoryCache();
+    let sessionGuardError: unknown;
+    let cookieGuardError: unknown;
+
+    const leakingSessionPublicLoader = serverLoader(
+      async () => {
+        try {
+          getRequestContext()?.getSessionUser();
+        } catch (err) {
+          sessionGuardError = err;
+          throw err;
+        }
+        return { leaked: true };
+      },
+      {
+        id: 'leakingSessionPublicLoader',
+        scope: 'public',
+        cacheTag: () => [sharedTag()],
+      },
+    );
+
+    const leakingCookiePublicLoader = serverLoader(
+      async () => {
+        try {
+          getRequestContext()?.getCookies();
+        } catch (err) {
+          cookieGuardError = err;
+          throw err;
+        }
+        return { leaked: true };
+      },
+      {
+        id: 'leakingCookiePublicLoader',
+        scope: 'public',
+        cacheTag: () => [sharedTag()],
+      },
+    );
+
+    const healthyPrivateLoader = serverLoader(
+      async () => {
+        const user = getRequestContext()?.getSessionUser<{ id: string }>();
+        return { userId: user?.id };
+      },
+      {
+        id: 'healthyPrivateLoader',
+        scope: 'private',
+        cacheTag: () => [sharedTag()],
+      },
+    );
+
+    const commitAction = serverAction(
+      async () => {
+        invalidate(sharedTag());
+        return { committed: true };
+      },
+      { id: 'commitAction' },
+    );
+
+    const req = new Request('https://example.com/_reknew/action/commitAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [
+          { loaderId: 'leakingSessionPublicLoader', args: {} },
+          { loaderId: 'leakingCookiePublicLoader', args: {} },
+          { loaderId: 'healthyPrivateLoader', args: {} },
+        ],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { commitAction },
+      loaders: {
+        leakingSessionPublicLoader,
+        leakingCookiePublicLoader,
+        healthyPrivateLoader,
+      },
+      memoryCache,
+      contextInit: {
+        sessionUser: { id: 'u_secret' },
+        cookies: { sid: 'cookie_secret' },
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(sessionGuardError).toBeInstanceOf(PublicLoaderSecurityError);
+    expect(cookieGuardError).toBeInstanceOf(PublicLoaderSecurityError);
+    expect(memoryCache.getEntryCount()).toBe(0);
+
+    const json = await res.json();
+    expect(json.actionResult).toEqual({ committed: true });
+    expect(json.invalidatedTags).toEqual(['shared-resource']);
+    expect(json.updatedLoaders['leakingSessionPublicLoader:{}']).toBeUndefined();
+    expect(json.updatedLoaders['leakingCookiePublicLoader:{}']).toBeUndefined();
+    expect(json.updatedLoaders['healthyPrivateLoader:{}']?.data).toEqual({ userId: 'u_secret' });
+  });
+
+  it('reports default 300s serverStaleTime in public loader telemetry and skips memoryCache writes when serverStaleTime <= 0', async () => {
+    const ttlTag = createTag(() => 'ttl-sync');
+    const memoryCache = createServerMemoryCache();
+
+    const defaultPublicLoader = serverLoader(async () => ({ items: [1] }), {
+      id: 'defaultPublicLoader',
+      scope: 'public',
+      staleTime: 10_000,
+      cacheTag: () => [ttlTag()],
+    });
+
+    const noCachePublicLoader = serverLoader(async () => ({ items: [2] }), {
+      id: 'noCachePublicLoader',
+      scope: 'public',
+      serverStaleTime: 0,
+      staleTime: 10_000,
+      cacheTag: () => [ttlTag()],
+    });
+
+    const refreshAction = serverAction(
+      async () => {
+        invalidate(ttlTag());
+        return { ok: true };
+      },
+      { id: 'refreshAction' },
+    );
+
+    const loggedEvents: Array<{
+      loaders?: Array<{ name: string; ttlSeconds?: number; scope: string }>;
+    }> = [];
+
+    const req = new Request('https://example.com/_reknew/action/refreshAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [
+          { loaderId: 'defaultPublicLoader', args: {} },
+          { loaderId: 'noCachePublicLoader', args: {} },
+        ],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { refreshAction },
+      loaders: { defaultPublicLoader, noCachePublicLoader },
+      memoryCache,
+      onLog: (ev) => {
+        if (ev.kind === 'action') {
+          loggedEvents.push(ev);
+        }
+      },
+    });
+
+    expect(res.status).toBe(200);
+    const defaultLog = loggedEvents[0]?.loaders?.find((l) => l.name === 'defaultPublicLoader');
+    const noCacheLog = loggedEvents[0]?.loaders?.find((l) => l.name === 'noCachePublicLoader');
+    expect(defaultLog?.ttlSeconds).toBe(300);
+    expect(noCacheLog?.ttlSeconds).toBe(0);
+    expect(await memoryCache.get('defaultPublicLoader:{}')).not.toBeNull();
+    expect(await memoryCache.get('noCachePublicLoader:{}')).toBeNull();
+    expect(memoryCache.getEntryCount()).toBe(1);
+  });
+
+  it('executes matched loaders concurrently and isolates individual loader failures', async () => {
+    const syncTag = createTag(() => 'parallel-sync');
+    let resolveA!: () => void;
+    let resolveB!: () => void;
+    const aStarted = new Promise<void>((resolve) => {
+      resolveA = resolve;
+    });
+    const bStarted = new Promise<void>((resolve) => {
+      resolveB = resolve;
+    });
+
+    const awaitWithTimeout = (promise: Promise<void>) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return Promise.race([
+        promise,
+        new Promise<void>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Sequential execution timeout')), 150);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      });
+    };
+
+    const parallelLoaderA = serverLoader(
+      async () => {
+        resolveA();
+        await awaitWithTimeout(bStarted);
+        return { part: 'A' };
+      },
+      {
+        id: 'parallelLoaderA',
+        scope: 'private',
+        cacheTag: () => [syncTag()],
+      },
+    );
+
+    const parallelLoaderB = serverLoader(
+      async () => {
+        resolveB();
+        await awaitWithTimeout(aStarted);
+        return { part: 'B' };
+      },
+      {
+        id: 'parallelLoaderB',
+        scope: 'private',
+        cacheTag: () => [syncTag()],
+      },
+    );
+
+    const failingLoader = serverLoader(
+      async () => {
+        throw new Error('DB connection lost');
+      },
+      {
+        id: 'failingLoader',
+        scope: 'private',
+        cacheTag: () => [syncTag()],
+      },
+    );
+
+    const syncAction = serverAction(
+      async () => {
+        invalidate(syncTag());
+        return { saved: true };
+      },
+      { id: 'syncAction' },
+    );
+
+    const req = new Request('https://example.com/_reknew/action/syncAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [
+          { loaderId: 'parallelLoaderA', args: {} },
+          { loaderId: 'parallelLoaderB', args: {} },
+          { loaderId: 'failingLoader', args: {} },
+        ],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { syncAction },
+      loaders: { parallelLoaderA, parallelLoaderB, failingLoader },
+    });
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.actionResult).toEqual({ saved: true });
+    expect(json.invalidatedTags).toEqual(['parallel-sync']);
+    expect(json.updatedLoaders['parallelLoaderA:{}']?.data).toEqual({ part: 'A' });
+    expect(json.updatedLoaders['parallelLoaderB:{}']?.data).toEqual({ part: 'B' });
+    expect(json.updatedLoaders['failingLoader:{}']).toBeUndefined();
   });
 
   it('skips schema-less parameterized loaders during zero-arg auto-refetch while allowing defaulted or schema-backed defaults', async () => {
