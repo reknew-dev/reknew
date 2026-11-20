@@ -321,4 +321,63 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(html2).toContain('2');
     expect(versionPublicCount).toBe(2);
   });
+
+  it('omits userScope from shared HYBRID PPR shell and streams per-request __reknew_userScope__ for both guest and user', async () => {
+    publicCallCount = 0;
+    privateCallCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'pprScopeRoute',
+          pattern: '/ppr-scope',
+          component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [publicLoader, privateLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/ppr-scope') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const guestRes = await handleSsr(new Request('https://example.com/ppr-scope'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      buildId: 'build_ppr_1',
+      userScopeSecret: 'ppr-secret',
+    });
+    expect(guestRes.status).toBe(200);
+    const guestHtml = await guestRes.text();
+
+    const guestShellMatch = guestHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const guestShellJson = JSON.parse(guestShellMatch?.[1] ?? '{}');
+    expect(guestShellJson.userScope).toBeUndefined();
+    expect(guestShellJson.buildId).toBe('build_ppr_1');
+    expect(guestHtml).toContain('window.__REKNEW_PUSH__("__reknew_userScope__", "guest")');
+
+    const authRes = await handleSsr(new Request('https://example.com/ppr-scope'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      buildId: 'build_ppr_1',
+      getSessionUser: () => ({ id: 'u7' }),
+      userScopeSecret: 'ppr-secret',
+    });
+    expect(authRes.status).toBe(200);
+    const authHtml = await authRes.text();
+    expect(publicCallCount).toBe(1);
+    expect(privateCallCount).toBe(2);
+
+    const authShellMatch = authHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const authShellJson = JSON.parse(authShellMatch?.[1] ?? '{}');
+    expect(authShellJson.userScope).toBeUndefined();
+    expect(authShellJson.buildId).toBe('build_ppr_1');
+    expect(authHtml).toMatch(/window\.__REKNEW_PUSH__\("__reknew_userScope__", "hmac_[a-f0-9]+"\)/);
+  });
 });

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
 import { redirect, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { RouteManifest } from '../../packages/reknew/src/types';
 
 function PageComponent({ params }: { params: { slug?: string } }) {
@@ -341,5 +342,57 @@ describe('handleSsr streaming SSR handler', () => {
     expect(userCacheJson.userScope.length).toBeGreaterThan(10);
     expect(userCacheJson['privUserCartLoader:{}']?.scope).toBe('private');
     expect(userCacheJson.privUserCartLoader).toBeUndefined();
+  });
+
+  it('omits userScope from pure-public STATIC SSR #__REKNEW_CACHE__ payload on both miss and cache hit', async () => {
+    const pubCatalogLoader = serverLoader(async () => [{ id: 'p1', name: 'Keyboard' }], {
+      id: 'staticPubCatalogLoader',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+    const memoryCache = createServerMemoryCache();
+
+    const staticManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/catalog') {
+          return {
+            id: 'catalog',
+            pattern: '^/catalog$',
+            params: {},
+            component: () => <div>Catalog</div>,
+            loaders: [pubCatalogLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const missRes = await handleSsr(new Request('https://example.com/catalog'), {
+      manifest: staticManifest,
+      serverMemoryCache: memoryCache,
+      buildId: 'build_static_1',
+      getSessionUser: () => ({ id: 'user_77' }),
+      userScopeSecret: 'static-secret',
+    });
+    expect(missRes.status).toBe(200);
+    const missHtml = await missRes.text();
+    const missCacheMatch = missHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const missCacheJson = JSON.parse(missCacheMatch?.[1] ?? '{}');
+    expect(missCacheJson.userScope).toBeUndefined();
+    expect(missCacheJson.buildId).toBe('build_static_1');
+    expect(missCacheJson['staticPubCatalogLoader:{}']?.scope).toBe('public');
+
+    const hitRes = await handleSsr(new Request('https://example.com/catalog'), {
+      manifest: staticManifest,
+      serverMemoryCache: memoryCache,
+      buildId: 'build_static_1',
+    });
+    expect(hitRes.status).toBe(200);
+    const hitHtml = await hitRes.text();
+    const hitCacheMatch = hitHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const hitCacheJson = JSON.parse(hitCacheMatch?.[1] ?? '{}');
+    expect(hitCacheJson.userScope).toBeUndefined();
+    expect(hitCacheJson.buildId).toBe('build_static_1');
   });
 });
