@@ -12,6 +12,16 @@ import { verifyRevisionToken } from '../revision-token';
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous server loader registry
 export type AnyServerLoader = ServerLoader<any, any>;
 
+const CONTROL_ENVELOPE_SENTINEL = Symbol('reknewControlEnvelope');
+
+function isControlEnvelope(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const envelopeType = (value as Record<string, unknown>).$type;
+  return envelopeType === 'redirect' || envelopeType === 'notFound';
+}
+
 export interface PublicLoaderHandlerOptions {
   loaders: Record<string, AnyServerLoader>;
   buildId?: string;
@@ -102,13 +112,15 @@ export async function handlePublicLoader(
     }
   }
 
-  function buildHeaders(etag: string, ageSeconds?: number): Headers {
+  function buildHeaders(etag: string, ageSeconds?: number, isControl = false): Headers {
     const headers = new Headers();
     headers.set('Content-Type', 'application/json');
     headers.set('ETag', etag);
     if (isBypassedByRev) {
       headers.set('Cache-Control', 'private, no-store');
       headers.set('X-Reknew-Rev', 'bypass');
+    } else if (isControl) {
+      headers.set('Cache-Control', 'private, no-store');
     } else {
       headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
       if (ageSeconds !== undefined && ageSeconds >= 0) {
@@ -160,13 +172,14 @@ export async function handlePublicLoader(
   const compute = async () => {
     const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
     const data = normalizeLoaderData(rawData);
+    const isControl = isControlEnvelope(data);
     const evaluatedTags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
     const etag = generateWeakEtag(canonicalJson(data));
     const bodyObj = {
       data,
       etag,
       tags: evaluatedTags,
-      serverStaleTime,
+      serverStaleTime: isControl ? 0 : serverStaleTime,
     };
     const jsonPayload = JSON.stringify(bodyObj);
     return {
@@ -174,6 +187,7 @@ export async function handlePublicLoader(
       etag,
       tags: evaluatedTags,
       jsonPayload,
+      isControl,
     };
   };
 
@@ -182,33 +196,58 @@ export async function handlePublicLoader(
     etag: string;
     tags: string[];
     jsonPayload: string;
+    isControl: boolean;
   };
 
   if (isBypassedByRev) {
     entryData = await compute();
   } else if (options.memoryCache) {
     const memoryCache = options.memoryCache;
-    const cachedEntry = await memoryCache.fetchOrSet(cacheKey, async () => {
-      const computed = await compute();
-      return {
-        jsonPayload: computed.jsonPayload,
-        etag: computed.etag,
-        tags: computed.tags,
-        createdAt: Date.now(),
-        ttlMs: serverStaleTime,
+    try {
+      const cachedEntry = await memoryCache.fetchOrSet(cacheKey, async () => {
+        const computed = await compute();
+        if (computed.isControl) {
+          throw { [CONTROL_ENVELOPE_SENTINEL]: computed };
+        }
+        return {
+          jsonPayload: computed.jsonPayload,
+          etag: computed.etag,
+          tags: computed.tags,
+          createdAt: Date.now(),
+          ttlMs: serverStaleTime,
+        };
+      });
+      const parsedData = (JSON.parse(cachedEntry.jsonPayload) as { data: unknown }).data;
+      entryData = {
+        data: parsedData,
+        etag: cachedEntry.etag,
+        tags: cachedEntry.tags,
+        jsonPayload: cachedEntry.jsonPayload,
+        isControl: isControlEnvelope(parsedData),
       };
-    });
-    entryData = {
-      data: (JSON.parse(cachedEntry.jsonPayload) as { data: unknown }).data,
-      etag: cachedEntry.etag,
-      tags: cachedEntry.tags,
-      jsonPayload: cachedEntry.jsonPayload,
-    };
+    } catch (err) {
+      if (err && typeof err === 'object' && CONTROL_ENVELOPE_SENTINEL in err) {
+        entryData = (
+          err as Record<
+            typeof CONTROL_ENVELOPE_SENTINEL,
+            {
+              data: unknown;
+              etag: string;
+              tags: string[];
+              jsonPayload: string;
+              isControl: boolean;
+            }
+          >
+        )[CONTROL_ENVELOPE_SENTINEL];
+      } else {
+        throw err;
+      }
+    }
   } else {
     entryData = await compute();
   }
 
-  if (!isBypassedByRev && matchesIfNoneMatch(ifNoneMatch, entryData.etag)) {
+  if (!isBypassedByRev && !entryData.isControl && matchesIfNoneMatch(ifNoneMatch, entryData.etag)) {
     return new Response(null, {
       status: 304,
       headers: buildHeaders(entryData.etag),
@@ -217,6 +256,6 @@ export async function handlePublicLoader(
 
   return new Response(entryData.jsonPayload, {
     status: 200,
-    headers: buildHeaders(entryData.etag),
+    headers: buildHeaders(entryData.etag, undefined, entryData.isControl),
   });
 }
