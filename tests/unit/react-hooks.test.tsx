@@ -588,4 +588,90 @@ describe('React runtime hooks & DataCacheProvider', () => {
     }
     expect(cache.getData(cartLoader, {})).toEqual({ items: 1 });
   });
+
+  it('broadcasts userScope changes across DataCacheProvider tabs via BroadcastChannel without ping-pong loops', () => {
+    class MockBroadcastChannel {
+      name: string;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      static instances: MockBroadcastChannel[] = [];
+      static postCount = 0;
+
+      constructor(name: string) {
+        this.name = name;
+        MockBroadcastChannel.instances.push(this);
+      }
+
+      postMessage(data: unknown) {
+        MockBroadcastChannel.postCount += 1;
+        for (const ch of MockBroadcastChannel.instances) {
+          if (ch !== this && ch.name === this.name) {
+            ch.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+
+      close() {
+        const idx = MockBroadcastChannel.instances.indexOf(this);
+        if (idx !== -1) {
+          MockBroadcastChannel.instances.splice(idx, 1);
+        }
+      }
+    }
+
+    const originalBC = globalThis.BroadcastChannel;
+    globalThis.BroadcastChannel = MockBroadcastChannel as unknown as typeof BroadcastChannel;
+
+    const cacheA = createDataCache({ userScope: 'hmac_u1' });
+    const cacheB = createDataCache({ userScope: 'hmac_u1' });
+    cacheA.setEntryData('privCart:{}', { count: 2 }, { scope: 'private' });
+    cacheB.setEntryData('privCart:{}', { count: 2 }, { scope: 'private' });
+    cacheB.setEntryData('pubList:{}', { count: 10 }, { scope: 'public' });
+
+    render(
+      <>
+        <DataCacheProvider cache={cacheA}>
+          <div>Tab A</div>
+        </DataCacheProvider>
+        <DataCacheProvider cache={cacheB}>
+          <div>Tab B</div>
+        </DataCacheProvider>
+      </>,
+    );
+
+    act(() => {
+      cacheA.setUserScope('guest');
+    });
+
+    expect(cacheA.getSnapshot('privCart:{}').status).toBe('pending');
+    expect(cacheB.getSnapshot('privCart:{}').status).toBe('pending');
+    expect(cacheB.getUserScope()).toBe('guest');
+    expect(cacheB.getSnapshot('pubList:{}').status).toBe('resolved');
+    expect(MockBroadcastChannel.postCount).toBe(1);
+
+    globalThis.BroadcastChannel = originalBC;
+  });
+
+  it('falls back to localStorage auth sync when BroadcastChannel is unavailable', () => {
+    const originalBC = globalThis.BroadcastChannel;
+    Reflect.deleteProperty(globalThis, 'BroadcastChannel');
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+
+    const cacheA = createDataCache({ userScope: 'hmac_u1' });
+    cacheA.setEntryData('privCart:{}', { count: 1 }, { scope: 'private' });
+
+    render(
+      <DataCacheProvider cache={cacheA}>
+        <div>Tab A Fallback</div>
+      </DataCacheProvider>,
+    );
+
+    act(() => {
+      cacheA.setUserScope('guest');
+    });
+
+    expect(setItemSpy).toHaveBeenCalledWith('__reknew_auth__', expect.stringContaining('"guest"'));
+
+    setItemSpy.mockRestore();
+    globalThis.BroadcastChannel = originalBC;
+  });
 });

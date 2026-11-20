@@ -555,4 +555,46 @@ describe('DataCache core store', () => {
 
     fetchSpy.mockRestore();
   });
+
+  it('updates userScope and purges private entries when private-batch returns a different userScope', async () => {
+    vi.useRealTimers();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          userScope: 'hmac_u2',
+          notModified: [],
+          updated: {
+            'profileLoader:{}': {
+              data: { name: 'User 2' },
+              etag: 'W/"u2"',
+              tags: ['user-profile'],
+            },
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    );
+
+    const cache = createDataCache({ userScope: 'hmac_u1' });
+    cache.setEntryData('oldCartLoader:{}', { items: ['p1'] }, { scope: 'private' });
+    cache.setEntryData('pubCatalogLoader:{}', { items: ['c1'] }, { scope: 'public' });
+
+    const profileLoader: LoaderClientProxy<Record<string, never>, { name: string }> = {
+      id: 'profileLoader',
+      options: { scope: 'private', staleTime: 5_000, gcTime: 300_000, revalidateOnFocus: true },
+      read: () => ({ name: 'Guest' }),
+    };
+
+    await cache.fetch(profileLoader, {});
+
+    expect(cache.getUserScope()).toBe('hmac_u2');
+    expect(cache.getSnapshot('oldCartLoader:{}').status).toBe('pending');
+    expect(cache.getSnapshot('pubCatalogLoader:{}').status).toBe('resolved');
+    expect(cache.getData(profileLoader, {})).toEqual({ name: 'User 2' });
+
+    fetchSpy.mockRestore();
+  });
 });
