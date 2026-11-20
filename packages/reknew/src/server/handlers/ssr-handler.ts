@@ -35,6 +35,7 @@ import {
 
 export interface SsrHandlerOptions {
   manifest: RouteManifest;
+  buildId?: string;
   bootstrapModules?: string[];
   lang?: string;
   rootId?: string;
@@ -42,6 +43,7 @@ export interface SsrHandlerOptions {
   getCookies?: (req: Request) => Record<string, string>;
   getHeaders?: (req: Request) => Headers;
   getSessionUser?: (req: Request) => Promise<unknown> | unknown;
+  resolveUserScope?: (req: Request) => Promise<string> | string;
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
   disableHtmlCache?: boolean;
