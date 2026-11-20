@@ -165,4 +165,26 @@ describe('client-entry hydration and streaming queue', () => {
 
     expect(cache.isHoistedKey?.('articleLoader:{"id":"1"}')).toBe(true);
   });
+
+  it('hydrates userScope and buildId from #__REKNEW_CACHE__ without polluting cache entries', () => {
+    const script = document.createElement('script');
+    script.id = '__REKNEW_CACHE__';
+    script.type = 'application/json';
+    script.textContent = JSON.stringify({
+      userScope: 'hmac_user_42',
+      buildId: 'build_ssr_99',
+      'post:1': { data: { title: 'Post 1' }, scope: 'private' },
+    });
+    document.body.appendChild(script);
+
+    const cache = createDataCache();
+    ingestInitialCache(cache, document, window);
+
+    expect(cache.getUserScope()).toBe('hmac_user_42');
+    expect(cache.getSnapshot('userScope').status).toBe('pending');
+    expect(cache.getSnapshot('buildId').status).toBe('pending');
+    expect((window as { __REKNEW_BUILD_ID__?: string }).__REKNEW_BUILD_ID__).toBe('build_ssr_99');
+
+    Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
+  });
 });

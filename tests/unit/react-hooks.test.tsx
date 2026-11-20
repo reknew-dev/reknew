@@ -3,6 +3,10 @@ import { Component, type ErrorInfo, type ReactNode, Suspense } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
+import {
+  isReloadRequired,
+  setReloadRequired,
+} from '../../packages/reknew/src/runtime/react/router';
 import { __createActionProxy, useAction } from '../../packages/reknew/src/runtime/react/use-action';
 import { useCache } from '../../packages/reknew/src/runtime/react/use-cache';
 import { useHydrated } from '../../packages/reknew/src/runtime/react/use-hydrated';
@@ -673,5 +677,47 @@ describe('React runtime hooks & DataCacheProvider', () => {
 
     setItemSpy.mockRestore();
     globalThis.BroadcastChannel = originalBC;
+  });
+
+  it('sends X-Build-Id and flags reloadRequired when browser action response includes X-Reload-Required: true', async () => {
+    setReloadRequired(false);
+    (window as { __REKNEW_BUILD_ID__?: string }).__REKNEW_BUILD_ID__ = 'build_action_v1';
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          actionResult: { updated: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Reload-Required': 'true',
+          },
+        },
+      ),
+    );
+
+    const cache = createDataCache();
+    render(
+      <DataCacheProvider cache={cache}>
+        <BrowserActionTester />
+      </DataCacheProvider>,
+    );
+
+    const btn = screen.getByRole('button', { name: 'Run Action' });
+    await act(async () => {
+      btn.click();
+    });
+
+    const headers = new Headers((fetchSpy.mock.calls[0]?.[1] as RequestInit)?.headers);
+    expect(headers.get('x-build-id')).toBe('build_action_v1');
+    expect(isReloadRequired()).toBe(true);
+
+    setReloadRequired(false);
+    Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
+    fetchSpy.mockRestore();
   });
 });

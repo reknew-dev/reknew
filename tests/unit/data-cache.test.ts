@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import {
+  isReloadRequired,
+  setReloadRequired,
+} from '../../packages/reknew/src/runtime/react/router';
 import type { CacheTag, LoaderClientProxy } from '../../packages/reknew/src/types';
 
 describe('DataCache core store', () => {
@@ -595,6 +599,76 @@ describe('DataCache core store', () => {
     expect(cache.getSnapshot('pubCatalogLoader:{}').status).toBe('resolved');
     expect(cache.getData(profileLoader, {})).toEqual({ name: 'User 2' });
 
+    fetchSpy.mockRestore();
+  });
+
+  it('sends buildId query/header and flags reloadRequired when X-Reload-Required: true is returned on public or batch fetches', async () => {
+    vi.useRealTimers();
+    setReloadRequired(false);
+    (window as { __REKNEW_BUILD_ID__?: string }).__REKNEW_BUILD_ID__ = 'build_42';
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: { id: '1', name: 'New Build Public' },
+            etag: 'W/"b43"',
+            tags: [],
+            serverStaleTime: 60_000,
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Reload-Required': 'true',
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            userScope: 'guest',
+            notModified: [],
+            updated: {
+              'privSkewLoader:{}': {
+                data: { ok: true },
+                etag: 'W/"p43"',
+                tags: [],
+              },
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Reload-Required': 'true',
+            },
+          },
+        ),
+      );
+
+    const cache = createDataCache();
+    await cache.fetch(dummyLoader, { id: '1' });
+
+    expect(fetchSpy.mock.calls[0]?.[0]).toContain('v=build_42');
+    expect(isReloadRequired()).toBe(true);
+
+    setReloadRequired(false);
+    const privSkewLoader: LoaderClientProxy<Record<string, never>, { ok: boolean }> = {
+      id: 'privSkewLoader',
+      options: { scope: 'private', staleTime: 0, gcTime: 300_000, revalidateOnFocus: true },
+      read: () => ({ ok: false }),
+    };
+    await cache.fetch(privSkewLoader, {});
+
+    const batchHeaders = new Headers((fetchSpy.mock.calls[1]?.[1] as RequestInit)?.headers);
+    expect(batchHeaders.get('x-build-id')).toBe('build_42');
+    expect(isReloadRequired()).toBe(true);
+
+    setReloadRequired(false);
+    Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
     fetchSpy.mockRestore();
   });
 });
