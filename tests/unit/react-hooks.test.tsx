@@ -186,6 +186,31 @@ function LoginActionComponent({
   );
 }
 
+function DedupActionComponent({
+  mountedLoader,
+  optimisticLoader,
+  actionProxy,
+}: {
+  mountedLoader: LoaderClientProxy<Record<string, never>, { items: number }>;
+  optimisticLoader: LoaderClientProxy<{ a: number; b: number }, { sum: number }>;
+  actionProxy: ActionClientProxy<Record<string, never>, { ok: boolean }>;
+}) {
+  const cart = mountedLoader.read({});
+  const { execute } = useAction(actionProxy, {
+    optimistic: (_args, c: CacheClient) => {
+      c.setData(optimisticLoader, { b: 2, a: 1 }, { sum: 3 });
+    },
+  });
+  return (
+    <div>
+      <span>cart:{cart.items}</span>
+      <button type="button" onClick={() => void execute({})}>
+        Dedup Action
+      </button>
+    </div>
+  );
+}
+
 describe('React runtime hooks & DataCacheProvider', () => {
   afterEach(() => {
     cleanup();
@@ -776,5 +801,68 @@ describe('React runtime hooks & DataCacheProvider', () => {
     expect(cache.getSnapshot('pubProductsLoader:{}').status).toBe('resolved');
     expect(cache.getSnapshot('userProfileLoader:{}').status).toBe('resolved');
     expect(cache.getSnapshot('userProfileLoader:{}').data).toEqual({ id: 'u1', name: 'Alice' });
+  });
+
+  it('deduplicates activeLoaders by normalized canonical key in useAction across bare aliases and arg key orderings', async () => {
+    const cache = createDataCache();
+    const cartLoader = __createLoaderProxy<Record<string, never>, { items: number }>('cartLoader', {
+      scope: 'private',
+      staleTime: 5_000,
+      gcTime: 300_000,
+      revalidateOnFocus: true,
+    });
+    const pairLoader = __createLoaderProxy<{ a: number; b: number }, { sum: number }>(
+      'pairLoader',
+      {
+        scope: 'public',
+        staleTime: 60_000,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+    );
+
+    cache.setEntryData('cartLoader', { items: 1 }, { scope: 'private', staleTime: 5_000 });
+    cache.setEntryData('cartLoader:{}', { items: 1 }, { scope: 'private', staleTime: 5_000 });
+    cache.setEntryData('pairLoader:{"a":1,"b":2}', { sum: 2 }, { scope: 'public' });
+    for (let i = 0; i < 8; i++) {
+      cache.setEntryData(`slotLoader_${i}:{"idx":${i}}`, { idx: i });
+    }
+
+    let receivedActiveLoaders: Array<{ loaderId: string; args: unknown }> = [];
+    const dedupAction = __createActionProxy<Record<string, never>, { ok: boolean }>(
+      'dedupAction',
+      async (payload) => {
+        receivedActiveLoaders = payload.activeLoaders;
+        return {
+          actionResult: { ok: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        };
+      },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <DedupActionComponent
+          mountedLoader={cartLoader}
+          optimisticLoader={pairLoader}
+          actionProxy={dedupAction}
+        />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Dedup Action' }).click();
+    });
+
+    expect(receivedActiveLoaders).toHaveLength(10);
+    const cartTargets = receivedActiveLoaders.filter((item) => item.loaderId === 'cartLoader');
+    const pairTargets = receivedActiveLoaders.filter((item) => item.loaderId === 'pairLoader');
+    expect(cartTargets).toHaveLength(1);
+    expect(pairTargets).toHaveLength(1);
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'slotLoader_7',
+      args: { idx: 7 },
+    });
   });
 });
