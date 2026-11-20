@@ -170,6 +170,22 @@ function ActionPayloadCapComponent({
   );
 }
 
+function LoginActionComponent({
+  actionProxy,
+}: {
+  actionProxy: ActionClientProxy<Record<string, never>, { loggedIn: boolean }>;
+}) {
+  const { execute, data } = useAction(actionProxy);
+  return (
+    <div>
+      <button type="button" onClick={() => void execute({})}>
+        Login
+      </button>
+      <span>status:{String(data?.loggedIn)}</span>
+    </div>
+  );
+}
+
 describe('React runtime hooks & DataCacheProvider', () => {
   afterEach(() => {
     cleanup();
@@ -719,5 +735,46 @@ describe('React runtime hooks & DataCacheProvider', () => {
     setReloadRequired(false);
     Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
     fetchSpy.mockRestore();
+  });
+
+  it('applies userScope before updatedLoaders in useAction so newly returned private entries are not purged', async () => {
+    const cache = createDataCache({ userScope: 'guest' });
+    cache.setEntryData('guestCartLoader:{}', { items: ['temp'] }, { scope: 'private' });
+    cache.setEntryData('pubProductsLoader:{}', { items: ['kb'] }, { scope: 'public' });
+
+    const loginAction = __createActionProxy<Record<string, never>, { loggedIn: boolean }>(
+      'loginAction',
+      async () => ({
+        userScope: 'hmac_u1',
+        actionResult: { loggedIn: true },
+        updatedLoaders: {
+          'userProfileLoader:{}': {
+            data: { id: 'u1', name: 'Alice' },
+            etag: 'W/"profile-u1"',
+            tags: ['user-profile'],
+            scope: 'private',
+            staleTime: 5_000,
+          },
+        },
+        invalidatedTags: ['user-profile'],
+      }),
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <LoginActionComponent actionProxy={loginAction} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Login' }).click();
+    });
+
+    expect(screen.getByText('status:true')).toBeDefined();
+    expect(cache.getUserScope()).toBe('hmac_u1');
+    expect(cache.getSnapshot('guestCartLoader:{}').status).toBe('pending');
+    expect(cache.getSnapshot('pubProductsLoader:{}').status).toBe('resolved');
+    expect(cache.getSnapshot('userProfileLoader:{}').status).toBe('resolved');
+    expect(cache.getSnapshot('userProfileLoader:{}').data).toEqual({ id: 'u1', name: 'Alice' });
   });
 });

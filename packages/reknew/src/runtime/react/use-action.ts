@@ -173,18 +173,19 @@ export function useAction<TArgs, TResult>(
             ('updatedLoaders' in response ||
               'actionResult' in response ||
               'invalidatedTags' in response ||
-              'rev' in response)
+              'rev' in response ||
+              'userScope' in response)
           ) {
             const payload = response as ActionResponsePayload<TResult>;
+            if (payload.userScope !== undefined) {
+              cache.setUserScope(payload.userScope);
+            }
             if (payload.updatedLoaders || payload.invalidatedTags || payload.rev) {
               cache.applyActionSuccess(
                 payload.updatedLoaders ?? {},
                 payload.invalidatedTags ?? [],
                 payload.rev,
               );
-            }
-            if (payload.userScope !== undefined) {
-              cache.setUserScope(payload.userScope);
             }
             result = (
               payload.actionResult !== undefined ? payload.actionResult : payload
