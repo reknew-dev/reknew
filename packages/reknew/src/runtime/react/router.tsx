@@ -20,6 +20,7 @@ import { preload } from 'react-dom';
 import type {
   DebugLoaderLogEntry,
   ErrorEnvelope,
+  HeadMetadata,
   NotFoundEnvelope,
   RedirectEnvelope,
   RouteManifest,
@@ -96,6 +97,7 @@ function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
 export { resolveLoaderArgs };
 
 interface RouteErrorBoundaryProps {
+  resetKey?: string;
   onRedirect: (location: string) => void;
   onNotFound: () => void;
   notFoundComponent?: ComponentType<unknown>;
@@ -106,15 +108,30 @@ interface RouteErrorBoundaryProps {
 interface RouteErrorBoundaryState {
   hasError: boolean;
   error: unknown;
+  prevResetKey?: string;
 }
 
 class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
   constructor(props: RouteErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, prevResetKey: props.resetKey };
   }
 
-  static getDerivedStateFromError(error: unknown): RouteErrorBoundaryState {
+  static getDerivedStateFromProps(
+    props: RouteErrorBoundaryProps,
+    state: RouteErrorBoundaryState,
+  ): Partial<RouteErrorBoundaryState> | null {
+    if (props.resetKey !== state.prevResetKey) {
+      return {
+        hasError: false,
+        error: null,
+        prevResetKey: props.resetKey,
+      };
+    }
+    return null;
+  }
+
+  static getDerivedStateFromError(error: unknown): Partial<RouteErrorBoundaryState> {
     return { hasError: true, error };
   }
 
@@ -216,8 +233,29 @@ export function RouterRoot({
   const [isNavigating, setIsNavigating] = useState(false);
   const [notFoundTriggered, setNotFoundTriggered] = useState(false);
   const navStartTimeRef = useRef<number | null>(null);
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   const prevLayoutChunksRef = useRef<Set<string>>(
     new Set(manifest?.match(pathname)?.layoutChunks ?? []),
+  );
+
+  const syncHoistedKeysForRoute = useCallback(
+    (targetPathname: string, targetSearchParams: URLSearchParams) => {
+      if (!manifest || !cacheContext?.cache?.trackHoistedKeys) {
+        return;
+      }
+      const targetMatched = manifest.match(targetPathname);
+      const hoistedKeys: string[] = [];
+      if (targetMatched?.loaders) {
+        for (const l of targetMatched.loaders) {
+          const resolvedArgs = resolveLoaderArgs(l, targetMatched.params, targetSearchParams);
+          const key = cacheContext.cache.getMemoizedKey(l.id, resolvedArgs);
+          hoistedKeys.push(key);
+        }
+      }
+      cacheContext.cache.trackHoistedKeys(hoistedKeys);
+    },
+    [manifest, cacheContext],
   );
 
   const handleRouteResolved = useCallback(() => {
@@ -326,15 +364,25 @@ export function RouterRoot({
     if (typeof window === 'undefined') return;
 
     const onPopState = () => {
+      const nextPathname = window.location.pathname;
+      const nextSearchParams = new URLSearchParams(window.location.search);
       cacheContext?.cache.clearInitialRevalidateSkips();
+      navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
+      if (manifest) {
+        prevLayoutChunksRef.current = new Set(
+          manifest.match(pathnameRef.current)?.layoutChunks ?? [],
+        );
+      }
+      syncHoistedKeysForRoute(nextPathname, nextSearchParams);
       setNotFoundTriggered(false);
-      setPathname(window.location.pathname);
-      setSearchParams(new URLSearchParams(window.location.search));
+      setIsNavigating(true);
+      setPathname(nextPathname);
+      setSearchParams(nextSearchParams);
     };
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [cacheContext]);
+  }, [cacheContext, manifest, syncHoistedKeysForRoute]);
 
   const navigate = useCallback(
     (to: string, options?: { replace?: boolean }) => {
@@ -359,36 +407,18 @@ export function RouterRoot({
         window.history.pushState(null, '', to);
       }
 
-      if (manifest && cacheContext?.cache?.trackHoistedKeys) {
-        try {
-          const dummyUrl = new URL(to, window.location.origin);
-          const targetMatched = manifest.match(dummyUrl.pathname);
-          if (targetMatched?.loaders) {
-            const hoistedKeys: string[] = [];
-            for (const l of targetMatched.loaders) {
-              const resolvedArgs = resolveLoaderArgs(
-                l,
-                targetMatched.params,
-                dummyUrl.searchParams,
-              );
-              const key = cacheContext.cache.getMemoizedKey(l.id, resolvedArgs);
-              hoistedKeys.push(key);
-            }
-            cacheContext.cache.trackHoistedKeys(hoistedKeys);
-          }
-        } catch {}
-      }
-
       try {
         const url = new URL(to, window.location.origin);
+        syncHoistedKeysForRoute(url.pathname, url.searchParams);
         setPathname(url.pathname);
         setSearchParams(url.searchParams);
       } catch {
+        syncHoistedKeysForRoute(to, new URLSearchParams());
         setPathname(to);
         setSearchParams(new URLSearchParams());
       }
     },
-    [cacheContext, manifest, pathname],
+    [cacheContext, manifest, pathname, syncHoistedKeysForRoute],
   );
 
   const matched = manifest ? manifest.match(pathname) : null;
@@ -399,29 +429,57 @@ export function RouterRoot({
       return;
     }
     let cancelled = false;
+    let latestCallId = 0;
     const headDef = matched.head;
-    let headData: unknown;
-    if (headDef.loader && cacheContext) {
-      const args = headDef.getArgs
+    const headArgs = headDef.loader
+      ? headDef.getArgs
         ? headDef.getArgs({ params: currentParams, searchParams })
-        : currentParams;
-      headData = cacheContext.cache.getData(headDef.loader, args);
-    }
-    Promise.resolve(
-      headDef.resolve({
-        data: headData,
-        params: currentParams,
-        searchParams,
-      }),
-    )
-      .then((meta) => {
-        if (!cancelled && meta?.title) {
-          document.title = meta.title;
+        : currentParams
+      : undefined;
+
+    const updateHead = () => {
+      let headData: unknown;
+      if (headDef.loader && cacheContext) {
+        headData = cacheContext.cache.getData(headDef.loader, headArgs);
+        if (
+          headData === undefined ||
+          isRedirectEnvelope(headData) ||
+          isNotFoundEnvelope(headData)
+        ) {
+          return;
         }
-      })
-      .catch(() => {});
+      }
+      const callId = ++latestCallId;
+      let resolvedMetaPromise: Promise<HeadMetadata>;
+      try {
+        resolvedMetaPromise = Promise.resolve(
+          headDef.resolve({
+            data: headData,
+            params: currentParams,
+            searchParams,
+          }),
+        );
+      } catch {
+        return;
+      }
+      resolvedMetaPromise
+        .then((meta) => {
+          if (!cancelled && callId === latestCallId && meta?.title) {
+            document.title = meta.title;
+          }
+        })
+        .catch(() => {});
+    };
+
+    updateHead();
+    const unsubscribe =
+      headDef.loader && cacheContext?.cache?.subscribe
+        ? cacheContext.cache.subscribe(headDef.loader, headArgs, updateHead)
+        : undefined;
+
     return () => {
       cancelled = true;
+      unsubscribe?.();
     };
   }, [matched, currentParams, searchParams, cacheContext]);
 
@@ -478,7 +536,18 @@ export function RouterRoot({
         }
       }
 
-      routeElement = content;
+      const boundaryResetKey = `${pathname}?${searchParams.toString()}`;
+      routeElement = (
+        <RouteErrorBoundary
+          resetKey={boundaryResetKey}
+          onRedirect={(location) => navigate(location, { replace: true })}
+          onNotFound={() => setNotFoundTriggered(true)}
+          notFoundComponent={EffectiveNotFound}
+          errorComponent={EffectiveError}
+        >
+          <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>{content}</Suspense>
+        </RouteErrorBoundary>
+      );
     }
   }
 
