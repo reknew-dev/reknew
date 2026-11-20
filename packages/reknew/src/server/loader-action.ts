@@ -163,6 +163,12 @@ export function serverLoader<TArgs, TData>(
     enumerable: true,
   });
 
+  Object.defineProperty(loaderFn, 'acceptsZeroArgs', {
+    value: handler.length === 0,
+    writable: false,
+    enumerable: true,
+  });
+
   Object.defineProperty(loaderFn, 'read', {
     value: (args: TArgs): TData => {
       const proxy = __createLoaderProxy<TArgs, TData>(id, {
