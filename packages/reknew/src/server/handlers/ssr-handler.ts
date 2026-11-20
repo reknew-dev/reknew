@@ -8,7 +8,7 @@ import {
 } from '../../runtime/cache/canonical-json';
 import { createDataCache } from '../../runtime/cache/data-cache';
 import { renderHeadElements } from '../../runtime/react/head';
-import { resolveLoaderArgs } from '../../runtime/react/router';
+import { resolveLoaderArgs } from '../../runtime/route-args';
 import type {
   AnyServerLoader,
   DebugLoaderLogEntry,
