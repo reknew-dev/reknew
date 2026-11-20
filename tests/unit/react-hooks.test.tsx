@@ -713,28 +713,56 @@ describe('React runtime hooks & DataCacheProvider', () => {
     globalThis.BroadcastChannel = originalBC;
   });
 
-  it('falls back to localStorage auth sync when BroadcastChannel is unavailable', () => {
+  it('falls back to bidirectional localStorage auth sync when BroadcastChannel is unavailable', () => {
     const originalBC = globalThis.BroadcastChannel;
     Reflect.deleteProperty(globalThis, 'BroadcastChannel');
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
 
-    const cacheA = createDataCache({ userScope: 'hmac_u1' });
-    cacheA.setEntryData('privCart:{}', { count: 1 }, { scope: 'private' });
+    try {
+      const cacheA = createDataCache({ userScope: 'hmac_u1' });
+      const cacheB = createDataCache({ userScope: 'hmac_u1' });
+      cacheA.setEntryData('privCart:{}', { count: 1 }, { scope: 'private' });
+      cacheB.setEntryData('privCart:{}', { count: 2 }, { scope: 'private' });
+      cacheB.setEntryData('pubList:{}', { count: 10 }, { scope: 'public' });
 
-    render(
-      <DataCacheProvider cache={cacheA}>
-        <div>Tab A Fallback</div>
-      </DataCacheProvider>,
-    );
+      render(
+        <>
+          <DataCacheProvider cache={cacheA}>
+            <div>Tab A Fallback</div>
+          </DataCacheProvider>
+          <DataCacheProvider cache={cacheB}>
+            <div>Tab B Fallback</div>
+          </DataCacheProvider>
+        </>,
+      );
 
-    act(() => {
-      cacheA.setUserScope('guest');
-    });
+      act(() => {
+        cacheA.setUserScope('guest');
+      });
 
-    expect(setItemSpy).toHaveBeenCalledWith('__reknew_auth__', expect.stringContaining('"guest"'));
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      expect(setItemSpy).toHaveBeenCalledWith(
+        '__reknew_auth__',
+        expect.stringContaining('"guest"'),
+      );
+      const serializedPayload = setItemSpy.mock.calls[0]?.[1];
 
-    setItemSpy.mockRestore();
-    globalThis.BroadcastChannel = originalBC;
+      const storageEvent = new Event('storage');
+      Object.defineProperty(storageEvent, 'key', { value: '__reknew_auth__' });
+      Object.defineProperty(storageEvent, 'newValue', { value: serializedPayload });
+
+      act(() => {
+        window.dispatchEvent(storageEvent);
+      });
+
+      expect(cacheB.getUserScope()).toBe('guest');
+      expect(cacheB.getSnapshot('privCart:{}').status).toBe('pending');
+      expect(cacheB.getSnapshot('pubList:{}').status).toBe('resolved');
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setItemSpy.mockRestore();
+      globalThis.BroadcastChannel = originalBC;
+    }
   });
 
   it('sends X-Build-Id and flags reloadRequired when browser action response includes X-Reload-Required: true', async () => {
@@ -978,5 +1006,145 @@ describe('React runtime hooks & DataCacheProvider', () => {
     expect(cache.getSnapshot('ssrPostLoader:{"id":"123"}').status).toBe('resolved');
 
     document.body.innerHTML = '';
+  });
+
+  it('hydrates Hybrid PPR streams and Static SSR tabs without false cross-tab broadcasts until explicit logout', async () => {
+    class MockBroadcastChannel {
+      name: string;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      static instances: MockBroadcastChannel[] = [];
+      static postCount = 0;
+
+      constructor(name: string) {
+        this.name = name;
+        MockBroadcastChannel.instances.push(this);
+      }
+
+      postMessage(data: unknown) {
+        MockBroadcastChannel.postCount += 1;
+        for (const ch of MockBroadcastChannel.instances) {
+          if (ch !== this && ch.name === this.name) {
+            ch.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+
+      close() {
+        const idx = MockBroadcastChannel.instances.indexOf(this);
+        if (idx !== -1) {
+          MockBroadcastChannel.instances.splice(idx, 1);
+        }
+      }
+    }
+
+    const originalBC = globalThis.BroadcastChannel;
+    globalThis.BroadcastChannel = MockBroadcastChannel as unknown as typeof BroadcastChannel;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          userScope: 'hmac_u1',
+          notModified: [],
+          updated: {
+            'privProfileLoader:{}': {
+              data: { name: 'Alice' },
+              etag: 'W/"p1"',
+              tags: ['user-profile'],
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    try {
+      const cacheB = createDataCache({ userScope: 'hmac_u1' });
+      cacheB.setEntryData('privCart:{}', { count: 2 }, { scope: 'private' });
+      cacheB.setEntryData('pubProductsLoader:{}', { items: ['kb'] }, { scope: 'public' });
+
+      const pprScript = document.createElement('script');
+      pprScript.id = '__REKNEW_CACHE__';
+      pprScript.type = 'application/json';
+      pprScript.textContent = JSON.stringify({
+        'pubProductsLoader:{}': { data: { items: ['kb'] }, scope: 'public' },
+      });
+      document.body.appendChild(pprScript);
+      window.__REKNEW_Q__ = [];
+
+      const cacheA = createDataCache();
+      ingestInitialCache(cacheA, document, window);
+
+      render(
+        <>
+          <DataCacheProvider cache={cacheA}>
+            <div>Hybrid PPR Tab</div>
+          </DataCacheProvider>
+          <DataCacheProvider cache={cacheB}>
+            <div>Existing Logged In Tab</div>
+          </DataCacheProvider>
+        </>,
+      );
+
+      act(() => {
+        window.__REKNEW_PUSH__?.('privCart:{}', { data: { count: 3 }, scope: 'private' });
+        window.__REKNEW_PUSH__?.('__reknew_userScope__', 'hmac_u1');
+      });
+
+      expect(cacheA.getUserScope()).toBe('hmac_u1');
+      expect(cacheA.getSnapshot('privCart:{}').status).toBe('resolved');
+      expect(cacheA.getSnapshot('privCart:{}').data).toEqual({ count: 3 });
+      expect(MockBroadcastChannel.postCount).toBe(0);
+      expect(cacheB.getSnapshot('privCart:{}').status).toBe('resolved');
+
+      document.body.innerHTML = '';
+      const staticScript = document.createElement('script');
+      staticScript.id = '__REKNEW_CACHE__';
+      staticScript.type = 'application/json';
+      staticScript.textContent = JSON.stringify({
+        'pubCatalog:{}': { data: ['mouse'], scope: 'public' },
+      });
+      document.body.appendChild(staticScript);
+
+      const cacheC = createDataCache();
+      ingestInitialCache(cacheC, document, window);
+
+      render(
+        <DataCacheProvider cache={cacheC}>
+          <div>Static SSR Tab</div>
+        </DataCacheProvider>,
+      );
+
+      const privProfileLoader = __createLoaderProxy<Record<string, never>, { name: string }>(
+        'privProfileLoader',
+        {
+          scope: 'private',
+          staleTime: 5_000,
+          gcTime: 300_000,
+          revalidateOnFocus: true,
+        },
+      );
+      await cacheC.fetch(privProfileLoader, {});
+
+      expect(cacheC.getUserScope()).toBe('hmac_u1');
+      expect(MockBroadcastChannel.postCount).toBe(0);
+      expect(cacheB.getSnapshot('privCart:{}').status).toBe('resolved');
+
+      act(() => {
+        cacheA.setUserScope('guest');
+      });
+
+      expect(MockBroadcastChannel.postCount).toBe(1);
+      expect(cacheA.getSnapshot('privCart:{}').status).toBe('pending');
+      expect(cacheB.getSnapshot('privCart:{}').status).toBe('pending');
+      expect(cacheC.getSnapshot('privProfileLoader:{}').status).toBe('pending');
+      expect(cacheA.getSnapshot('pubProductsLoader:{}').status).toBe('resolved');
+      expect(cacheB.getSnapshot('pubProductsLoader:{}').status).toBe('resolved');
+      expect(cacheC.getSnapshot('pubCatalog:{}').status).toBe('resolved');
+    } finally {
+      fetchSpy.mockRestore();
+      globalThis.BroadcastChannel = originalBC;
+      window.__REKNEW_Q__ = undefined;
+      window.__REKNEW_PUSH__ = undefined;
+      document.body.innerHTML = '';
+    }
   });
 });

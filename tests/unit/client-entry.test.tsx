@@ -5,6 +5,7 @@ import {
   __createLoaderProxy,
   useLoaderData,
 } from '../../packages/reknew/src/runtime/react/use-loader-data';
+import { getClientBuildId, setClientBuildId } from '../../packages/reknew/src/runtime/version-skew';
 import type { RouteManifest } from '../../packages/reknew/src/types';
 
 const articleLoader = __createLoaderProxy<{ id: string }, { title: string }>('articleLoader', {
@@ -183,8 +184,32 @@ describe('client-entry hydration and streaming queue', () => {
     expect(cache.getUserScope()).toBe('hmac_user_42');
     expect(cache.getSnapshot('userScope').status).toBe('pending');
     expect(cache.getSnapshot('buildId').status).toBe('pending');
+    expect(getClientBuildId()).toBe('build_ssr_99');
     expect((window as { __REKNEW_BUILD_ID__?: string }).__REKNEW_BUILD_ID__).toBe('build_ssr_99');
 
+    setClientBuildId(undefined);
     Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
+  });
+
+  it('hydrates userScope silently from #__REKNEW_CACHE__ and __reknew_userScope__ pushes without triggering scope listeners or purging private entries', () => {
+    const scopeListener = vi.fn();
+    const cache = createDataCache();
+    cache.subscribeUserScope?.(scopeListener);
+
+    window.__REKNEW_Q__ = [['privCart:{}', { data: { count: 1 }, scope: 'private' }]];
+    ingestInitialCache(cache, document, window);
+
+    window.__REKNEW_PUSH__?.('privExtra:{}', { data: { ok: true }, scope: 'private' });
+    window.__REKNEW_PUSH__?.('__reknew_userScope__', 'hmac_u1');
+
+    expect(cache.getUserScope()).toBe('hmac_u1');
+    expect(scopeListener).not.toHaveBeenCalled();
+    expect(cache.getSnapshot('privCart:{}').status).toBe('resolved');
+    expect(cache.getSnapshot('privExtra:{}').status).toBe('resolved');
+
+    window.__REKNEW_PUSH__?.('__reknew_userScope__', 'guest');
+    expect(cache.getUserScope()).toBe('hmac_u1');
+    expect(scopeListener).not.toHaveBeenCalled();
+    expect(cache.getSnapshot('privCart:{}').status).toBe('resolved');
   });
 });

@@ -33,7 +33,7 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
         const payload = JSON.parse(scriptEl.textContent);
         if (payload && typeof payload === 'object') {
           if ('userScope' in payload && typeof payload.userScope === 'string') {
-            cache.setUserScope(payload.userScope);
+            cache.hydrateUserScope(payload.userScope);
           }
           if ('buildId' in payload && typeof payload.buildId === 'string') {
             setClientBuildId(payload.buildId);
@@ -80,7 +80,7 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
   if (currentWin) {
     const applyPushEntry = (key: string, val: unknown) => {
       if (key === '__reknew_userScope__' && typeof val === 'string') {
-        cache.setUserScope(val);
+        cache.hydrateUserScope(val);
         return;
       }
       if (val && typeof val === 'object' && 'data' in val) {

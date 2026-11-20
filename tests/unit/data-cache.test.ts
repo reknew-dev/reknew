@@ -691,4 +691,26 @@ describe('DataCache core store', () => {
     );
     expect(dynamicCache.getActionTargetKeys?.()).toEqual(['postLoader:{"id":"123"}']);
   });
+
+  it('hydrates initial userScope silently via hydrateUserScope without firing listeners, purging private entries, or overwriting an existing scope', () => {
+    const onUserScopeChange = vi.fn();
+    const cache = createDataCache({ onUserScopeChange });
+    const subListener = vi.fn();
+    cache.subscribeUserScope?.(subListener);
+
+    cache.setEntryData('privCart:{}', { items: ['p1'] }, { scope: 'private' });
+    cache.setEntryData('pubList:{}', { items: ['a'] }, { scope: 'public' });
+
+    cache.hydrateUserScope('hmac_u1');
+    expect(cache.getUserScope()).toBe('hmac_u1');
+    expect(onUserScopeChange).not.toHaveBeenCalled();
+    expect(subListener).not.toHaveBeenCalled();
+    expect(cache.getSnapshot('privCart:{}').status).toBe('resolved');
+
+    cache.hydrateUserScope('guest');
+    expect(cache.getUserScope()).toBe('hmac_u1');
+    expect(onUserScopeChange).not.toHaveBeenCalled();
+    expect(subListener).not.toHaveBeenCalled();
+    expect(cache.getSnapshot('privCart:{}').status).toBe('resolved');
+  });
 });

@@ -822,6 +822,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
   }
 
+  function hydrateUserScope(scope: string): void {
+    if (currentUserScope === undefined) {
+      currentUserScope = scope;
+    }
+  }
+
   function setSuspendOnMissing(enabled: boolean): void {
     currentSuspendOnMissing = enabled;
   }
@@ -1136,6 +1142,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     clearPrivateCache,
     getUserScope,
     setUserScope,
+    hydrateUserScope,
     subscribeUserScope,
     setSuspendOnMissing,
     getBatchScheduler: () => defaultBatchScheduler,

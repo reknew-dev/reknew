@@ -568,7 +568,6 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const closingHtml = generateClosingHtml({
         initialCacheJson: safeJsonSerialize({
           ...publicCache,
-          userScope: 'guest',
           ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
         }),
       });
@@ -623,11 +622,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       async start(controller) {
         controller.enqueue(prefixBytes);
 
-        if (ssrUserScope !== 'guest') {
-          controller.enqueue(
-            encoder.encode(generatePushScript(reqNonce, '__reknew_userScope__', ssrUserScope)),
-          );
-        }
+        controller.enqueue(
+          encoder.encode(generatePushScript(reqNonce, '__reknew_userScope__', ssrUserScope)),
+        );
 
         try {
           await runWithRequestContext(requestContext, async () => {
@@ -992,7 +989,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const closingHtml = generateClosingHtml({
         initialCacheJson: safeJsonSerialize({
           ...initialCache,
-          userScope: isPurePublic ? 'guest' : ssrUserScope,
+          ...(!isPurePublic ? { userScope: ssrUserScope } : {}),
           ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
         }),
       });
