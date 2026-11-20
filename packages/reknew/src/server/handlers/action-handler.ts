@@ -255,6 +255,8 @@ export async function handleAction(
         } catch {
           continue;
         }
+      } else if (!loader.acceptsZeroArgs) {
+        continue;
       }
 
       const defaultKey = `${loader.id}:${canonicalJson(defaultArgs)}`;

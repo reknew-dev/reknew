@@ -445,4 +445,120 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     expect(pubLog?.ttlSeconds).toBe(600);
     expect(privLog?.ttlSeconds).toBe(5);
   });
+
+  it('skips schema-less parameterized loaders during zero-arg auto-refetch while allowing defaulted or schema-backed defaults', async () => {
+    const listTag = createTag(() => 'items:list');
+    const itemTag = createTag((id: string) => `items:${id}`);
+
+    let requiredParamExecCount = 0;
+    const itemDetailLoader = serverLoader(
+      async ({ id }: { id: string }) => {
+        requiredParamExecCount += 1;
+        return { id };
+      },
+      {
+        id: 'itemDetailLoader',
+        scope: 'public',
+        cacheTag: ({ id }: { id: string }) => [listTag(), itemTag(id)],
+      },
+    );
+
+    let defaultedParamExecCount = 0;
+    const defaultedListLoader = serverLoader(
+      async (args: { limit?: number } = {}) => {
+        defaultedParamExecCount += 1;
+        return { limit: args.limit ?? 10 };
+      },
+      {
+        id: 'defaultedListLoader',
+        scope: 'public',
+        cacheTag: () => [listTag()],
+      },
+    );
+
+    let schemaDefaultExecCount = 0;
+    const filterSchema: Schema<{ filter: string }> = {
+      parse: (raw: unknown) => {
+        const obj = raw as { filter?: unknown };
+        if (obj && typeof obj === 'object' && typeof obj.filter === 'string') {
+          return { filter: obj.filter };
+        }
+        if (obj && typeof obj === 'object' && obj.filter === undefined) {
+          return { filter: 'all' };
+        }
+        throw new Error('Invalid filter');
+      },
+    };
+    const filteredListLoader = serverLoader(
+      async ({ filter }: { filter: string }) => {
+        schemaDefaultExecCount += 1;
+        return { filter };
+      },
+      {
+        id: 'filteredListLoader',
+        scope: 'public',
+        schema: filterSchema,
+        cacheTag: () => [listTag()],
+      },
+    );
+
+    let strictSchemaExecCount = 0;
+    const strictDetailLoader = serverLoader(
+      async ({ id }: { id: string }) => {
+        strictSchemaExecCount += 1;
+        return { id };
+      },
+      {
+        id: 'strictDetailLoader',
+        scope: 'public',
+        schema: postSchema,
+        cacheTag: () => [listTag()],
+      },
+    );
+
+    const createItemAction = serverAction(
+      async () => {
+        invalidate(listTag());
+        return { created: true };
+      },
+      { id: 'createItemAction' },
+    );
+
+    const req = new Request('https://example.com/_reknew/action/createItemAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { createItemAction },
+      loaders: {
+        itemDetailLoader,
+        defaultedListLoader,
+        filteredListLoader,
+        strictDetailLoader,
+      },
+    });
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(requiredParamExecCount).toBe(0);
+    expect(json.updatedLoaders['itemDetailLoader:{}']).toBeUndefined();
+
+    expect(defaultedParamExecCount).toBe(1);
+    expect(json.updatedLoaders['defaultedListLoader:{}']?.data).toEqual({ limit: 10 });
+
+    expect(schemaDefaultExecCount).toBe(1);
+    expect(json.updatedLoaders['filteredListLoader:{"filter":"all"}']?.data).toEqual({
+      filter: 'all',
+    });
+
+    expect(strictSchemaExecCount).toBe(0);
+  });
 });

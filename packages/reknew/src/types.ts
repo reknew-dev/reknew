@@ -111,6 +111,8 @@ export interface ServerLoader<TArgs = unknown, TData = unknown> {
   readonly id: string;
   readonly scope: 'public' | 'private';
   readonly options: LoaderOptions<TArgs>;
+  /** Whether the underlying loader handler accepts zero required arguments. */
+  readonly acceptsZeroArgs?: boolean;
   read(...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): TData;
 }
 
