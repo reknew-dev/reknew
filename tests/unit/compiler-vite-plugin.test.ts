@@ -1,3 +1,6 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import * as viteEntry from '../../packages/reknew/src/compiler/index';
 import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
@@ -224,5 +227,50 @@ export function Button() {
     });
 
     expect(userDefinedInputResult).toBeUndefined();
+  });
+
+  it('auto-loads reknew.config from projectRoot and merges security.serverOnlyPackages with plugin options', async () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-config-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(tempDir, { recursive: true });
+    writeFileSync(
+      join(tempDir, 'reknew.config.mjs'),
+      `export default {
+  mode: 'stateful',
+  security: {
+    secrets: ['config-file-secret'],
+    serverOnlyPackages: ['config-secret-sdk'],
+  },
+};`,
+    );
+
+    try {
+      const plugin = reknew({
+        security: {
+          serverOnlyPackages: ['plugin-secret-sdk'],
+        },
+      });
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const resolve = plugin.resolveId as (
+        source: string,
+        importer: string | undefined,
+        options?: { ssr?: boolean },
+      ) => unknown;
+
+      expect(() => resolve('config-secret-sdk', '/src/app/page.tsx', { ssr: false })).toThrowError(
+        /Server-only package "config-secret-sdk" cannot be imported in client code/,
+      );
+      expect(() => resolve('plugin-secret-sdk', '/src/app/page.tsx', { ssr: false })).toThrowError(
+        /Server-only package "plugin-secret-sdk" cannot be imported in client code/,
+      );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
