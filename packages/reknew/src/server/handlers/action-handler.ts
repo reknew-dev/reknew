@@ -150,20 +150,43 @@ export async function handleAction(
       }
       executedKeys.add(key);
 
-      const loaderStart = performance.now();
-      const rawData = await runWithRequestContext(ctx, () => loader(loaderArgs));
-      const loaderDurationMs = performance.now() - loaderStart;
-      const data = normalizeLoaderData(rawData);
-      const etag = generateWeakEtag(canonicalJson(data));
       const loaderScope: 'public' | 'private' =
         (loader.scope ?? (loader.options as { scope?: 'public' | 'private' })?.scope) === 'public'
           ? 'public'
           : 'private';
+      const loaderCtx =
+        loaderScope === 'public'
+          ? createRequestContext({
+              ...options.contextInit,
+              currentScope: 'public',
+            })
+          : ctx;
+      const loaderStart = performance.now();
+      const rawData = await runWithRequestContext(loaderCtx, () => loader(loaderArgs));
+      const loaderDurationMs = performance.now() - loaderStart;
+      const data = normalizeLoaderData(rawData);
+      const etag = generateWeakEtag(canonicalJson(data));
       const staleTime = loader.options?.staleTime;
       const serverStaleTime =
         loaderScope === 'public'
           ? (loader.options as { serverStaleTime?: number })?.serverStaleTime
           : undefined;
+
+      if (loaderScope === 'public' && options.memoryCache) {
+        const effectiveServerStaleTime = serverStaleTime ?? 300_000;
+        await options.memoryCache.set(key, {
+          jsonPayload: JSON.stringify({
+            data,
+            etag,
+            tags,
+            serverStaleTime: effectiveServerStaleTime,
+          }),
+          etag,
+          tags,
+          createdAt: Date.now(),
+          ttlMs: effectiveServerStaleTime,
+        });
+      }
 
       updatedLoaders[key] = {
         data,
@@ -174,13 +197,14 @@ export async function handleAction(
         ...(serverStaleTime !== undefined ? { serverStaleTime } : {}),
       };
 
+      const rawTtlMs = loader.options?.serverStaleTime ?? loader.options?.staleTime;
       debugLoaderEntries.push({
         scope: loaderScope,
         name: loader.id || loader.name || 'loader',
         args: loaderArgs as Record<string, unknown>,
         status: 'MISS',
         durationMs: loaderDurationMs,
-        ttlSeconds: loader.options?.serverStaleTime ?? loader.options?.staleTime,
+        ttlSeconds: rawTtlMs !== undefined ? Math.round(rawTtlMs / 1000) : undefined,
         tags,
       });
     };
