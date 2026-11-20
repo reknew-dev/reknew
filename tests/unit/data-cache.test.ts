@@ -428,7 +428,7 @@ describe('DataCache core store', () => {
     expect(cache.getSnapshot(cartKey).status).toBe('pending');
   });
 
-  it('honors explicit staleTime: 0 for public loaders and skips only initial post-hydration revalidation', async () => {
+  it('retains post-hydration staleTime: 0 skip across repeated mount checks until clearInitialRevalidateSkips or invalidate', async () => {
     const fetcher = vi.fn().mockResolvedValue({
       status: 304,
       serverRemainingTtlMs: 300_000,
@@ -451,6 +451,7 @@ describe('DataCache core store', () => {
       { title: 'SSR Home' },
       {
         etag: 'W/"ssr-v1"',
+        tags: ['home:tag'],
         scope: 'public',
         staleTime: 0,
         serverRemainingTtlMs: 300_000,
@@ -463,8 +464,11 @@ describe('DataCache core store', () => {
     expect(entry?.staleAt ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(performance.now());
 
     cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
+    cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
+    cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
     expect(fetcher).toHaveBeenCalledTimes(0);
 
+    cache.clearInitialRevalidateSkips();
     cache.checkAndRevalidateIfStale(zeroStaleLoader, {}, key);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith(
@@ -479,6 +483,27 @@ describe('DataCache core store', () => {
     await Promise.resolve();
     const afterTouch = cache.getEntry(zeroStaleLoader, {});
     expect((afterTouch?.staleAt ?? 0) - performance.now()).toBeLessThanOrEqual(0);
+
+    const invCache = createDataCache({ fetcher });
+    fetcher.mockClear();
+    const invKey = invCache.getMemoizedKey(zeroStaleLoader.id, {});
+    invCache.setEntryData(
+      invKey,
+      { title: 'SSR Hydrated' },
+      {
+        etag: 'W/"ssr-v2"',
+        tags: ['home:tag'],
+        scope: 'public',
+        staleTime: 0,
+        hydrated: true,
+      },
+    );
+    const unsub = invCache.subscribeKey(invKey, () => {});
+    await invCache.invalidate(zeroStaleLoader, {});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    invCache.checkAndRevalidateIfStale(zeroStaleLoader, {}, invKey);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    unsub();
   });
 
   it('returns prioritized deduplicated action target keys (overlays, then subscribers, then cached entries)', () => {
