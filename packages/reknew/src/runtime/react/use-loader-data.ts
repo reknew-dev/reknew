@@ -13,6 +13,14 @@ import { useCache } from './use-cache';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
+function isControlEnvelope(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const envelopeType = (value as Record<string, unknown>).$type;
+  return envelopeType === 'redirect' || envelopeType === 'notFound';
+}
+
 export function __createLoaderProxy<TArgs, TData>(
   id: string,
   options: ClientLoaderMeta,
@@ -74,6 +82,9 @@ export function useLoaderData<TArgs, TData>(
         use(activePromise as Promise<TData>);
       }
     }
+    if (isControlEnvelope(snapshot.data)) {
+      throw snapshot.data;
+    }
     return snapshot.data as TData;
   }
 
@@ -86,7 +97,11 @@ export function useLoaderData<TArgs, TData>(
 
   const promise = cache.getOrCreatePromise<TData>(loader, argsRef.current, cacheKey);
   suspendedPromiseRef.current = { key: cacheKey, promise };
-  return use(promise);
+  const resolvedData = use(promise);
+  if (isControlEnvelope(resolvedData)) {
+    throw resolvedData;
+  }
+  return resolvedData;
 }
 
 export const __useLoaderData = useLoaderData;

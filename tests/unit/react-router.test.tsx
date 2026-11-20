@@ -1,9 +1,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React, { type ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { loadedChunks } from '../../packages/reknew/src/runtime/react/client-telemetry';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
+import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import { RouterRoot, useParams, useRouter } from '../../packages/reknew/src/runtime/react/router';
+import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import type {
   NotFoundEnvelope,
   RedirectEnvelope,
@@ -137,6 +140,25 @@ function NestedSettingsPage() {
 function SlowPage() {
   const value = activeSuspensePromise ? React.use(activeSuspensePromise) : 'Done';
   return <div data-testid="slow-page">{value}</div>;
+}
+
+const csrRedirectLoaderProxy = __createLoaderProxy<Record<string, never>, unknown>(
+  'csrRedirectLoader',
+  { scope: 'private' },
+);
+const csrNotFoundLoaderProxy = __createLoaderProxy<Record<string, never>, unknown>(
+  'csrNotFoundLoader',
+  { scope: 'public' },
+);
+
+function CsrRedirectPage() {
+  csrRedirectLoaderProxy.read({});
+  return <div data-testid="csr-redirect-page">Should not render</div>;
+}
+
+function CsrNotFoundPage() {
+  csrNotFoundLoaderProxy.read({});
+  return <div data-testid="csr-notfound-page">Should not render</div>;
 }
 
 const mockManifest: RouteManifest = {
@@ -465,5 +487,157 @@ describe('RouterRoot & hooks', () => {
     expect(screen.getByTestId('settings-page')).not.toBeNull();
     expect(nestedOuterMounts).toBe(1);
     expect(nestedInnerMounts).toBe(1);
+  });
+
+  it('throws async redirect envelope resolved via DataCache during CSR navigation and redirects automatically', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect|notFound/);
+    let resolveFetch!: (val: { status: number; data: unknown }) => void;
+    const cache = createDataCache({
+      fetcher: () =>
+        new Promise<{ status: number; data: unknown }>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+
+    const csrManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/protected" />,
+          };
+        }
+        if (pathname === '/protected') {
+          return {
+            id: 'protected',
+            pattern: '^/protected$',
+            params: {},
+            component: CsrRedirectPage,
+          };
+        }
+        return mockManifest.match(pathname);
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={csrManifest} initialPath="/" />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    await act(async () => {
+      resolveFetch({
+        status: 200,
+        data: { $type: 'redirect', location: '/users/redirected-user', status: 302 },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('profile-page').textContent).toBe('User: redirected-user');
+    expect(screen.queryByTestId('csr-redirect-page')).toBeNull();
+  });
+
+  it('throws async notFound envelope resolved via DataCache during CSR navigation and renders NotFound UI', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect|notFound/);
+    let resolveFetch!: (val: { status: number; data: unknown }) => void;
+    const cache = createDataCache({
+      fetcher: () =>
+        new Promise<{ status: number; data: unknown }>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+
+    const csrManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/missing-article" />,
+          };
+        }
+        if (pathname === '/missing-article') {
+          return {
+            id: 'missing-article',
+            pattern: '^/missing-article$',
+            params: {},
+            component: CsrNotFoundPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={csrManifest} initialPath="/" notFoundComponent={TestNotFound} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    await act(async () => {
+      resolveFetch({
+        status: 200,
+        data: { $type: 'notFound' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('not-found-view').textContent).toBe('404 Custom Not Found');
+    expect(screen.queryByTestId('csr-notfound-page')).toBeNull();
+  });
+
+  it('throws pre-resolved notFound envelope already stored in DataCache without rendering page body', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect|notFound/);
+    const cache = createDataCache();
+    cache.setData(csrNotFoundLoaderProxy, {}, { $type: 'notFound' });
+
+    const csrManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/missing-article" />,
+          };
+        }
+        if (pathname === '/missing-article') {
+          return {
+            id: 'missing-article',
+            pattern: '^/missing-article$',
+            params: {},
+            component: CsrNotFoundPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={csrManifest} initialPath="/" notFoundComponent={TestNotFound} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    expect(screen.getByTestId('not-found-view').textContent).toBe('404 Custom Not Found');
+    expect(screen.queryByTestId('csr-notfound-page')).toBeNull();
   });
 });
