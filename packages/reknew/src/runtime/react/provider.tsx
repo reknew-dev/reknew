@@ -139,6 +139,7 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
           clearTimeout(timer);
         }
         timer = setTimeout(() => {
+          defaultCache.clearInitialRevalidateSkips();
           for (const item of activeLoadersMap.current.values()) {
             if (item.loader && item.loader.options.revalidateOnFocus !== false) {
               defaultCache.checkAndRevalidateIfStale(item.loader, item.args, item.key);

@@ -273,6 +273,7 @@ export interface DataCache extends CacheClient {
     args: TArgs,
     key: CacheKey,
   ): void;
+  clearInitialRevalidateSkips(): void;
   applyOptimistic<TData = unknown>(
     key: CacheKey,
     updater: (prev: TData | undefined) => TData,

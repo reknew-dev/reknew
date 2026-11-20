@@ -326,6 +326,7 @@ export function RouterRoot({
     if (typeof window === 'undefined') return;
 
     const onPopState = () => {
+      cacheContext?.cache.clearInitialRevalidateSkips();
       setNotFoundTriggered(false);
       setPathname(window.location.pathname);
       setSearchParams(new URLSearchParams(window.location.search));
@@ -333,7 +334,7 @@ export function RouterRoot({
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [cacheContext]);
 
   const navigate = useCallback(
     (to: string, options?: { replace?: boolean }) => {
@@ -344,6 +345,7 @@ export function RouterRoot({
         return;
       }
 
+      cacheContext?.cache.clearInitialRevalidateSkips();
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
       if (manifest) {
         prevLayoutChunksRef.current = new Set(manifest.match(pathname)?.layoutChunks ?? []);

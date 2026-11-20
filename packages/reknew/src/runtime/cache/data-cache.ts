@@ -1067,6 +1067,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     return reactPromise;
   }
 
+  function clearInitialRevalidateSkips(): void {
+    skipInitialRevalidateKeys.clear();
+  }
+
   function checkAndRevalidateIfStale<TArgs, TData>(
     loader: LoaderClientProxy<TArgs, TData>,
     args: TArgs,
@@ -1077,7 +1081,6 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       return;
     }
     if (skipInitialRevalidateKeys.has(key)) {
-      skipInitialRevalidateKeys.delete(key);
       return;
     }
     if (entry.isRevalidating || inFlightPromises.has(key)) {
@@ -1132,6 +1135,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     subscribeKey,
     getOrCreatePromise,
     checkAndRevalidateIfStale,
+    clearInitialRevalidateSkips,
     applyOptimistic,
     applyActionSuccess,
     addRevisionToken,
