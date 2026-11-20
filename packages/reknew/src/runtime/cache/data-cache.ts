@@ -14,6 +14,7 @@ import type {
 
 export type { DataCache } from '../../types';
 
+import { checkReloadRequiredHeader, getClientBuildId } from '../version-skew';
 import { createBatchScheduler } from './batch-scheduler';
 import { canonicalJson } from './canonical-json';
 
@@ -52,6 +53,10 @@ async function defaultPublicFetcher(
   status: number;
 }> {
   let url = `/_reknew/loader/${encodeURIComponent(loaderId)}?args=${encodeURIComponent(canonicalJson(args))}`;
+  const buildId = getClientBuildId();
+  if (buildId) {
+    url += `&v=${encodeURIComponent(buildId)}`;
+  }
   if (opts.rev) {
     url += `&rev=${encodeURIComponent(opts.rev)}`;
   }
@@ -61,6 +66,7 @@ async function defaultPublicFetcher(
     headers.set('If-None-Match', opts.etag);
   }
   const response = await globalThis.fetch(url, { headers });
+  checkReloadRequiredHeader(response.headers);
   if (response.status === 304) {
     return {
       status: 304,
@@ -107,14 +113,20 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   let overlayIdCounter = 0;
 
   const defaultBatchScheduler = createBatchScheduler(async (items) => {
+    const buildId = getClientBuildId();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Reknew-Request': '1',
+    };
+    if (buildId) {
+      headers['X-Build-Id'] = buildId;
+    }
     const response = await globalThis.fetch('/_reknew/private-batch', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Reknew-Request': '1',
-      },
+      headers,
       body: JSON.stringify({ loaders: items }),
     });
+    checkReloadRequiredHeader(response.headers);
     if (!response.ok) {
       throw new Error(`Private batch request failed: ${response.status}`);
     }

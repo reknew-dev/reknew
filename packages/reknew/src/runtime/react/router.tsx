@@ -25,6 +25,7 @@ import type {
   RouteManifest,
 } from '../../types';
 import { resolveLoaderArgs } from '../route-args';
+import { isReloadRequired, setReloadRequired } from '../version-skew';
 import { createLoaderDebugEntry, emitClientDebugEvent, partitionChunks } from './client-telemetry';
 import { DataCacheContext } from './context';
 import { createPrefetchQueue } from './prefetch-queue';
@@ -50,15 +51,7 @@ export interface RouterContextValue {
 export const RouterContext = createContext<RouterContextValue | null>(null);
 export const ParamsContext = createContext<Record<string, string>>({});
 
-let reloadRequired = false;
-
-export function setReloadRequired(flag: boolean): void {
-  reloadRequired = flag;
-}
-
-export function isReloadRequired(): boolean {
-  return reloadRequired;
-}
+export { isReloadRequired, setReloadRequired };
 
 export const defaultPrefetchQueue = createPrefetchQueue({ concurrency: 2 });
 

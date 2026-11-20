@@ -9,11 +9,13 @@ import {
 } from './react/client-telemetry';
 import { DataCacheProvider } from './react/provider';
 import { resolveLoaderArgs } from './react/router';
+import { setClientBuildId } from './version-skew';
 
 declare global {
   interface Window {
     __REKNEW_Q__?: Array<[string, unknown]>;
     __REKNEW_PUSH__?: (key: string, value: unknown) => void;
+    __REKNEW_BUILD_ID__?: string;
   }
 }
 
@@ -33,12 +35,21 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
           if ('userScope' in payload && typeof payload.userScope === 'string') {
             cache.setUserScope(payload.userScope);
           }
-          const entries =
-            'entries' in payload
-              ? (payload.entries as Record<string, unknown>)
-              : (payload as Record<string, unknown>);
+          if ('buildId' in payload && typeof payload.buildId === 'string') {
+            setClientBuildId(payload.buildId);
+            if (currentWin) {
+              currentWin.__REKNEW_BUILD_ID__ = payload.buildId;
+            }
+          }
+          const hasEntriesWrapper = 'entries' in payload;
+          const entries = hasEntriesWrapper
+            ? (payload.entries as Record<string, unknown>)
+            : (payload as Record<string, unknown>);
 
           for (const [key, value] of Object.entries(entries)) {
+            if (!hasEntriesWrapper && (key === 'userScope' || key === 'buildId')) {
+              continue;
+            }
             if (value && typeof value === 'object' && 'data' in value) {
               const entry = value as {
                 data: unknown;
@@ -67,35 +78,11 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
   }
 
   if (currentWin) {
-    const queue = currentWin.__REKNEW_Q__;
-    if (Array.isArray(queue)) {
-      for (const [key, val] of queue) {
-        if (val && typeof val === 'object' && 'data' in val) {
-          const entry = val as {
-            data: unknown;
-            etag?: string;
-            tags?: string[];
-            scope?: 'public' | 'private';
-            serverRemainingTtlMs?: number;
-            serverStaleTime?: number;
-            staleTime?: number;
-          };
-          cache.setEntryData(key, entry.data, {
-            etag: entry.etag,
-            tags: entry.tags,
-            scope: entry.scope,
-            serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
-            staleTime: entry.staleTime,
-            hydrated: true,
-          });
-        } else {
-          cache.setEntryData(key, val, { hydrated: true });
-        }
+    const applyPushEntry = (key: string, val: unknown) => {
+      if (key === '__reknew_userScope__' && typeof val === 'string') {
+        cache.setUserScope(val);
+        return;
       }
-      queue.length = 0;
-    }
-
-    currentWin.__REKNEW_PUSH__ = (key: string, val: unknown) => {
       if (val && typeof val === 'object' && 'data' in val) {
         const entry = val as {
           data: unknown;
@@ -118,6 +105,16 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
         cache.setEntryData(key, val, { hydrated: true });
       }
     };
+
+    const queue = currentWin.__REKNEW_Q__;
+    if (Array.isArray(queue)) {
+      for (const [key, val] of queue) {
+        applyPushEntry(key, val);
+      }
+      queue.length = 0;
+    }
+
+    currentWin.__REKNEW_PUSH__ = applyPushEntry;
   }
 }
 
