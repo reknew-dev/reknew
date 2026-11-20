@@ -312,6 +312,7 @@ export interface DataCache extends CacheClient {
   clearPrivateCache(newUserScope?: string): void;
   getUserScope(): string | undefined;
   setUserScope(scope: string): void;
+  subscribeUserScope?(listener: (newScope: string, prevScope?: string) => void): () => void;
   setSuspendOnMissing(enabled: boolean): void;
   getBatchScheduler?(): BatchScheduler;
   getActionTargetKeys?(): CacheKey[];

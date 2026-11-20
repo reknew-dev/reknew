@@ -289,4 +289,50 @@ describe('handleSsr streaming SSR handler', () => {
     expect(cacheJson['featuredLoader:{"category":"featured"}']).toBeDefined();
     expect(cacheJson['postLoader:{"id":"123"}']).toBeDefined();
   });
+
+  it('injects derived userScope and buildId into SSR #__REKNEW_CACHE__ payload', async () => {
+    const privLoader = serverLoader(async () => ({ items: ['a'] }), {
+      id: 'privUserCartLoader',
+      scope: 'private',
+    });
+
+    const authManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/account') {
+          return {
+            id: 'account',
+            pattern: '^/account$',
+            params: {},
+            component: () => <div>Account</div>,
+            loaders: [privLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const guestRes = await handleSsr(new Request('https://example.com/account'), {
+      manifest: authManifest,
+      buildId: 'build_ssr_v1',
+    });
+    const guestHtml = await guestRes.text();
+    const guestCacheMatch = guestHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const guestCacheJson = JSON.parse(guestCacheMatch?.[1] ?? '{}');
+    expect(guestCacheJson.userScope).toBe('guest');
+    expect(guestCacheJson.buildId).toBe('build_ssr_v1');
+
+    const userRes = await handleSsr(new Request('https://example.com/account'), {
+      manifest: authManifest,
+      getSessionUser: () => ({ id: 'user_99' }),
+      userScopeSecret: 'ssr-hmac-secret-key',
+      buildId: 'build_ssr_v1',
+    });
+    const userHtml = await userRes.text();
+    const userCacheMatch = userHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const userCacheJson = JSON.parse(userCacheMatch?.[1] ?? '{}');
+    expect(typeof userCacheJson.userScope).toBe('string');
+    expect(userCacheJson.userScope).not.toBe('guest');
+    expect(userCacheJson.userScope.length).toBeGreaterThan(10);
+  });
 });

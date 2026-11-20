@@ -35,6 +35,7 @@ import {
 
 export interface SsrHandlerOptions {
   manifest: RouteManifest;
+  buildId?: string;
   bootstrapModules?: string[];
   lang?: string;
   rootId?: string;
@@ -42,6 +43,7 @@ export interface SsrHandlerOptions {
   getCookies?: (req: Request) => Record<string, string>;
   getHeaders?: (req: Request) => Headers;
   getSessionUser?: (req: Request) => Promise<unknown> | unknown;
+  resolveUserScope?: (req: Request) => Promise<string> | string;
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
   disableHtmlCache?: boolean;
@@ -65,6 +67,41 @@ function isNotFoundEnvelope(value: unknown): value is NotFoundEnvelope {
     value !== null &&
     (value as Record<string, unknown>).$type === 'notFound'
   );
+}
+
+async function computeUserScopeHmac(userId: string, secret: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(userId));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function resolveSsrUserScope(
+  request: Request,
+  options: SsrHandlerOptions,
+  sessionUser?: unknown,
+): Promise<string> {
+  if (options.resolveUserScope) {
+    return await options.resolveUserScope(request);
+  }
+  if (sessionUser !== undefined && sessionUser !== null && options.userScopeSecret) {
+    const userId =
+      typeof sessionUser === 'object' && 'id' in sessionUser
+        ? String((sessionUser as { id: unknown }).id)
+        : String(sessionUser);
+    if (userId.length > 0) {
+      return `hmac_${await computeUserScopeHmac(userId, options.userScopeSecret)}`;
+    }
+  }
+  return 'guest';
 }
 
 function isPurePublicRoute(matchedRoute: MatchedRoute): boolean {
@@ -527,7 +564,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       });
 
       const closingHtml = generateClosingHtml({
-        initialCacheJson: safeJsonSerialize(publicCache),
+        initialCacheJson: safeJsonSerialize({
+          ...publicCache,
+          userScope: 'guest',
+          ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
+        }),
       });
 
       shellTemplate = earlyHeadHtml + shellReactHtml + closingHtml;
@@ -561,12 +602,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       return new Response(null, { status: 200, headers });
     }
 
+    const sessionUser = options.getSessionUser ? await options.getSessionUser(request) : undefined;
+    const ssrUserScope = await resolveSsrUserScope(request, options, sessionUser);
+
     const requestContext = createRequestContext({
       requestId: reqNonce,
       currentScope: 'private',
       cookies: options.getCookies ? options.getCookies(request) : {},
       headers: options.getHeaders ? options.getHeaders(request) : request.headers,
-      sessionUser: options.getSessionUser ? await options.getSessionUser(request) : undefined,
+      sessionUser,
     });
 
     const encoder = new TextEncoder();
@@ -576,6 +620,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     const pprStream = new ReadableStream<Uint8Array>({
       async start(controller) {
         controller.enqueue(prefixBytes);
+
+        if (ssrUserScope !== 'guest') {
+          controller.enqueue(
+            encoder.encode(generatePushScript(reqNonce, '__reknew_userScope__', ssrUserScope)),
+          );
+        }
 
         try {
           await runWithRequestContext(requestContext, async () => {
@@ -654,13 +704,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
   const nonce = generateCspNonce();
   const csp = createCspHeader(nonce, options.cspTemplate);
+  const sessionUser = options.getSessionUser ? await options.getSessionUser(request) : undefined;
+  const ssrUserScope = await resolveSsrUserScope(request, options, sessionUser);
 
   const requestContext = createRequestContext({
     requestId: nonce,
     currentScope: 'private',
     cookies: options.getCookies ? options.getCookies(request) : {},
     headers: options.getHeaders ? options.getHeaders(request) : request.headers,
-    sessionUser: options.getSessionUser ? await options.getSessionUser(request) : undefined,
+    sessionUser,
   });
 
   return runWithRequestContext(requestContext, async () => {
@@ -934,7 +986,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       });
 
       const closingHtml = generateClosingHtml({
-        initialCacheJson: safeJsonSerialize(initialCache),
+        initialCacheJson: safeJsonSerialize({
+          ...initialCache,
+          userScope: isPurePublic ? 'guest' : ssrUserScope,
+          ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
+        }),
       });
 
       if (

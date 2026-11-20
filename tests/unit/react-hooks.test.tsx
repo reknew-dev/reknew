@@ -3,6 +3,10 @@ import { Component, type ErrorInfo, type ReactNode, Suspense } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
+import {
+  isReloadRequired,
+  setReloadRequired,
+} from '../../packages/reknew/src/runtime/react/router';
 import { __createActionProxy, useAction } from '../../packages/reknew/src/runtime/react/use-action';
 import { useCache } from '../../packages/reknew/src/runtime/react/use-cache';
 import { useHydrated } from '../../packages/reknew/src/runtime/react/use-hydrated';
@@ -587,5 +591,133 @@ describe('React runtime hooks & DataCacheProvider', () => {
       expect(Object.keys(item).sort()).toEqual(['args', 'loaderId']);
     }
     expect(cache.getData(cartLoader, {})).toEqual({ items: 1 });
+  });
+
+  it('broadcasts userScope changes across DataCacheProvider tabs via BroadcastChannel without ping-pong loops', () => {
+    class MockBroadcastChannel {
+      name: string;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      static instances: MockBroadcastChannel[] = [];
+      static postCount = 0;
+
+      constructor(name: string) {
+        this.name = name;
+        MockBroadcastChannel.instances.push(this);
+      }
+
+      postMessage(data: unknown) {
+        MockBroadcastChannel.postCount += 1;
+        for (const ch of MockBroadcastChannel.instances) {
+          if (ch !== this && ch.name === this.name) {
+            ch.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+
+      close() {
+        const idx = MockBroadcastChannel.instances.indexOf(this);
+        if (idx !== -1) {
+          MockBroadcastChannel.instances.splice(idx, 1);
+        }
+      }
+    }
+
+    const originalBC = globalThis.BroadcastChannel;
+    globalThis.BroadcastChannel = MockBroadcastChannel as unknown as typeof BroadcastChannel;
+
+    const cacheA = createDataCache({ userScope: 'hmac_u1' });
+    const cacheB = createDataCache({ userScope: 'hmac_u1' });
+    cacheA.setEntryData('privCart:{}', { count: 2 }, { scope: 'private' });
+    cacheB.setEntryData('privCart:{}', { count: 2 }, { scope: 'private' });
+    cacheB.setEntryData('pubList:{}', { count: 10 }, { scope: 'public' });
+
+    render(
+      <>
+        <DataCacheProvider cache={cacheA}>
+          <div>Tab A</div>
+        </DataCacheProvider>
+        <DataCacheProvider cache={cacheB}>
+          <div>Tab B</div>
+        </DataCacheProvider>
+      </>,
+    );
+
+    act(() => {
+      cacheA.setUserScope('guest');
+    });
+
+    expect(cacheA.getSnapshot('privCart:{}').status).toBe('pending');
+    expect(cacheB.getSnapshot('privCart:{}').status).toBe('pending');
+    expect(cacheB.getUserScope()).toBe('guest');
+    expect(cacheB.getSnapshot('pubList:{}').status).toBe('resolved');
+    expect(MockBroadcastChannel.postCount).toBe(1);
+
+    globalThis.BroadcastChannel = originalBC;
+  });
+
+  it('falls back to localStorage auth sync when BroadcastChannel is unavailable', () => {
+    const originalBC = globalThis.BroadcastChannel;
+    Reflect.deleteProperty(globalThis, 'BroadcastChannel');
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+
+    const cacheA = createDataCache({ userScope: 'hmac_u1' });
+    cacheA.setEntryData('privCart:{}', { count: 1 }, { scope: 'private' });
+
+    render(
+      <DataCacheProvider cache={cacheA}>
+        <div>Tab A Fallback</div>
+      </DataCacheProvider>,
+    );
+
+    act(() => {
+      cacheA.setUserScope('guest');
+    });
+
+    expect(setItemSpy).toHaveBeenCalledWith('__reknew_auth__', expect.stringContaining('"guest"'));
+
+    setItemSpy.mockRestore();
+    globalThis.BroadcastChannel = originalBC;
+  });
+
+  it('sends X-Build-Id and flags reloadRequired when browser action response includes X-Reload-Required: true', async () => {
+    setReloadRequired(false);
+    (window as { __REKNEW_BUILD_ID__?: string }).__REKNEW_BUILD_ID__ = 'build_action_v1';
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          actionResult: { updated: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Reload-Required': 'true',
+          },
+        },
+      ),
+    );
+
+    const cache = createDataCache();
+    render(
+      <DataCacheProvider cache={cache}>
+        <BrowserActionTester />
+      </DataCacheProvider>,
+    );
+
+    const btn = screen.getByRole('button', { name: 'Run Action' });
+    await act(async () => {
+      btn.click();
+    });
+
+    const headers = new Headers((fetchSpy.mock.calls[0]?.[1] as RequestInit)?.headers);
+    expect(headers.get('x-build-id')).toBe('build_action_v1');
+    expect(isReloadRequired()).toBe(true);
+
+    setReloadRequired(false);
+    Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
+    fetchSpy.mockRestore();
   });
 });

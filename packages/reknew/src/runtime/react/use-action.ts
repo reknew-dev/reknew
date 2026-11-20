@@ -7,6 +7,7 @@ import type {
   UseActionOptions,
   UseActionResult,
 } from '../../types';
+import { checkReloadRequiredHeader, getClientBuildId } from '../version-skew';
 import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
 
@@ -39,14 +40,20 @@ async function defaultBrowserActionExecutor<TArgs, TResult>(
   },
 ): Promise<ActionResponsePayload<TResult>> {
   const url = `/_reknew/action/${encodeURIComponent(actionId)}`;
+  const buildId = getClientBuildId();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Reknew-Request': '1',
+  };
+  if (buildId) {
+    headers['X-Build-Id'] = buildId;
+  }
   const response = await fetch(url, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Reknew-Request': '1',
-    },
+    headers,
     body: JSON.stringify(payload),
   });
+  checkReloadRequiredHeader(response.headers);
 
   if (!response.ok) {
     const errorText = await response.text();

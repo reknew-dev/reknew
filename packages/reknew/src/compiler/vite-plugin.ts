@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isBuiltin } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import type { Plugin } from 'vite';
+import { pathToFileURL } from 'node:url';
+import { loadConfigFromFile, type Plugin } from 'vite';
 import {
   type AnyServerLoader,
   createDebugLogger,
@@ -43,6 +44,42 @@ export interface ClientBoundaryCheckOptions {
 
 const SERVER_MODULE_REGEX = /\.server(?:\.(?:ts|tsx|js|jsx|mjs|cjs))?(?:\?.*)?$/;
 const SUPPORTED_SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+const REKNEW_CONFIG_FILES = [
+  'reknew.config.ts',
+  'reknew.config.mts',
+  'reknew.config.mjs',
+  'reknew.config.js',
+];
+
+async function loadReknewConfigFile(
+  projectRoot: string,
+  command: 'serve' | 'build',
+  mode: string,
+): Promise<Partial<ReknewPluginOptions> | null> {
+  for (const filename of REKNEW_CONFIG_FILES) {
+    const fullPath = resolve(projectRoot, filename);
+    if (!existsSync(fullPath)) {
+      continue;
+    }
+    try {
+      const loaded = await loadConfigFromFile({ command, mode }, fullPath, projectRoot);
+      if (loaded?.config && typeof loaded.config === 'object') {
+        return loaded.config as Partial<ReknewPluginOptions>;
+      }
+    } catch {}
+    if (filename.endsWith('.js') || filename.endsWith('.mjs')) {
+      try {
+        const mod = (await import(pathToFileURL(fullPath).href)) as {
+          default?: Partial<ReknewPluginOptions>;
+        };
+        if (mod?.default && typeof mod.default === 'object') {
+          return mod.default;
+        }
+      } catch {}
+    }
+  }
+  return null;
+}
 
 async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
   const protocol = (req.socket as { encrypted?: boolean })?.encrypted ? 'https' : 'http';
@@ -201,7 +238,9 @@ export function assertClientBoundary(
  * Reknew Vite plugin for server code stripping and environment boundary enforcement.
  */
 export function reknew(options: ReknewPluginOptions = {}): Plugin {
-  const serverOnlyPackages = options.security?.serverOnlyPackages ?? [];
+  let serverOnlyPackages = [...(options.security?.serverOnlyPackages ?? [])];
+  let resolvedSecrets = options.security?.secrets;
+  let resolvedDebug = options.debug;
 
   let projectRoot = process.cwd();
   let appDir = resolve(projectRoot, 'app');
@@ -245,10 +284,25 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       }
       return undefined;
     },
-    configResolved(resolvedConfig) {
+    async configResolved(resolvedConfig) {
       projectRoot = resolvedConfig.root;
       appDir = resolve(projectRoot, 'app');
       dotReknewDir = resolve(projectRoot, '.reknew');
+
+      const fileConfig = await loadReknewConfigFile(
+        projectRoot,
+        resolvedConfig.command ?? 'serve',
+        resolvedConfig.mode ?? 'development',
+      );
+      if (fileConfig) {
+        const mergedPackages = new Set([
+          ...(fileConfig.security?.serverOnlyPackages ?? []),
+          ...(options.security?.serverOnlyPackages ?? []),
+        ]);
+        serverOnlyPackages = Array.from(mergedPackages);
+        resolvedSecrets = options.security?.secrets ?? fileConfig.security?.secrets;
+        resolvedDebug = options.debug ?? fileConfig.debug;
+      }
     },
     buildStart() {
       syncManifestAndTypes();
@@ -290,12 +344,12 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             }
             const debugEvent = JSON.parse(body);
             const loggerOptions: DebugLoggerOptions =
-              typeof options.debug === 'object' &&
-              options.debug !== null &&
-              'print' in options.debug
-                ? (options.debug as DebugLoggerOptions)
+              typeof resolvedDebug === 'object' &&
+              resolvedDebug !== null &&
+              'print' in resolvedDebug
+                ? (resolvedDebug as DebugLoggerOptions)
                 : {
-                    debug: (options.debug as boolean | ReknewDebugOptions) ?? true,
+                    debug: (resolvedDebug as boolean | ReknewDebugOptions) ?? true,
                   };
             const devLogger = createDebugLogger(loggerOptions);
             devLogger.log(debugEvent);
@@ -326,8 +380,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
               memoryCache: devMemoryCache,
-              secrets: options.security?.secrets ?? ['reknew-dev-secret'],
-              debug: options.debug ?? true,
+              secrets: resolvedSecrets ?? ['reknew-dev-secret'],
+              debug: resolvedDebug ?? true,
             });
             if (rpcRes) {
               await sendWebResponse(res, rpcRes);
@@ -482,7 +536,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             manifest: runtimeManifest as unknown as RuntimeRouteManifest,
             bootstrapModules: ['/@id/virtual:reknew/client-entry'],
             serverMemoryCache: devMemoryCache,
-            debug: options.debug ?? true,
+            userScopeSecret: resolvedSecrets?.[0],
+            debug: resolvedDebug ?? true,
           });
 
           res.statusCode = ssrResponse.status;

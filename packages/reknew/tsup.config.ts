@@ -14,5 +14,5 @@ export default defineConfig({
   sourcemap: true,
   treeshake: true,
   splitting: false,
-  external: ['reknew', 'react', 'react-dom'],
+  external: ['reknew', 'react', 'react-dom', 'vite'],
 });
