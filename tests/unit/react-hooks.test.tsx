@@ -1,12 +1,14 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
-import { Component, type ErrorInfo, type ReactNode, Suspense } from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { Component, type ErrorInfo, type ReactNode, StrictMode, Suspense } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import {
   isReloadRequired,
+  RouterRoot,
   setReloadRequired,
+  useRouter,
 } from '../../packages/reknew/src/runtime/react/router';
 import { __createActionProxy, useAction } from '../../packages/reknew/src/runtime/react/use-action';
 import { useCache } from '../../packages/reknew/src/runtime/react/use-cache';
@@ -225,6 +227,51 @@ function SsrHydratedLogoutActionComponent({
     <button type="button" onClick={() => void execute({})}>
       SSR Logout
     </button>
+  );
+}
+
+const zeroStalePublicLoader = __createLoaderProxy<Record<string, never>, { title: string }>(
+  'zeroStalePublicLoader',
+  {
+    scope: 'public',
+    staleTime: 0,
+    gcTime: 300_000,
+    revalidateOnFocus: true,
+  },
+);
+
+function ZeroStaleSiblingA() {
+  const data = zeroStalePublicLoader.read({});
+  return <span data-testid="sibling-a">{data.title}</span>;
+}
+
+function ZeroStaleSiblingB() {
+  const data = zeroStalePublicLoader.read({});
+  return <span data-testid="sibling-b">{data.title}</span>;
+}
+
+function ZeroStaleHomePage() {
+  const data = zeroStalePublicLoader.read({});
+  const { navigate } = useRouter();
+  return (
+    <div>
+      <span data-testid="zero-stale-home">{data.title}</span>
+      <button type="button" onClick={() => navigate('/other')}>
+        Go Other
+      </button>
+    </div>
+  );
+}
+
+function ZeroStaleOtherPage() {
+  const { navigate } = useRouter();
+  return (
+    <div>
+      <span>Other Page</span>
+      <button type="button" onClick={() => navigate('/')}>
+        Go Home
+      </button>
+    </div>
   );
 }
 
@@ -1145,6 +1192,214 @@ describe('React runtime hooks & DataCacheProvider', () => {
       window.__REKNEW_Q__ = undefined;
       window.__REKNEW_PUSH__ = undefined;
       document.body.innerHTML = '';
+    }
+  });
+
+  it('skips initial post-hydration revalidation for staleTime: 0 under React StrictMode and sibling subscribers', () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      status: 304,
+      serverRemainingTtlMs: 300_000,
+    });
+    const cache = createDataCache({ fetcher });
+    const key = cache.getMemoizedKey(zeroStalePublicLoader.id, {});
+    cache.setEntryData(
+      key,
+      { title: 'SSR Home' },
+      {
+        etag: 'W/"ssr-v1"',
+        scope: 'public',
+        staleTime: 0,
+        serverRemainingTtlMs: 300_000,
+        hydrated: true,
+      },
+    );
+
+    render(
+      <StrictMode>
+        <DataCacheProvider cache={cache}>
+          <ZeroStaleSiblingA />
+          <ZeroStaleSiblingB />
+        </DataCacheProvider>
+      </StrictMode>,
+    );
+
+    expect(screen.getByTestId('sibling-a').textContent).toBe('SSR Home');
+    expect(screen.getByTestId('sibling-b').textContent).toBe('SSR Home');
+    expect(fetcher).toHaveBeenCalledTimes(0);
+  });
+
+  it('revalidates staleTime: 0 hydrated entries once after CSR navigate round-trip or popstate', async () => {
+    const navFetcher = vi.fn().mockResolvedValue({
+      status: 304,
+      serverRemainingTtlMs: 300_000,
+    });
+    const navManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: ZeroStaleHomePage,
+          };
+        }
+        if (pathname === '/other') {
+          return {
+            id: 'other',
+            pattern: '^/other$',
+            params: {},
+            component: ZeroStaleOtherPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      const navCache = createDataCache({ fetcher: navFetcher });
+      const key = navCache.getMemoizedKey(zeroStalePublicLoader.id, {});
+      navCache.setEntryData(
+        key,
+        { title: 'SSR Home' },
+        {
+          etag: 'W/"ssr-v1"',
+          scope: 'public',
+          staleTime: 0,
+          serverRemainingTtlMs: 300_000,
+          hydrated: true,
+        },
+      );
+
+      render(
+        <StrictMode>
+          <DataCacheProvider cache={navCache}>
+            <RouterRoot manifest={navManifest} initialPath="/" />
+          </DataCacheProvider>
+        </StrictMode>,
+      );
+
+      expect(screen.getByTestId('zero-stale-home').textContent).toBe('SSR Home');
+      expect(navFetcher).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Go Other' }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Go Home' }));
+      });
+
+      expect(navFetcher).toHaveBeenCalledTimes(1);
+      expect(navFetcher).toHaveBeenCalledWith(
+        zeroStalePublicLoader.id,
+        {},
+        expect.objectContaining({
+          etag: 'W/"ssr-v1"',
+          scope: 'public',
+        }),
+      );
+
+      cleanup();
+      window.history.pushState({}, '', '/other');
+
+      const popFetcher = vi.fn().mockResolvedValue({
+        status: 304,
+        serverRemainingTtlMs: 300_000,
+      });
+      const popCache = createDataCache({ fetcher: popFetcher });
+      popCache.setEntryData(
+        key,
+        { title: 'SSR Home' },
+        {
+          etag: 'W/"ssr-v1"',
+          scope: 'public',
+          staleTime: 0,
+          serverRemainingTtlMs: 300_000,
+          hydrated: true,
+        },
+      );
+
+      render(
+        <DataCacheProvider cache={popCache}>
+          <RouterRoot manifest={navManifest} initialPath="/other" />
+        </DataCacheProvider>,
+      );
+
+      expect(popFetcher).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        window.history.pushState(null, '', '/');
+        window.dispatchEvent(new Event('popstate'));
+      });
+
+      expect(popFetcher).toHaveBeenCalledTimes(1);
+      expect(popFetcher).toHaveBeenCalledWith(
+        zeroStalePublicLoader.id,
+        {},
+        expect.objectContaining({
+          etag: 'W/"ssr-v1"',
+          scope: 'public',
+        }),
+      );
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('clears hydrated skip and revalidates staleTime: 0 entry on visibilitychange focus return', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetcher = vi.fn().mockResolvedValue({
+        status: 304,
+        serverRemainingTtlMs: 300_000,
+      });
+      const cache = createDataCache({ fetcher });
+      const key = cache.getMemoizedKey(zeroStalePublicLoader.id, {});
+      cache.setEntryData(
+        key,
+        { title: 'SSR Home' },
+        {
+          etag: 'W/"ssr-v1"',
+          scope: 'public',
+          staleTime: 0,
+          serverRemainingTtlMs: 300_000,
+          hydrated: true,
+        },
+      );
+
+      render(
+        <DataCacheProvider cache={cache}>
+          <ZeroStaleSiblingA />
+        </DataCacheProvider>,
+      );
+
+      expect(screen.getByTestId('sibling-a').textContent).toBe('SSR Home');
+      expect(fetcher).toHaveBeenCalledTimes(0);
+
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+      });
+
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledWith(
+        zeroStalePublicLoader.id,
+        {},
+        expect.objectContaining({
+          etag: 'W/"ssr-v1"',
+          scope: 'public',
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
