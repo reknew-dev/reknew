@@ -210,4 +210,83 @@ describe('handleSsr streaming SSR handler', () => {
     const html = await res.text();
     expect(html).toContain('Deferred Content Loaded');
   });
+
+  it('resolves loader arguments using argsSource metadata (none, literal, mapped params) on dynamic routes instead of passing raw route params', async () => {
+    let receivedUserArgs: unknown;
+    let receivedFeaturedArgs: unknown;
+    let receivedPostArgs: unknown;
+
+    const userProfileLoader = Object.assign(
+      serverLoader(
+        async (args) => {
+          receivedUserArgs = args;
+          return { name: 'Alice' };
+        },
+        { id: 'userProfileLoader', scope: 'public' },
+      ),
+      { argsSource: 'none' as const },
+    );
+
+    const featuredLoader = Object.assign(
+      serverLoader(
+        async (args: { category: string }) => {
+          receivedFeaturedArgs = args;
+          return { category: args.category };
+        },
+        { id: 'featuredLoader', scope: 'public' },
+      ),
+      {
+        argsSource: 'literal' as const,
+        literalArgs: { category: 'featured' },
+      },
+    );
+
+    const postLoader = Object.assign(
+      serverLoader(
+        async (args: { id: string }) => {
+          receivedPostArgs = args;
+          return { id: args.id, title: 'Dynamic Post' };
+        },
+        { id: 'postLoader', scope: 'public' },
+      ),
+      {
+        argsSource: 'params' as const,
+        paramKeyMap: { id: 'postId' },
+      },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/posts/123') {
+          return {
+            id: 'post-detail',
+            pattern: '^/posts/([^/]+)$',
+            params: { postId: '123' },
+            component: () => <div>Post Detail</div>,
+            loaders: [userProfileLoader, featuredLoader, postLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const req = new Request('https://example.com/posts/123');
+    const res = await handleSsr(req, { manifest });
+    expect(res.status).toBe(200);
+
+    expect(receivedUserArgs).toEqual({});
+    expect(receivedFeaturedArgs).toEqual({ category: 'featured' });
+    expect(receivedPostArgs).toEqual({ id: '123' });
+
+    const html = await res.text();
+    const cacheMatch = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    expect(cacheMatch).not.toBeNull();
+    const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
+
+    expect(cacheJson['userProfileLoader:{}']).toBeDefined();
+    expect(cacheJson['userProfileLoader:{"postId":"123"}']).toBeUndefined();
+    expect(cacheJson['featuredLoader:{"category":"featured"}']).toBeDefined();
+    expect(cacheJson['postLoader:{"id":"123"}']).toBeDefined();
+  });
 });

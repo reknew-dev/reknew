@@ -23,6 +23,22 @@ const PENDING_SNAPSHOT: CacheSnapshot<undefined> = Object.freeze({
   revision: 0,
 });
 
+function computeRemainingTtlFromHeaders(headers: Headers, fallbackMs?: number): number | undefined {
+  const ageHeader = headers.get('age');
+  const cacheControl = headers.get('cache-control');
+  if (ageHeader !== null && cacheControl !== null) {
+    const sMaxAgeMatch = cacheControl.match(/s-maxage=(\d+)/i);
+    if (sMaxAgeMatch?.[1]) {
+      const sMaxAge = Number(sMaxAgeMatch[1]);
+      const age = Number(ageHeader);
+      if (Number.isFinite(sMaxAge) && Number.isFinite(age)) {
+        return Math.max(0, (sMaxAge - age) * 1000);
+      }
+    }
+  }
+  return fallbackMs;
+}
+
 async function defaultPublicFetcher(
   loaderId: string,
   args: unknown,
@@ -45,7 +61,10 @@ async function defaultPublicFetcher(
   }
   const response = await globalThis.fetch(url, { headers });
   if (response.status === 304) {
-    return { status: 304 };
+    return {
+      status: 304,
+      serverRemainingTtlMs: computeRemainingTtlFromHeaders(response.headers),
+    };
   }
   if (!response.ok) {
     throw new Error(`Loader fetch failed: ${response.status}`);
@@ -60,7 +79,7 @@ async function defaultPublicFetcher(
     data: payload.data,
     etag: payload.etag,
     tags: payload.tags,
-    serverRemainingTtlMs: payload.serverStaleTime,
+    serverRemainingTtlMs: computeRemainingTtlFromHeaders(response.headers, payload.serverStaleTime),
     status: 200,
   };
 }

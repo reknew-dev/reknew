@@ -369,4 +369,49 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     });
     expect(resAllowed.status).toBe(200);
   });
+
+  it('emits Age header and remaining serverStaleTime on memoryCache 200 and 304 hits', async () => {
+    const memoryCache = createServerMemoryCache();
+    await memoryCache.set('articleLoader:{"id":"p_age"}', {
+      jsonPayload: JSON.stringify({
+        data: { id: 'p_age', title: 'Article p_age', count: 1 },
+        etag: 'W/"etag_age"',
+        tags: ['post:p_age'],
+        serverStaleTime: 300_000,
+      }),
+      etag: 'W/"etag_age"',
+      tags: ['post:p_age'],
+      createdAt: Date.now() - 120_000,
+      ttlMs: 300_000,
+    });
+
+    const hit200Req = new Request(
+      `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p_age' }))}`,
+    );
+    const hit200Res = await handlePublicLoader(hit200Req, {
+      ...options,
+      memoryCache,
+    });
+
+    expect(hit200Res.status).toBe(200);
+    expect(Number(hit200Res.headers.get('age'))).toBeGreaterThanOrEqual(119);
+    expect(Number(hit200Res.headers.get('age'))).toBeLessThanOrEqual(121);
+    const hit200Json = await hit200Res.json();
+    expect(hit200Json.serverStaleTime).toBeLessThanOrEqual(181_000);
+    expect(hit200Json.serverStaleTime).toBeGreaterThanOrEqual(178_000);
+
+    const hit304Req = new Request(
+      `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p_age' }))}`,
+      {
+        headers: { 'If-None-Match': 'W/"etag_age"' },
+      },
+    );
+    const hit304Res = await handlePublicLoader(hit304Req, {
+      ...options,
+      memoryCache,
+    });
+
+    expect(hit304Res.status).toBe(304);
+    expect(Number(hit304Res.headers.get('age'))).toBeGreaterThanOrEqual(119);
+  });
 });

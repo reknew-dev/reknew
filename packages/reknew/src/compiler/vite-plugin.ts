@@ -30,6 +30,7 @@ import {
 export interface ReknewPluginOptions {
   debug?: boolean | ReknewDebugOptions | DebugLoggerOptions;
   security?: {
+    secrets?: [string, ...string[]];
     serverOnlyPackages?: string[];
   };
 }
@@ -325,6 +326,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
               memoryCache: devMemoryCache,
+              secrets: options.security?.secrets ?? ['reknew-dev-secret'],
               debug: options.debug ?? true,
             });
             if (rpcRes) {
@@ -396,15 +398,30 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           const routeLoaders: AnyServerLoader[] = [];
           const allLoaders = effectiveGetAllLoaders();
           for (const hoisted of matchedEntry.hoistedLoaders) {
+            let foundLoader: AnyServerLoader | undefined;
             if (pageMod[hoisted.loaderName]) {
-              routeLoaders.push(pageMod[hoisted.loaderName] as AnyServerLoader);
+              foundLoader = pageMod[hoisted.loaderName] as AnyServerLoader;
             } else {
               for (const [id, loader] of allLoaders) {
                 if (id.includes(hoisted.loaderName)) {
-                  routeLoaders.push(loader);
+                  foundLoader = loader;
                   break;
                 }
               }
+            }
+            if (foundLoader) {
+              const targetLoader = foundLoader;
+              const wrappedLoader = Object.assign(
+                (args?: unknown) => targetLoader(args),
+                targetLoader,
+                {
+                  argsSource: hoisted.argsSource,
+                  literalArgs: hoisted.literalArgs,
+                  paramKeyMap: hoisted.paramKeyMap,
+                  searchParamKeyMap: hoisted.searchParamKeyMap,
+                },
+              ) as AnyServerLoader;
+              routeLoaders.push(wrappedLoader);
             }
           }
 

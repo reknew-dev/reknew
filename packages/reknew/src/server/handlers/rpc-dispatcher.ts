@@ -61,6 +61,7 @@ export async function handleRpcRequest(
       userScope: options.userScope,
       memoryCache: options.memoryCache,
       contextInit: options.contextInit,
+      secrets: options.secrets,
       debug: options.debug,
       onLog: options.onLog,
     };

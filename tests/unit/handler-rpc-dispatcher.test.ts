@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { handleRpcRequest } from '../../packages/reknew/src/server/handlers/rpc-dispatcher';
-import { serverAction, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import {
+  createTag,
+  invalidate,
+  serverAction,
+  serverLoader,
+} from '../../packages/reknew/src/server/loader-action';
 
 describe('Unified RPC Request Dispatcher (handleRpcRequest)', () => {
   const testLoader = serverLoader(async () => ({ message: 'public' }), {
@@ -70,5 +75,36 @@ describe('Unified RPC Request Dispatcher (handleRpcRequest)', () => {
     const req2 = new Request('https://example.com/api/articles');
     const res2 = await handleRpcRequest(req2, options);
     expect(res2).toBeNull();
+  });
+
+  it('forwards secrets to handleAction so revision tokens are issued on tag invalidation', async () => {
+    const postTag = createTag(() => 'posts-list');
+    const invalidateAction = serverAction(
+      async () => {
+        invalidate(postTag());
+        return { ok: true };
+      },
+      { id: 'invalidateAction' },
+    );
+
+    const req = new Request('https://example.com/_reknew/action/invalidateAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: {} }),
+    });
+
+    const res = await handleRpcRequest(req, {
+      actions: { invalidateAction },
+      secrets: ['rpc-dispatcher-secret-key-32-chars!'],
+    });
+
+    expect(res?.status).toBe(200);
+    const json = await res?.json();
+    expect(json.invalidatedTags).toEqual(['posts-list']);
+    expect(typeof json.rev).toBe('string');
+    expect(json.rev.length).toBeGreaterThan(0);
   });
 });
