@@ -77,10 +77,10 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
       },
     };
 
-    const promise = cache.getOrCreatePromise(dummyLoader, undefined, 'dummyLoader');
+    const promise = cache.getOrCreatePromise(dummyLoader, undefined, 'dummyLoader:{}');
     expect((promise as Promise<unknown> & { status?: string }).status).toBe('pending');
 
-    cache.setEntryData('dummyLoader', { name: 'Streamed Chunk' });
+    cache.setEntryData('dummyLoader:{}', { name: 'Streamed Chunk' });
 
     expect((promise as Promise<unknown> & { status?: string }).status).toBe('fulfilled');
     expect((promise as Promise<unknown> & { value?: unknown }).value).toEqual({
@@ -141,7 +141,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
       suspendOnMissing: true,
     });
 
-    cache.setEntryData('fastLoader', { title: 'Fast Header' });
+    cache.setEntryData('fastLoader:{}', { title: 'Fast Header' });
 
     window.__REKNEW_Q__ = [];
     ingestInitialCache(cache, document, window);
@@ -160,7 +160,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     expect(fetcherSpy).toHaveBeenCalledTimes(0);
 
     await act(async () => {
-      window.__REKNEW_PUSH__?.('mediumLoader', {
+      window.__REKNEW_PUSH__?.('mediumLoader:{}', {
         data: { title: 'Medium Body' },
         serverRemainingTtlMs: 60_000,
       });
@@ -172,7 +172,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     expect(fetcherSpy).toHaveBeenCalledTimes(0);
 
     await act(async () => {
-      window.__REKNEW_PUSH__?.('slowLoader', {
+      window.__REKNEW_PUSH__?.('slowLoader:{}', {
         data: { title: 'Slow Sidebar' },
         serverRemainingTtlMs: 60_000,
       });

@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { Component, type ErrorInfo, type ReactNode, Suspense } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import {
   isReloadRequired,
@@ -11,13 +12,16 @@ import { __createActionProxy, useAction } from '../../packages/reknew/src/runtim
 import { useCache } from '../../packages/reknew/src/runtime/react/use-cache';
 import { useHydrated } from '../../packages/reknew/src/runtime/react/use-hydrated';
 import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
+import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
+import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 import type {
   ActionClientProxy,
   CacheClient,
   DataCache,
   LoaderClientProxy,
+  RouteManifest,
 } from '../../packages/reknew/src/types';
-import { allowExpectedError } from '../setup-integrity-gate';
+import { allowExpectedError, resetAllContextRenderers } from '../setup-integrity-gate';
 
 class TestErrorBoundary extends Component<
   { children: ReactNode; fallback: (error: Error) => ReactNode },
@@ -167,6 +171,60 @@ function ActionPayloadCapComponent({
         Submit Cap Action
       </button>
     </div>
+  );
+}
+
+function LoginActionComponent({
+  actionProxy,
+}: {
+  actionProxy: ActionClientProxy<Record<string, never>, { loggedIn: boolean }>;
+}) {
+  const { execute, data } = useAction(actionProxy);
+  return (
+    <div>
+      <button type="button" onClick={() => void execute({})}>
+        Login
+      </button>
+      <span>status:{String(data?.loggedIn)}</span>
+    </div>
+  );
+}
+
+function DedupActionComponent({
+  mountedLoader,
+  optimisticLoader,
+  actionProxy,
+}: {
+  mountedLoader: LoaderClientProxy<Record<string, never>, { items: number }>;
+  optimisticLoader: LoaderClientProxy<{ a: number; b: number }, { sum: number }>;
+  actionProxy: ActionClientProxy<Record<string, never>, { ok: boolean }>;
+}) {
+  const cart = mountedLoader.read({});
+  const { execute } = useAction(actionProxy, {
+    optimistic: (_args, c: CacheClient) => {
+      c.setData(optimisticLoader, { b: 2, a: 1 }, { sum: 3 });
+    },
+  });
+  return (
+    <div>
+      <span>cart:{cart.items}</span>
+      <button type="button" onClick={() => void execute({})}>
+        Dedup Action
+      </button>
+    </div>
+  );
+}
+
+function SsrHydratedLogoutActionComponent({
+  actionProxy,
+}: {
+  actionProxy: ActionClientProxy<Record<string, never>, { ok: boolean }>;
+}) {
+  const { execute } = useAction(actionProxy);
+  return (
+    <button type="button" onClick={() => void execute({})}>
+      SSR Logout
+    </button>
   );
 }
 
@@ -719,5 +777,206 @@ describe('React runtime hooks & DataCacheProvider', () => {
     setReloadRequired(false);
     Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
     fetchSpy.mockRestore();
+  });
+
+  it('applies userScope before updatedLoaders in useAction so newly returned private entries are not purged', async () => {
+    const cache = createDataCache({ userScope: 'guest' });
+    cache.setEntryData('guestCartLoader:{}', { items: ['temp'] }, { scope: 'private' });
+    cache.setEntryData('pubProductsLoader:{}', { items: ['kb'] }, { scope: 'public' });
+
+    const loginAction = __createActionProxy<Record<string, never>, { loggedIn: boolean }>(
+      'loginAction',
+      async () => ({
+        userScope: 'hmac_u1',
+        actionResult: { loggedIn: true },
+        updatedLoaders: {
+          'userProfileLoader:{}': {
+            data: { id: 'u1', name: 'Alice' },
+            etag: 'W/"profile-u1"',
+            tags: ['user-profile'],
+            scope: 'private',
+            staleTime: 5_000,
+          },
+        },
+        invalidatedTags: ['user-profile'],
+      }),
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <LoginActionComponent actionProxy={loginAction} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Login' }).click();
+    });
+
+    expect(screen.getByText('status:true')).toBeDefined();
+    expect(cache.getUserScope()).toBe('hmac_u1');
+    expect(cache.getSnapshot('guestCartLoader:{}').status).toBe('pending');
+    expect(cache.getSnapshot('pubProductsLoader:{}').status).toBe('resolved');
+    expect(cache.getSnapshot('userProfileLoader:{}').status).toBe('resolved');
+    expect(cache.getSnapshot('userProfileLoader:{}').data).toEqual({ id: 'u1', name: 'Alice' });
+  });
+
+  it('deduplicates activeLoaders by normalized canonical key in useAction across bare aliases and arg key orderings', async () => {
+    const cache = createDataCache();
+    const cartLoader = __createLoaderProxy<Record<string, never>, { items: number }>('cartLoader', {
+      scope: 'private',
+      staleTime: 5_000,
+      gcTime: 300_000,
+      revalidateOnFocus: true,
+    });
+    const pairLoader = __createLoaderProxy<{ a: number; b: number }, { sum: number }>(
+      'pairLoader',
+      {
+        scope: 'public',
+        staleTime: 60_000,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+    );
+
+    cache.setEntryData('cartLoader', { items: 1 }, { scope: 'private', staleTime: 5_000 });
+    cache.setEntryData('cartLoader:{}', { items: 1 }, { scope: 'private', staleTime: 5_000 });
+    cache.setEntryData('pairLoader:{"a":1,"b":2}', { sum: 2 }, { scope: 'public' });
+    for (let i = 0; i < 8; i++) {
+      cache.setEntryData(`slotLoader_${i}:{"idx":${i}}`, { idx: i });
+    }
+
+    let receivedActiveLoaders: Array<{ loaderId: string; args: unknown }> = [];
+    const dedupAction = __createActionProxy<Record<string, never>, { ok: boolean }>(
+      'dedupAction',
+      async (payload) => {
+        receivedActiveLoaders = payload.activeLoaders;
+        return {
+          actionResult: { ok: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        };
+      },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <DedupActionComponent
+          mountedLoader={cartLoader}
+          optimisticLoader={pairLoader}
+          actionProxy={dedupAction}
+        />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Dedup Action' }).click();
+    });
+
+    expect(receivedActiveLoaders).toHaveLength(10);
+    const cartTargets = receivedActiveLoaders.filter((item) => item.loaderId === 'cartLoader');
+    const pairTargets = receivedActiveLoaders.filter((item) => item.loaderId === 'pairLoader');
+    expect(cartTargets).toHaveLength(1);
+    expect(pairTargets).toHaveLength(1);
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'slotLoader_7',
+      args: { idx: 7 },
+    });
+  });
+
+  it('sends canonical activeLoaders without spurious empty args and purges SSR private entries on logout', async () => {
+    const postLoader = Object.assign(
+      serverLoader(async ({ id }: { id: string }) => ({ id, title: `Post ${id}` }), {
+        id: 'ssrPostLoader',
+        scope: 'public',
+      }),
+      {
+        argsSource: 'params' as const,
+        paramKeyMap: { id: 'postId' },
+      },
+    );
+    const privCartLoader = Object.assign(
+      serverLoader(async () => ({ items: ['kbd'] }), {
+        id: 'ssrPrivCartLoader',
+        scope: 'private',
+      }),
+      { argsSource: 'none' as const },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/posts/123') {
+          return {
+            id: 'post-detail',
+            pattern: '^/posts/([^/]+)$',
+            params: { postId: '123' },
+            component: () => <div>Post Detail</div>,
+            loaders: [postLoader, privCartLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const ssrRes = await handleSsr(new Request('https://example.com/posts/123'), {
+      manifest,
+      getSessionUser: () => ({ id: 'u1' }),
+      userScopeSecret: 'ssr-test-secret',
+    });
+    const html = await ssrRes.text();
+    resetAllContextRenderers();
+    const match = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    expect(match).not.toBeNull();
+
+    const script = document.createElement('script');
+    script.id = '__REKNEW_CACHE__';
+    script.type = 'application/json';
+    script.textContent = match?.[1] ?? '{}';
+    document.body.appendChild(script);
+
+    const cache = createDataCache();
+    ingestInitialCache(cache, document, window);
+
+    let receivedActiveLoaders: Array<{ loaderId: string; args: unknown }> = [];
+    const logoutAction = __createActionProxy<Record<string, never>, { ok: boolean }>(
+      'ssrLogoutAction',
+      async (payload) => {
+        receivedActiveLoaders = payload.activeLoaders;
+        return {
+          userScope: 'guest',
+          actionResult: { ok: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        };
+      },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <SsrHydratedLogoutActionComponent actionProxy={logoutAction} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'SSR Logout' }).click();
+    });
+
+    expect(receivedActiveLoaders).toHaveLength(2);
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'ssrPostLoader',
+      args: { id: '123' },
+    });
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'ssrPrivCartLoader',
+      args: {},
+    });
+    expect(receivedActiveLoaders).not.toContainEqual({
+      loaderId: 'ssrPostLoader',
+      args: {},
+    });
+    expect(cache.getSnapshot('ssrPrivCartLoader:{}').status).toBe('pending');
+    expect(cache.getSnapshot('ssrPostLoader:{"id":"123"}').status).toBe('resolved');
+
+    document.body.innerHTML = '';
   });
 });

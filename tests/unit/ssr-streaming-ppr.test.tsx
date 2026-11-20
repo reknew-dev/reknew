@@ -191,6 +191,15 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(html1).toContain(`nonce="${nonce1}"`);
     expect(html1).not.toContain('__REKNEW_NONCE__');
 
+    const shellCacheMatch = html1.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    expect(shellCacheMatch).not.toBeNull();
+    const shellCacheJson = JSON.parse(shellCacheMatch?.[1] ?? '{}');
+    expect(shellCacheJson['publicProductsLoader:{}']).toBeDefined();
+    expect(shellCacheJson['publicProductsLoader:{}'].scope).toBe('public');
+    expect(shellCacheJson.publicProductsLoader).toBeUndefined();
+    expect(html1).toContain('window.__REKNEW_PUSH__("privateUserLoader:{}",');
+    expect(html1).not.toContain('window.__REKNEW_PUSH__("privateUserLoader",');
+
     const cachedShell = await memoryCache.get('shell:/shop');
     expect(cachedShell).not.toBeNull();
     expect(cachedShell?.jsonPayload).toContain('__REKNEW_NONCE__');

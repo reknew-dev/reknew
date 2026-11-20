@@ -106,7 +106,7 @@ export function useAction<TArgs, TResult>(
       setError(undefined);
 
       const rollbacks: Array<() => void> = [];
-      const optimisticTargets: Array<{ key: string; loaderId: string; args: unknown }> = [];
+      const optimisticTargets: Array<{ loaderId: string; args: unknown }> = [];
 
       if (options.optimistic) {
         const optimisticCache: CacheClient = {
@@ -117,7 +117,7 @@ export function useAction<TArgs, TResult>(
             updater: TLData | ((prev: TLData | undefined) => TLData),
           ) {
             const key = cache.getMemoizedKey(loader.id, loaderArgs);
-            optimisticTargets.push({ key, loaderId: loader.id, args: loaderArgs });
+            optimisticTargets.push({ loaderId: loader.id, args: loaderArgs });
             const rollback = cache.applyOptimistic<TLData>(key, (prev) =>
               typeof updater === 'function'
                 ? (updater as (p: TLData | undefined) => TLData)(prev)
@@ -132,22 +132,22 @@ export function useAction<TArgs, TResult>(
       const activeLoaders: Array<{ loaderId: string; args: unknown }> = [];
       const seenKeys = new Set<string>();
 
-      const pushTarget = (key: string, loaderId: string, targetArgs: unknown) => {
-        if (activeLoaders.length >= MAX_ACTIVE_LOADERS || seenKeys.has(key)) {
+      const pushTarget = (loaderId: string, targetArgs: unknown) => {
+        const normalizedKey = cache.getMemoizedKey(loaderId, targetArgs);
+        if (activeLoaders.length >= MAX_ACTIVE_LOADERS || seenKeys.has(normalizedKey)) {
           return;
         }
-        seenKeys.add(key);
+        seenKeys.add(normalizedKey);
         activeLoaders.push({ loaderId, args: targetArgs });
       };
 
       for (const target of optimisticTargets) {
-        pushTarget(target.key, target.loaderId, target.args);
+        pushTarget(target.loaderId, target.args);
       }
 
       const mountedLoaders = context?.getActiveLoaders() ?? [];
       for (const mounted of mountedLoaders) {
-        const key = mounted.key ?? cache.getMemoizedKey(mounted.loaderId, mounted.args);
-        pushTarget(key, mounted.loaderId, mounted.args);
+        pushTarget(mounted.loaderId, mounted.args);
       }
 
       const cacheTargetKeys = cache.getActionTargetKeys?.() ?? [];
@@ -156,7 +156,7 @@ export function useAction<TArgs, TResult>(
           break;
         }
         const { loaderId, args: parsedArgs } = parseTargetKey(key);
-        pushTarget(key, loaderId, parsedArgs);
+        pushTarget(loaderId, parsedArgs);
       }
 
       const executor = (action as unknown as { __executor?: ActionExecutor<TArgs, TResult> })
@@ -173,18 +173,19 @@ export function useAction<TArgs, TResult>(
             ('updatedLoaders' in response ||
               'actionResult' in response ||
               'invalidatedTags' in response ||
-              'rev' in response)
+              'rev' in response ||
+              'userScope' in response)
           ) {
             const payload = response as ActionResponsePayload<TResult>;
+            if (payload.userScope !== undefined) {
+              cache.setUserScope(payload.userScope);
+            }
             if (payload.updatedLoaders || payload.invalidatedTags || payload.rev) {
               cache.applyActionSuccess(
                 payload.updatedLoaders ?? {},
                 payload.invalidatedTags ?? [],
                 payload.rev,
               );
-            }
-            if (payload.userScope !== undefined) {
-              cache.setUserScope(payload.userScope);
             }
             result = (
               payload.actionResult !== undefined ? payload.actionResult : payload
