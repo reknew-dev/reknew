@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { Component, type ErrorInfo, type ReactNode, Suspense } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import {
   isReloadRequired,
@@ -11,13 +12,16 @@ import { __createActionProxy, useAction } from '../../packages/reknew/src/runtim
 import { useCache } from '../../packages/reknew/src/runtime/react/use-cache';
 import { useHydrated } from '../../packages/reknew/src/runtime/react/use-hydrated';
 import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
+import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
+import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 import type {
   ActionClientProxy,
   CacheClient,
   DataCache,
   LoaderClientProxy,
+  RouteManifest,
 } from '../../packages/reknew/src/types';
-import { allowExpectedError } from '../setup-integrity-gate';
+import { allowExpectedError, resetAllContextRenderers } from '../setup-integrity-gate';
 
 class TestErrorBoundary extends Component<
   { children: ReactNode; fallback: (error: Error) => ReactNode },
@@ -208,6 +212,19 @@ function DedupActionComponent({
         Dedup Action
       </button>
     </div>
+  );
+}
+
+function SsrHydratedLogoutActionComponent({
+  actionProxy,
+}: {
+  actionProxy: ActionClientProxy<Record<string, never>, { ok: boolean }>;
+}) {
+  const { execute } = useAction(actionProxy);
+  return (
+    <button type="button" onClick={() => void execute({})}>
+      SSR Logout
+    </button>
   );
 }
 
@@ -864,5 +881,102 @@ describe('React runtime hooks & DataCacheProvider', () => {
       loaderId: 'slotLoader_7',
       args: { idx: 7 },
     });
+  });
+
+  it('sends canonical activeLoaders without spurious empty args and purges SSR private entries on logout', async () => {
+    const postLoader = Object.assign(
+      serverLoader(async ({ id }: { id: string }) => ({ id, title: `Post ${id}` }), {
+        id: 'ssrPostLoader',
+        scope: 'public',
+      }),
+      {
+        argsSource: 'params' as const,
+        paramKeyMap: { id: 'postId' },
+      },
+    );
+    const privCartLoader = Object.assign(
+      serverLoader(async () => ({ items: ['kbd'] }), {
+        id: 'ssrPrivCartLoader',
+        scope: 'private',
+      }),
+      { argsSource: 'none' as const },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/posts/123') {
+          return {
+            id: 'post-detail',
+            pattern: '^/posts/([^/]+)$',
+            params: { postId: '123' },
+            component: () => <div>Post Detail</div>,
+            loaders: [postLoader, privCartLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const ssrRes = await handleSsr(new Request('https://example.com/posts/123'), {
+      manifest,
+      getSessionUser: () => ({ id: 'u1' }),
+      userScopeSecret: 'ssr-test-secret',
+    });
+    const html = await ssrRes.text();
+    resetAllContextRenderers();
+    const match = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    expect(match).not.toBeNull();
+
+    const script = document.createElement('script');
+    script.id = '__REKNEW_CACHE__';
+    script.type = 'application/json';
+    script.textContent = match?.[1] ?? '{}';
+    document.body.appendChild(script);
+
+    const cache = createDataCache();
+    ingestInitialCache(cache, document, window);
+
+    let receivedActiveLoaders: Array<{ loaderId: string; args: unknown }> = [];
+    const logoutAction = __createActionProxy<Record<string, never>, { ok: boolean }>(
+      'ssrLogoutAction',
+      async (payload) => {
+        receivedActiveLoaders = payload.activeLoaders;
+        return {
+          userScope: 'guest',
+          actionResult: { ok: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        };
+      },
+    );
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <SsrHydratedLogoutActionComponent actionProxy={logoutAction} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'SSR Logout' }).click();
+    });
+
+    expect(receivedActiveLoaders).toHaveLength(2);
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'ssrPostLoader',
+      args: { id: '123' },
+    });
+    expect(receivedActiveLoaders).toContainEqual({
+      loaderId: 'ssrPrivCartLoader',
+      args: {},
+    });
+    expect(receivedActiveLoaders).not.toContainEqual({
+      loaderId: 'ssrPostLoader',
+      args: {},
+    });
+    expect(cache.getSnapshot('ssrPrivCartLoader:{}').status).toBe('pending');
+    expect(cache.getSnapshot('ssrPostLoader:{"id":"123"}').status).toBe('resolved');
+
+    document.body.innerHTML = '';
   });
 });

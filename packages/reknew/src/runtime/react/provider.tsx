@@ -12,6 +12,7 @@ export interface DataCacheProviderProps {
       data: unknown;
       etag?: string;
       tags?: string[];
+      scope?: 'public' | 'private';
       serverRemainingTtlMs?: number;
       serverStaleTime?: number;
       staleTime?: number;
@@ -28,6 +29,7 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
         cache.setEntryData(key, entry.data, {
           etag: entry.etag,
           tags: entry.tags,
+          scope: entry.scope,
           serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
           staleTime: entry.staleTime,
           hydrated: true,

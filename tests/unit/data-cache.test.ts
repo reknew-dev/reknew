@@ -671,4 +671,24 @@ describe('DataCache core store', () => {
     Reflect.deleteProperty(window, '__REKNEW_BUILD_ID__');
     fetchSpy.mockRestore();
   });
+
+  it('does not mirror bare keys without colons to :{} entries on setEntryData or setEntryError', () => {
+    const cache = createDataCache();
+
+    cache.setEntryData('soloLoader', { count: 1 });
+    expect(cache.getSnapshot('soloLoader').status).toBe('resolved');
+    expect(cache.getSnapshot('soloLoader:{}').status).toBe('pending');
+
+    cache.setEntryError('errLoader', new Error('boom'));
+    expect(cache.getSnapshot('errLoader').status).toBe('error');
+    expect(cache.getSnapshot('errLoader:{}').status).toBe('pending');
+
+    const dynamicCache = createDataCache();
+    dynamicCache.setEntryData(
+      'postLoader:{"id":"123"}',
+      { id: '123', title: 'Canonical Only' },
+      { scope: 'public' },
+    );
+    expect(dynamicCache.getActionTargetKeys?.()).toEqual(['postLoader:{"id":"123"}']);
+  });
 });

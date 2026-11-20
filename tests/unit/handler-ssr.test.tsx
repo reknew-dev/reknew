@@ -285,9 +285,14 @@ describe('handleSsr streaming SSR handler', () => {
     const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
 
     expect(cacheJson['userProfileLoader:{}']).toBeDefined();
+    expect(cacheJson['userProfileLoader:{}'].scope).toBe('public');
+    expect(cacheJson.userProfileLoader).toBeUndefined();
     expect(cacheJson['userProfileLoader:{"postId":"123"}']).toBeUndefined();
     expect(cacheJson['featuredLoader:{"category":"featured"}']).toBeDefined();
+    expect(cacheJson.featuredLoader).toBeUndefined();
     expect(cacheJson['postLoader:{"id":"123"}']).toBeDefined();
+    expect(cacheJson['postLoader:{"id":"123"}'].scope).toBe('public');
+    expect(cacheJson.postLoader).toBeUndefined();
   });
 
   it('injects derived userScope and buildId into SSR #__REKNEW_CACHE__ payload', async () => {
@@ -334,5 +339,7 @@ describe('handleSsr streaming SSR handler', () => {
     expect(typeof userCacheJson.userScope).toBe('string');
     expect(userCacheJson.userScope).not.toBe('guest');
     expect(userCacheJson.userScope.length).toBeGreaterThan(10);
+    expect(userCacheJson['privUserCartLoader:{}']?.scope).toBe('private');
+    expect(userCacheJson.privUserCartLoader).toBeUndefined();
   });
 });

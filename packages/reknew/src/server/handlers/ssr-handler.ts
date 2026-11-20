@@ -394,6 +394,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           data: unknown;
           etag?: string;
           tags?: string[];
+          scope?: 'public' | 'private';
           serverStaleTime?: number;
           staleTime?: number;
         }
@@ -440,8 +441,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             headLoaderData = entry.data;
-            const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-            publicCache[cacheKey] = { data: entry.data };
+            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            publicCache[cacheKey] = { data: entry.data, scope: 'public' };
 
             for (const tag of entry.tags) {
               publicTags.push(tag);
@@ -486,11 +487,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           data: entry.data,
           etag: entry.etag,
           tags: entry.tags,
+          scope: 'public' as const,
           serverStaleTime: entry.serverStaleTime,
           staleTime: entry.staleTime,
         };
         publicCache[cacheKey] = entryMeta;
-        publicCache[loader.id] = entryMeta;
 
         for (const tag of entry.tags) {
           publicTags.push(tag);
@@ -518,6 +519,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         shellDataCache.setEntryData(key, entry.data, {
           etag: entry.etag,
           tags: entry.tags,
+          scope: entry.scope,
           serverRemainingTtlMs: entry.serverStaleTime,
           staleTime: entry.staleTime,
         });
@@ -656,10 +658,6 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             for (const item of privateResults) {
               const pushScript = generatePushScript(reqNonce, item.cacheKey, item.entryMeta);
               controller.enqueue(encoder.encode(pushScript));
-              if (item.cacheKey !== item.loader.id) {
-                const pushIdScript = generatePushScript(reqNonce, item.loader.id, item.entryMeta);
-                controller.enqueue(encoder.encode(pushIdScript));
-              }
             }
           });
         } catch (err) {
@@ -717,7 +715,17 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
   return runWithRequestContext(requestContext, async () => {
     try {
-      const initialCache: Record<string, { data: unknown; etag?: string; tags?: string[] }> = {};
+      const initialCache: Record<
+        string,
+        {
+          data: unknown;
+          etag?: string;
+          tags?: string[];
+          scope?: 'public' | 'private';
+          serverStaleTime?: number;
+          staleTime?: number;
+        }
+      > = {};
       const allTags: string[] = [];
       const allStaleTimes: number[] = [];
       let headHtml = '';
@@ -736,11 +744,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               searchParams: url.searchParams,
             })
           : undefined;
-        hoistedKeys.push(
-          headArgs !== undefined
-            ? `${matchedRoute.head.loader.id}:${canonicalJson(headArgs)}`
-            : matchedRoute.head.loader.id,
-        );
+        hoistedKeys.push(`${matchedRoute.head.loader.id}:${canonicalJson(headArgs)}`);
       }
       requestContext.trackHoistedKeys?.(hoistedKeys);
 
@@ -779,8 +783,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             headLoaderData = entry.data;
-            const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-            initialCache[cacheKey] = { data: entry.data };
+            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            initialCache[cacheKey] = { data: entry.data, scope: 'public' };
 
             for (const tag of entry.tags) {
               allTags.push(tag);
@@ -809,8 +813,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
             const normalizedHeadData = normalizeLoaderData(result);
             headLoaderData = normalizedHeadData;
-            const cacheKey = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-            initialCache[cacheKey] = { data: normalizedHeadData };
+            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            initialCache[cacheKey] = { data: normalizedHeadData, scope: 'private' };
 
             if (loader.options?.cacheTag && args !== undefined) {
               const t = loader.options.cacheTag(args);
@@ -866,11 +870,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               data: entry.data,
               etag: entry.etag,
               tags: entry.tags,
+              scope: 'public' as const,
               serverStaleTime: entry.serverStaleTime,
               staleTime: entry.staleTime,
             };
             initialCache[cacheKey] = entryMeta;
-            initialCache[loader.id] = entryMeta;
 
             for (const tag of entry.tags) {
               allTags.push(tag);
@@ -922,11 +926,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               data: normalizedResult,
               etag,
               tags,
+              scope: 'private' as const,
               serverStaleTime,
               staleTime,
             };
             initialCache[cacheKey] = entryMeta;
-            initialCache[loader.id] = entryMeta;
 
             if (Array.isArray(tags)) {
               for (const tag of tags) {
