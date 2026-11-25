@@ -854,4 +854,137 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
 
     expect(strictSchemaExecCount).toBe(0);
   });
+
+  it('uses a fresh post-mutation RequestContext for private loader refetching when the action read the loader prior to mutation', async () => {
+    const cartTag = createTag(() => 'cart-state');
+    let dbCount = 1;
+
+    const cartLoader = serverLoader(
+      async () => {
+        return { count: dbCount };
+      },
+      {
+        id: 'cartStateLoader',
+        scope: 'private',
+        cacheTag: () => [cartTag()],
+      },
+    );
+
+    const addItemAction = serverAction(
+      async () => {
+        const before = await cartLoader({});
+        expect(before.count).toBe(1);
+        dbCount = 2;
+        invalidate(cartTag());
+        return { previous: before.count, next: dbCount };
+      },
+      { id: 'addItemAction' },
+    );
+
+    const req = new Request('https://example.com/_reknew/action/addItemAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [{ loaderId: 'cartStateLoader', args: {} }],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { addItemAction },
+      loaders: { cartStateLoader: cartLoader },
+    });
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.actionResult).toEqual({ previous: 1, next: 2 });
+    expect(json.updatedLoaders['cartStateLoader:{}']?.data).toEqual({ count: 2 });
+  });
+
+  it('skips memoryCache and updatedLoaders writes when a refetched public loader returns a Control Envelope', async () => {
+    const { notFound } = await import('../../packages/reknew/src/server/loader-action');
+    const postTag = createTag((id: string) => `post-del:${id}`);
+    const memoryCache = createServerMemoryCache();
+    let deleted = false;
+
+    const postDetailLoader = serverLoader(
+      async () => {
+        if (deleted) {
+          return notFound();
+        }
+        return { id: '42', title: 'Alive' };
+      },
+      {
+        id: 'postDetailControlLoader',
+        scope: 'public',
+        cacheTag: () => [postTag('42')],
+      },
+    );
+
+    const deletePostAction = serverAction(
+      async () => {
+        deleted = true;
+        invalidate(postTag('42'));
+        return { deleted: true };
+      },
+      { id: 'deletePostControlAction' },
+    );
+
+    const req = new Request('https://example.com/_reknew/action/deletePostControlAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        args: {},
+        activeLoaders: [{ loaderId: 'postDetailControlLoader', args: {} }],
+      }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { deletePostControlAction: deletePostAction },
+      loaders: { postDetailControlLoader: postDetailLoader },
+      memoryCache,
+    });
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.actionResult).toEqual({ deleted: true });
+    expect(json.updatedLoaders['postDetailControlLoader:{}']).toBeUndefined();
+    expect(await memoryCache.get('postDetailControlLoader:{}')).toBeNull();
+  });
+
+  it('returns 400 Bad Request for null or non-object payloads and non-array activeLoaders', async () => {
+    const noopAction = serverAction(async () => ({ ok: true }), { id: 'noopValidationAction' });
+
+    const nullRes = await handleAction(
+      new Request('https://example.com/_reknew/action/noopValidationAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: 'null',
+      }),
+      { actions: { noopValidationAction: noopAction } },
+    );
+    expect(nullRes.status).toBe(400);
+
+    const invalidLoadersRes = await handleAction(
+      new Request('https://example.com/_reknew/action/noopValidationAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {}, activeLoaders: 'invalid' }),
+      }),
+      { actions: { noopValidationAction: noopAction } },
+    );
+    expect(invalidLoadersRes.status).toBe(400);
+  });
 });
