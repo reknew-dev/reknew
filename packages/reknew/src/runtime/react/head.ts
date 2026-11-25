@@ -9,6 +9,15 @@ export function escapeHtml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const VALID_ATTR_NAME_REGEX = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
+
+function formatAttributes(item: Record<string, string | undefined>): string {
+  return Object.entries(item)
+    .filter(([k, v]) => v !== undefined && VALID_ATTR_NAME_REGEX.test(k))
+    .map(([k, v]) => `${k}="${escapeHtml(v as string)}"`)
+    .join(' ');
+}
+
 export function renderHeadElements(metadata: HeadMetadata): string {
   const parts: string[] = [];
 
@@ -18,21 +27,19 @@ export function renderHeadElements(metadata: HeadMetadata): string {
 
   if (metadata.meta) {
     for (const item of metadata.meta) {
-      const attrs = Object.entries(item)
-        .filter(([, v]) => v !== undefined)
-        .map(([k, v]) => `${k}="${escapeHtml(v as string)}"`)
-        .join(' ');
-      parts.push(`<meta ${attrs}/>`);
+      const attrs = formatAttributes(item);
+      if (attrs) {
+        parts.push(`<meta ${attrs}/>`);
+      }
     }
   }
 
   if (metadata.links) {
     for (const item of metadata.links) {
-      const attrs = Object.entries(item)
-        .filter(([, v]) => v !== undefined)
-        .map(([k, v]) => `${k}="${escapeHtml(v as string)}"`)
-        .join(' ');
-      parts.push(`<link ${attrs}/>`);
+      const attrs = formatAttributes(item);
+      if (attrs) {
+        parts.push(`<link ${attrs}/>`);
+      }
     }
   }
 

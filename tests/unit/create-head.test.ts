@@ -144,4 +144,36 @@ describe('createHead and renderHeadElements', () => {
     expect(html).toContain('content="&quot;&gt;&lt;script&gt;attack()&lt;/script&gt;"');
     expect(html).toContain('href="https://example.com?a=1&amp;b=2"');
   });
+
+  it('filters out invalid HTML attribute names in meta and links while preserving valid ones', () => {
+    const metadata = {
+      meta: [
+        {
+          name: 'description',
+          'onload=alert(1) x': 'evil',
+          '"><script>': 'evil',
+          '123bad': 'evil',
+          content: 'safe',
+        },
+      ],
+      links: [
+        {
+          rel: 'canonical',
+          'bad attr': 'evil',
+          'data-href-lang': 'en-US',
+          href: 'https://example.com',
+        },
+      ],
+    };
+
+    const html = renderHeadElements(metadata);
+    expect(html).toContain('<meta name="description" content="safe"/>');
+    expect(html).toContain(
+      '<link rel="canonical" data-href-lang="en-US" href="https://example.com"/>',
+    );
+    expect(html).not.toContain('onload');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('123bad');
+    expect(html).not.toContain('bad attr');
+  });
 });

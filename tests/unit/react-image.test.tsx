@@ -1,6 +1,8 @@
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { createRef } from 'react';
 import * as reactDom from 'react-dom';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Image } from '../../packages/reknew/src/runtime/react/image';
 
@@ -125,5 +127,39 @@ describe('<Image> component', () => {
       fireEvent.load(img);
     }
     expect(img?.style.backgroundImage).toBe('');
+  });
+
+  it('hydrates without mismatch when placeholder="reuse" and applies backgroundImage only after mount', async () => {
+    const mockEntries: Partial<PerformanceResourceTiming>[] = [{ name: '/images/hero.jpg?w=80' }];
+    vi.spyOn(window.performance, 'getEntriesByType').mockReturnValue(
+      mockEntries as PerformanceEntryList,
+    );
+
+    const ssrHtml = renderToString(
+      <Image src="/images/hero.jpg?w=1200" alt="Hero" placeholder="reuse" />,
+    );
+    expect(ssrHtml).not.toContain('background-image');
+
+    const container = document.createElement('div');
+    container.innerHTML = ssrHtml;
+    document.body.appendChild(container);
+
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    try {
+      await act(async () => {
+        root = hydrateRoot(
+          container,
+          <Image src="/images/hero.jpg?w=1200" alt="Hero" placeholder="reuse" />,
+        );
+      });
+
+      const img = container.querySelector('img');
+      expect(img?.style.backgroundImage).toContain('/images/hero.jpg?w=80');
+    } finally {
+      await act(async () => {
+        root?.unmount();
+      });
+      container.remove();
+    }
   });
 });
