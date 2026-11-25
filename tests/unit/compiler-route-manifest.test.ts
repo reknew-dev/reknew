@@ -263,4 +263,79 @@ export default function CatalogPage() {
     expect(filterCalls).toHaveLength(1);
     expect(filterCalls[0]?.literalArgs).toEqual({ b: 2, a: 1 });
   });
+
+  it('deduplicates identical loaders imported under different aliases across layout and page by loaderId', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src', 'entities');
+    mkdirSync(join(appDir, 'feed'), { recursive: true });
+    mkdirSync(srcDir, { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'feed.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+const feedLoader = serverLoader(async () => ({ items: [] }), {
+  id: 'loader_feed_shared',
+  scope: 'public',
+});
+export { feedLoader };
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'feed', 'layout.tsx'),
+      `
+import { feedLoader as layoutFeedLoader } from '../../src/entities/feed.server';
+export default function FeedLayout({ children }: { children: React.ReactNode }) {
+  const data = layoutFeedLoader.read({});
+  return <div>{data.items.length}{children}</div>;
+}
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'feed', 'page.tsx'),
+      `
+import { feedLoader as pageFeedLoader } from '../../src/entities/feed.server';
+export default function FeedPage() {
+  const data = pageFeedLoader.read({});
+  return <main>{data.items.length}</main>;
+}
+`,
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const feedRoute = manifest.routes.find((r) => r.path === '/feed');
+    expect(feedRoute).toBeDefined();
+    expect(feedRoute?.hoistedLoaders).toHaveLength(1);
+    expect(feedRoute?.hoistedLoaders[0]?.loaderId).toBe('loader_feed_shared');
+  });
+
+  it('resolves deterministic loaderId and private scope for loaders declared directly inside the route file', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'account'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'account', 'page.tsx'),
+      `
+import { serverLoader } from 'reknew';
+export const accountSecretLoader = serverLoader(async () => ({ secret: 'ok' }), {
+  scope: 'private',
+  staleTime: 15000,
+});
+export default function AccountPage() {
+  const data = accountSecretLoader.read({});
+  return <div>{data.secret}</div>;
+}
+`,
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const accountRoute = manifest.routes.find((r) => r.path === '/account');
+    expect(accountRoute).toBeDefined();
+    expect(accountRoute?.hoistedLoaders).toHaveLength(1);
+    expect(accountRoute?.hoistedLoaders[0]?.scope).toBe('private');
+    expect(accountRoute?.hoistedLoaders[0]?.staleTime).toBe(15000);
+    expect(accountRoute?.hoistedLoaders[0]?.loaderId).toMatch(/^loader_accountSecretLoader_/);
+  });
 });

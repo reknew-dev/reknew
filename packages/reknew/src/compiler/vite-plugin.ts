@@ -531,7 +531,9 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           const allLoaders = effectiveGetAllLoaders();
           for (const hoisted of matchedEntry.hoistedLoaders) {
             let foundLoader: AnyServerLoader | undefined;
-            if (pageMod[hoisted.loaderName]) {
+            if (hoisted.loaderId && allLoaders.has(hoisted.loaderId)) {
+              foundLoader = allLoaders.get(hoisted.loaderId);
+            } else if (pageMod[hoisted.loaderName]) {
               foundLoader = pageMod[hoisted.loaderName] as AnyServerLoader;
             } else {
               for (const [id, loader] of allLoaders) {
