@@ -2,7 +2,11 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { scanRouteTree } from '../../packages/reknew/src/compiler/manifest-generator';
+import {
+  generateRouteManifest,
+  matchRoute,
+  scanRouteTree,
+} from '../../packages/reknew/src/compiler/manifest-generator';
 
 describe('Route scanner (app/ exclusively)', () => {
   let tempDir: string;
@@ -100,5 +104,46 @@ describe('Route scanner (app/ exclusively)', () => {
 
     const about = routes.find((r) => r.path === '/about');
     expect(about?.pageFile).toBe('app/(marketing)/about/page.tsx');
+  });
+
+  it('sorts routes segment-by-segment (static > dynamic > catch-all) so /posts/:id precedes /:a/settings', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'posts', 'settings'), { recursive: true });
+    mkdirSync(join(appDir, 'posts', '[id]'), { recursive: true });
+    mkdirSync(join(appDir, '[a]', 'settings'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'posts', 'settings', 'page.tsx'),
+      'export default function PostsSettings() {}',
+    );
+    writeFileSync(
+      join(appDir, 'posts', '[id]', 'page.tsx'),
+      'export default function PostDetail() {}',
+    );
+    writeFileSync(
+      join(appDir, '[a]', 'settings', 'page.tsx'),
+      'export default function DynamicSettings() {}',
+    );
+
+    const routes = scanRouteTree(appDir, tempDir);
+    expect(routes.map((r) => r.path)).toEqual(['/posts/settings', '/posts/:id', '/:a/settings']);
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    expect(matchRoute(manifest, '/posts/settings')?.route.path).toBe('/posts/settings');
+    expect(matchRoute(manifest, '/posts/1')?.route.path).toBe('/posts/:id');
+    expect(matchRoute(manifest, '/users/settings')?.route.path).toBe('/:a/settings');
+  });
+
+  it('escapes regex metacharacters in static segments so dots do not act as wildcards', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'api', 'v1.0', 'status'), { recursive: true });
+    writeFileSync(
+      join(appDir, 'api', 'v1.0', 'status', 'page.tsx'),
+      'export default function ApiStatus() {}',
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    expect(matchRoute(manifest, '/api/v1.0/status')?.route.path).toBe('/api/v1.0/status');
+    expect(matchRoute(manifest, '/api/v1X0/status')).toBeNull();
   });
 });

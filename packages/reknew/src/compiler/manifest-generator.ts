@@ -33,18 +33,45 @@ function normalizeRelativePath(projectRoot: string, filePath: string): string {
   return rel.replace(/\\/g, '/');
 }
 
+function getSegmentRank(segment: string): number {
+  if (segment.startsWith('*')) {
+    return 2;
+  }
+  if (segment.startsWith(':')) {
+    return 1;
+  }
+  return 0;
+}
+
 function sortRoutes(routes: RouteRecord[]): RouteRecord[] {
   return [...routes].sort((a, b) => {
     if (a.path === '/' && b.path !== '/') return -1;
     if (b.path === '/' && a.path !== '/') return 1;
 
+    const aSegs = a.path.split('/').filter(Boolean);
+    const bSegs = b.path.split('/').filter(Boolean);
+    const minLen = Math.min(aSegs.length, bSegs.length);
+
+    for (let i = 0; i < minLen; i++) {
+      const segA = aSegs[i] ?? '';
+      const segB = bSegs[i] ?? '';
+      const rankA = getSegmentRank(segA);
+      const rankB = getSegmentRank(segB);
+      if (rankA !== rankB) {
+        return rankA - rankB;
+      }
+      if (rankA === 0 && segA !== segB) {
+        return segA.localeCompare(segB);
+      }
+    }
+
     const aCatchAll = a.isCatchAll ? 1 : 0;
     const bCatchAll = b.isCatchAll ? 1 : 0;
     if (aCatchAll !== bCatchAll) return aCatchAll - bCatchAll;
 
-    const aParamCount = a.paramNames.length;
-    const bParamCount = b.paramNames.length;
-    if (aParamCount !== bParamCount) return aParamCount - bParamCount;
+    if (aSegs.length !== bSegs.length) {
+      return aSegs.length - bSegs.length;
+    }
 
     return a.path.localeCompare(b.path);
   });
@@ -852,21 +879,27 @@ export interface RouteMatchResult {
   params: Record<string, string>;
 }
 
+function escapeRegexSegment(segment: string): string {
+  return segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function pathToRegex(path: string, paramNames: string[]): string {
   if (path === '/') {
     return '^/?$';
   }
 
-  let pattern = path;
-  for (const param of paramNames) {
-    if (pattern.includes(`/*${param}`)) {
-      pattern = pattern.replace(`/*${param}`, '/(.+)');
-    } else if (pattern.includes(`/:${param}`)) {
-      pattern = pattern.replace(`/:${param}`, '/([^/]+)');
+  const segments = path.split('/').filter(Boolean);
+  const regexSegments = segments.map((segment) => {
+    if (segment.startsWith('*') && paramNames.includes(segment.slice(1))) {
+      return '(.+)';
     }
-  }
+    if (segment.startsWith(':') && paramNames.includes(segment.slice(1))) {
+      return '([^/]+)';
+    }
+    return escapeRegexSegment(segment);
+  });
 
-  return `^${pattern}/?$`;
+  return `^/${regexSegments.join('/')}/?$`;
 }
 
 const RESOLVE_CANDIDATE_EXTS = [
