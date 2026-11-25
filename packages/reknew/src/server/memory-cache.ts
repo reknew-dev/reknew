@@ -3,6 +3,7 @@ import type { CacheKey, ServerCacheEntry, ServerCacheStoreAdapter } from '../typ
 export interface ServerMemoryCacheOptions {
   maxMemoryBytes?: number;
   storeAdapter?: ServerCacheStoreAdapter;
+  enableLocalCache?: boolean;
 }
 
 export interface ServerMemoryCache {
@@ -31,6 +32,7 @@ function estimateByteSize(entry: ServerCacheEntry): number {
 export function createServerMemoryCache(options?: ServerMemoryCacheOptions): ServerMemoryCache {
   const maxBytes = options?.maxMemoryBytes ?? DEFAULT_MAX_MEMORY_BYTES;
   const storeAdapter = options?.storeAdapter;
+  const useLocalCache = options?.enableLocalCache ?? !storeAdapter;
 
   const entries = new Map<CacheKey, InternalEntry>();
   const tagToKeys = new Map<string, Set<CacheKey>>();
@@ -93,16 +95,18 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   async function get(key: CacheKey): Promise<ServerCacheEntry | null> {
-    const internal = entries.get(key);
     const now = Date.now();
 
-    if (internal) {
-      if (now >= internal.entry.createdAt + internal.entry.ttlMs) {
-        deleteMemoryEntry(key);
-      } else {
-        entries.delete(key);
-        entries.set(key, internal);
-        return internal.entry;
+    if (useLocalCache) {
+      const internal = entries.get(key);
+      if (internal) {
+        if (now >= internal.entry.createdAt + internal.entry.ttlMs) {
+          deleteMemoryEntry(key);
+        } else {
+          entries.delete(key);
+          entries.set(key, internal);
+          return internal.entry;
+        }
       }
     }
 
@@ -110,7 +114,9 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
       const adapterEntry = await storeAdapter.get(key);
       if (adapterEntry) {
         if (now < adapterEntry.createdAt + adapterEntry.ttlMs) {
-          setMemoryEntry(key, adapterEntry);
+          if (useLocalCache) {
+            setMemoryEntry(key, adapterEntry);
+          }
           return adapterEntry;
         }
       }
@@ -120,32 +126,38 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   async function set(key: CacheKey, entry: ServerCacheEntry): Promise<void> {
-    setMemoryEntry(key, entry);
+    if (useLocalCache) {
+      setMemoryEntry(key, entry);
+    }
     if (storeAdapter) {
       await storeAdapter.set(key, entry);
     }
   }
 
   async function remove(key: CacheKey): Promise<void> {
-    deleteMemoryEntry(key);
+    if (useLocalCache) {
+      deleteMemoryEntry(key);
+    }
     if (storeAdapter) {
       await storeAdapter.delete(key);
     }
   }
 
   async function invalidateTags(tags: string[]): Promise<void> {
-    const keysToDelete = new Set<CacheKey>();
-    for (const tag of tags) {
-      const matched = tagToKeys.get(tag);
-      if (matched) {
-        for (const k of matched) {
-          keysToDelete.add(k);
+    if (useLocalCache) {
+      const keysToDelete = new Set<CacheKey>();
+      for (const tag of tags) {
+        const matched = tagToKeys.get(tag);
+        if (matched) {
+          for (const k of matched) {
+            keysToDelete.add(k);
+          }
         }
       }
-    }
 
-    for (const key of keysToDelete) {
-      deleteMemoryEntry(key);
+      for (const key of keysToDelete) {
+        deleteMemoryEntry(key);
+      }
     }
 
     if (storeAdapter) {
