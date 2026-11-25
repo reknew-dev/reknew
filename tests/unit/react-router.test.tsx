@@ -1,13 +1,18 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React, { type ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { loadedChunks } from '../../packages/reknew/src/runtime/react/client-telemetry';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
+import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import { RouterRoot, useParams, useRouter } from '../../packages/reknew/src/runtime/react/router';
+import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import type {
+  AnyServerLoader,
   NotFoundEnvelope,
   RedirectEnvelope,
   RouteManifest,
+  ServerLoader,
 } from '../../packages/reknew/src/types';
 import { allowExpectedError } from '../setup-integrity-gate';
 
@@ -137,6 +142,53 @@ function NestedSettingsPage() {
 function SlowPage() {
   const value = activeSuspensePromise ? React.use(activeSuspensePromise) : 'Done';
   return <div data-testid="slow-page">{value}</div>;
+}
+
+const csrRedirectLoaderProxy = __createLoaderProxy<Record<string, never>, unknown>(
+  'csrRedirectLoader',
+  { scope: 'private' },
+);
+const csrNotFoundLoaderProxy = __createLoaderProxy<Record<string, never>, unknown>(
+  'csrNotFoundLoader',
+  { scope: 'public' },
+);
+
+function CsrRedirectPage() {
+  csrRedirectLoaderProxy.read({});
+  return <div data-testid="csr-redirect-page">Should not render</div>;
+}
+
+function CsrNotFoundPage() {
+  csrNotFoundLoaderProxy.read({});
+  return <div data-testid="csr-notfound-page">Should not render</div>;
+}
+
+const homeLoaderProxy = __createLoaderProxy<Record<string, never>, unknown>('homeLoader', {
+  scope: 'public',
+});
+const cartLoaderProxy = __createLoaderProxy<Record<string, never>, unknown>('cartLoader', {
+  scope: 'private',
+});
+const asyncHeadLoaderProxy = __createLoaderProxy<{ postId: string }, { title: string }>(
+  'asyncHeadLoader',
+  { scope: 'public' },
+);
+
+function LayoutThrowingRedirect(_props: { children?: ReactNode }): ReactNode {
+  throw redirectEnvelope;
+}
+
+function LayoutThrowingError(_props: { children?: ReactNode }): ReactNode {
+  throw new Error('Layout boom');
+}
+
+function CustomErrorFallback({ error }: { error: unknown; reset: () => void }) {
+  return <div data-testid="custom-error">{String(error)}</div>;
+}
+
+function AsyncHeadPostPage({ params }: { params: { postId: string } }) {
+  const post = asyncHeadLoaderProxy.read({ postId: params.postId });
+  return <div data-testid="async-head-page">{post.title}</div>;
 }
 
 const mockManifest: RouteManifest = {
@@ -465,5 +517,363 @@ describe('RouterRoot & hooks', () => {
     expect(screen.getByTestId('settings-page')).not.toBeNull();
     expect(nestedOuterMounts).toBe(1);
     expect(nestedInnerMounts).toBe(1);
+  });
+
+  it('throws async redirect envelope resolved via DataCache during CSR navigation and redirects automatically', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect|notFound/);
+    let resolveFetch!: (val: { status: number; data: unknown }) => void;
+    const cache = createDataCache({
+      fetcher: () =>
+        new Promise<{ status: number; data: unknown }>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+
+    const csrManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/protected" />,
+          };
+        }
+        if (pathname === '/protected') {
+          return {
+            id: 'protected',
+            pattern: '^/protected$',
+            params: {},
+            component: CsrRedirectPage,
+          };
+        }
+        return mockManifest.match(pathname);
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={csrManifest} initialPath="/" />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    await act(async () => {
+      resolveFetch({
+        status: 200,
+        data: { $type: 'redirect', location: '/users/redirected-user', status: 302 },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('profile-page').textContent).toBe('User: redirected-user');
+    expect(screen.queryByTestId('csr-redirect-page')).toBeNull();
+  });
+
+  it('throws async notFound envelope resolved via DataCache during CSR navigation and renders NotFound UI', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect|notFound/);
+    let resolveFetch!: (val: { status: number; data: unknown }) => void;
+    const cache = createDataCache({
+      fetcher: () =>
+        new Promise<{ status: number; data: unknown }>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+
+    const csrManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/missing-article" />,
+          };
+        }
+        if (pathname === '/missing-article') {
+          return {
+            id: 'missing-article',
+            pattern: '^/missing-article$',
+            params: {},
+            component: CsrNotFoundPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={csrManifest} initialPath="/" notFoundComponent={TestNotFound} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    await act(async () => {
+      resolveFetch({
+        status: 200,
+        data: { $type: 'notFound' },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('not-found-view').textContent).toBe('404 Custom Not Found');
+    expect(screen.queryByTestId('csr-notfound-page')).toBeNull();
+  });
+
+  it('throws pre-resolved notFound envelope already stored in DataCache without rendering page body', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect|notFound/);
+    const cache = createDataCache();
+    cache.setData(csrNotFoundLoaderProxy, {}, { $type: 'notFound' });
+
+    const csrManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/missing-article" />,
+          };
+        }
+        if (pathname === '/missing-article') {
+          return {
+            id: 'missing-article',
+            pattern: '^/missing-article$',
+            params: {},
+            component: CsrNotFoundPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={csrManifest} initialPath="/" notFoundComponent={TestNotFound} />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    expect(screen.getByTestId('not-found-view').textContent).toBe('404 Custom Not Found');
+    expect(screen.queryByTestId('csr-notfound-page')).toBeNull();
+  });
+
+  it('updates popstate layout chunk filtering, CSR telemetry, and hoisted keys while preserving shared layout mounts', async () => {
+    persistentMountCount = 0;
+    persistentUnmountCount = 0;
+    loadedChunks.clear();
+    const cache = createDataCache();
+
+    const popstateManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/?$',
+            params: {},
+            component: PersistentHomePage,
+            layout: PersistentRootLayout,
+            chunks: ['PersistentRootLayout', 'HomePage'],
+            layoutChunks: ['PersistentRootLayout'],
+            loaders: [homeLoaderProxy as unknown as AnyServerLoader],
+          };
+        }
+        if (pathname === '/cart') {
+          return {
+            id: 'cart',
+            pattern: '^/cart/?$',
+            params: {},
+            component: PersistentCartPage,
+            layout: PersistentRootLayout,
+            chunks: ['PersistentRootLayout', 'CartPage'],
+            layoutChunks: ['PersistentRootLayout'],
+            loaders: [cartLoaderProxy as unknown as AnyServerLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={popstateManifest} initialPath="/" />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByTestId('home-view')).not.toBeNull();
+    expect(persistentMountCount).toBe(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('go-cart'));
+    });
+
+    expect(screen.getByTestId('cart-view')).not.toBeNull();
+    expect(persistentMountCount).toBe(1);
+    expect(persistentUnmountCount).toBe(0);
+
+    fetchSpy.mockClear();
+
+    await act(async () => {
+      window.history.replaceState(null, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    expect(screen.getByTestId('home-view')).not.toBeNull();
+    expect(persistentMountCount).toBe(1);
+    expect(persistentUnmountCount).toBe(0);
+
+    const debugBodies = fetchSpy.mock.calls
+      .filter((call) => call[0] === '/_reknew/debug')
+      .map((call) => JSON.parse((call[1]?.body as string) ?? '{}'));
+    const csrBackEvent = debugBodies.find((ev) => ev.type === 'CSR' && ev.path === '/');
+    expect(csrBackEvent).toBeDefined();
+    const reportedChunks = (csrBackEvent.chunks ?? []).flatMap((g: { names: string[] }) => g.names);
+    expect(reportedChunks).toContain('HomePage');
+    expect(reportedChunks).not.toContain('PersistentRootLayout');
+
+    expect(cache.isHoistedKey?.(cache.getMemoizedKey('homeLoader', {}))).toBe(true);
+    expect(cache.isHoistedKey?.(cache.getMemoizedKey('cartLoader', {}))).toBe(false);
+
+    fetchSpy.mockRestore();
+  });
+
+  it('catches layout redirects and errors in outer boundary and recovers cleanly on subsequent navigation', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|Layout boom|redirect/);
+
+    const layoutManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/guarded-layout') {
+          return {
+            id: 'guarded',
+            pattern: '^/guarded-layout$',
+            params: {},
+            component: () => <div>Inner</div>,
+            layout: LayoutThrowingRedirect,
+          };
+        }
+        if (pathname === '/broken-layout') {
+          return {
+            id: 'broken',
+            pattern: '^/broken-layout$',
+            params: {},
+            component: () => <div>Inner</div>,
+            layout: LayoutThrowingError,
+          };
+        }
+        return mockManifest.match(pathname);
+      },
+    };
+
+    const { unmount } = render(
+      <RouterRoot manifest={layoutManifest} initialPath="/guarded-layout" />,
+    );
+    expect(screen.getByTestId('profile-page').textContent).toBe('User: redirected-user');
+    unmount();
+
+    render(
+      <RouterRoot
+        manifest={layoutManifest}
+        initialPath="/broken-layout"
+        errorComponent={CustomErrorFallback}
+      >
+        <TestNavButton to="/" />
+      </RouterRoot>,
+    );
+
+    expect(screen.getByTestId('custom-error').textContent).toContain('Error: Layout boom');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    expect(screen.getByTestId('home-page').textContent).toBe('Home Page');
+  });
+
+  it('subscribes to async head.loader updates and updates document.title once resolved during CSR navigation', async () => {
+    let resolveHeadFetch!: (val: { status: number; data: { title: string } }) => void;
+    const cache = createDataCache({
+      fetcher: () =>
+        new Promise<{ status: number; data: { title: string } }>((resolve) => {
+          resolveHeadFetch = resolve;
+        }),
+    });
+
+    const headDef = createHead(
+      asyncHeadLoaderProxy as unknown as ServerLoader<{ postId: string }, { title: string }>,
+      ({ params }) => ({ postId: params.postId }),
+      ({ data }) => ({
+        title: `${data.title} | Reknew`,
+      }),
+    );
+
+    const asyncHeadManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {} as Record<string, string>,
+            component: () => <TestNavButton to="/async-posts/99" />,
+          };
+        }
+        const m = pathname.match(/^\/async-posts\/([^/]+)$/);
+        if (m?.[1]) {
+          return {
+            id: 'async-post',
+            pattern: '^/async-posts/([^/]+)$',
+            params: { postId: m[1] },
+            component: AsyncHeadPostPage,
+            head: headDef,
+          };
+        }
+        return null;
+      },
+    };
+
+    document.title = 'Initial Title';
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={asyncHeadManifest} initialPath="/" />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    expect(document.title).toBe('Initial Title');
+
+    await act(async () => {
+      resolveHeadFetch({
+        status: 200,
+        data: { title: 'Streaming Architecture' },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('async-head-page').textContent).toBe('Streaming Architecture');
+    expect(document.title).toBe('Streaming Architecture | Reknew');
   });
 });

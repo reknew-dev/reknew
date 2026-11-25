@@ -442,7 +442,14 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
             headLoaderData = entry.data;
             const cacheKey = `${loader.id}:${canonicalJson(args)}`;
-            publicCache[cacheKey] = { data: entry.data, scope: 'public' };
+            publicCache[cacheKey] = {
+              data: entry.data,
+              etag: entry.etag,
+              tags: entry.tags,
+              scope: 'public',
+              serverStaleTime: entry.serverStaleTime,
+              staleTime: entry.staleTime,
+            };
 
             for (const tag of entry.tags) {
               publicTags.push(tag);
@@ -781,7 +788,14 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
             headLoaderData = entry.data;
             const cacheKey = `${loader.id}:${canonicalJson(args)}`;
-            initialCache[cacheKey] = { data: entry.data, scope: 'public' };
+            initialCache[cacheKey] = {
+              data: entry.data,
+              etag: entry.etag,
+              tags: entry.tags,
+              scope: 'public',
+              serverStaleTime: entry.serverStaleTime,
+              staleTime: entry.staleTime,
+            };
 
             for (const tag of entry.tags) {
               allTags.push(tag);
@@ -811,19 +825,27 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const normalizedHeadData = normalizeLoaderData(result);
             headLoaderData = normalizedHeadData;
             const cacheKey = `${loader.id}:${canonicalJson(args)}`;
-            initialCache[cacheKey] = { data: normalizedHeadData, scope: 'private' };
-
-            if (loader.options?.cacheTag && args !== undefined) {
-              const t = loader.options.cacheTag(args);
-              if (Array.isArray(t)) {
-                for (const tag of t) {
-                  allTags.push(tag);
-                }
-              }
-            }
-            const headStale =
+            const headJsonStr = canonicalJson(normalizedHeadData);
+            const headEtag = generateWeakEtag(headJsonStr);
+            const headTagsRaw = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+            const headTags = Array.isArray(headTagsRaw) ? headTagsRaw : [];
+            const headServerStaleTime =
               loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
-            allStaleTimes.push(headStale);
+            const headStaleTime = loader.options?.staleTime ?? 0;
+
+            initialCache[cacheKey] = {
+              data: normalizedHeadData,
+              etag: headEtag,
+              tags: headTags,
+              scope: 'private',
+              serverStaleTime: headServerStaleTime,
+              staleTime: headStaleTime,
+            };
+
+            for (const tag of headTags) {
+              allTags.push(tag);
+            }
+            allStaleTimes.push(headServerStaleTime);
           }
         }
 

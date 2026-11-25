@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handlePublicLoader } from '../../packages/reknew/src/server/handlers/public-loader';
-import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import {
+  createTag,
+  notFound,
+  redirect,
+  serverLoader,
+} from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import { createRevisionToken } from '../../packages/reknew/src/server/revision-token';
 import type { Schema } from '../../packages/reknew/src/types';
@@ -413,5 +418,92 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
 
     expect(hit304Res.status).toBe(304);
     expect(Number(hit304Res.headers.get('age'))).toBeGreaterThanOrEqual(119);
+  });
+
+  it('skips memoryCache writes and enforces private no-store when public loader returns redirect()', async () => {
+    const memoryCache = createServerMemoryCache();
+    let execCount = 0;
+
+    const redirectPublicLoader = serverLoader(
+      async ({ id }: { id: string }) => {
+        execCount += 1;
+        return redirect(`/login?from=${id}`, 302);
+      },
+      {
+        id: 'redirectPublicLoader',
+        scope: 'public',
+        schema: postSchema,
+        serverStaleTime: 300_000,
+      },
+    );
+
+    const req1 = new Request(
+      `https://example.com/_reknew/loader/redirectPublicLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p_redir' }))}`,
+    );
+    const res1 = await handlePublicLoader(req1, {
+      loaders: { redirectPublicLoader },
+      memoryCache,
+    });
+
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('cache-control')).toBe('private, no-store');
+    expect(res1.headers.get('age')).toBeNull();
+    const json1 = await res1.json();
+    expect(json1.data).toEqual({
+      $type: 'redirect',
+      location: '/login?from=p_redir',
+      status: 302,
+    });
+    expect(json1.serverStaleTime).toBe(0);
+    expect(memoryCache.getEntryCount()).toBe(0);
+
+    const req2 = new Request(
+      `https://example.com/_reknew/loader/redirectPublicLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p_redir' }))}`,
+    );
+    const res2 = await handlePublicLoader(req2, {
+      loaders: { redirectPublicLoader },
+      memoryCache,
+    });
+
+    expect(res2.status).toBe(200);
+    expect(execCount).toBe(2);
+    expect(memoryCache.getEntryCount()).toBe(0);
+  });
+
+  it('skips memoryCache writes, uses private no-store, and avoids 304 for public loader notFound()', async () => {
+    const memoryCache = createServerMemoryCache();
+
+    const notFoundPublicLoader = serverLoader(async () => notFound(), {
+      id: 'notFoundPublicLoader',
+      scope: 'public',
+      serverStaleTime: 300_000,
+    });
+
+    const req1 = new Request('https://example.com/_reknew/loader/notFoundPublicLoader?args={}');
+    const res1 = await handlePublicLoader(req1, {
+      loaders: { notFoundPublicLoader },
+      memoryCache,
+    });
+
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('cache-control')).toBe('private, no-store');
+    const etag = res1.headers.get('etag') ?? '';
+    expect(etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
+    const json1 = await res1.json();
+    expect(json1.data).toEqual({ $type: 'notFound' });
+    expect(json1.serverStaleTime).toBe(0);
+    expect(memoryCache.getEntryCount()).toBe(0);
+
+    const req2 = new Request('https://example.com/_reknew/loader/notFoundPublicLoader?args={}', {
+      headers: { 'If-None-Match': etag },
+    });
+    const res2 = await handlePublicLoader(req2, {
+      loaders: { notFoundPublicLoader },
+      memoryCache,
+    });
+
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get('cache-control')).toBe('private, no-store');
+    expect(memoryCache.getEntryCount()).toBe(0);
   });
 });

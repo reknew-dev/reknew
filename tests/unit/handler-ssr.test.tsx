@@ -3,7 +3,7 @@ import { Suspense } from 'react';
 import { describe, expect, it } from 'vitest';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
-import { redirect, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { createTag, redirect, serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { RouteManifest } from '../../packages/reknew/src/types';
 
@@ -394,5 +394,160 @@ describe('handleSsr streaming SSR handler', () => {
     const hitCacheJson = JSON.parse(hitCacheMatch?.[1] ?? '{}');
     expect(hitCacheJson.userScope).toBeUndefined();
     expect(hitCacheJson.buildId).toBe('build_static_1');
+  });
+
+  it('preserves etag, tags, scope, staleTime, and serverStaleTime for public and private head.loader entries in standard SSR #__REKNEW_CACHE__', async () => {
+    const metaPostTag = createTag((slug: string) => `head-post:${slug}`);
+    const profileTag = createTag(() => 'head-profile');
+
+    const headOnlyPublicLoader = serverLoader(
+      async ({ slug }: { slug: string }) => ({ title: `Public Meta ${slug}` }),
+      {
+        id: 'headOnlyPublicLoader',
+        scope: 'public',
+        staleTime: 15_000,
+        serverStaleTime: 120_000,
+        schema: { parse: (d) => d as { slug: string } },
+        cacheTag: ({ slug }: { slug: string }) => [metaPostTag(slug)],
+      },
+    );
+
+    const headOnlyPrivateLoader = serverLoader(async () => ({ badgeCount: 3 }), {
+      id: 'headOnlyPrivateLoader',
+      scope: 'private',
+      staleTime: 5_000,
+      cacheTag: () => [profileTag()],
+    });
+
+    const publicHeadDef = createHead(
+      headOnlyPublicLoader,
+      ({ params }) => ({ slug: params.slug ?? 'default' }),
+      ({ data }) => ({ title: data.title }),
+    );
+
+    const privateHeadDef = createHead(
+      headOnlyPrivateLoader,
+      () => ({}) as Record<string, never>,
+      ({ data }) => ({ title: `Alerts (${data.badgeCount})` }),
+    );
+
+    const headOnlyManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        const pubMatch = pathname.match(/^\/meta\/([^/]+)$/);
+        if (pubMatch?.[1]) {
+          return {
+            id: 'meta-public',
+            pattern: '^/meta/([^/]+)$',
+            params: { slug: pubMatch[1] },
+            component: () => <div>Public Meta Page</div>,
+            head: publicHeadDef,
+          };
+        }
+        if (pathname === '/alerts-head') {
+          return {
+            id: 'meta-private',
+            pattern: '^/alerts-head$',
+            params: {} as Record<string, string>,
+            component: () => <div>Private Head Page</div>,
+            head: privateHeadDef,
+          };
+        }
+        return null;
+      },
+    };
+
+    const pubRes = await handleSsr(new Request('https://example.com/meta/meta-1'), {
+      manifest: headOnlyManifest,
+    });
+    expect(pubRes.status).toBe(200);
+    const pubHtml = await pubRes.text();
+    const pubCacheMatch = pubHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const pubCacheJson = JSON.parse(pubCacheMatch?.[1] ?? '{}');
+    const pubHeadEntry = pubCacheJson['headOnlyPublicLoader:{"slug":"meta-1"}'];
+    expect(pubHeadEntry).toBeDefined();
+    expect(pubHeadEntry.data).toEqual({ title: 'Public Meta meta-1' });
+    expect(pubHeadEntry.etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
+    expect(pubHeadEntry.tags).toEqual(['head-post:meta-1']);
+    expect(pubHeadEntry.scope).toBe('public');
+    expect(pubHeadEntry.staleTime).toBe(15_000);
+    expect(pubHeadEntry.serverStaleTime).toBe(120_000);
+
+    const privRes = await handleSsr(new Request('https://example.com/alerts-head'), {
+      manifest: headOnlyManifest,
+    });
+    expect(privRes.status).toBe(200);
+    const privHtml = await privRes.text();
+    const privCacheMatch = privHtml.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const privCacheJson = JSON.parse(privCacheMatch?.[1] ?? '{}');
+    const privHeadEntry = privCacheJson['headOnlyPrivateLoader:{}'];
+    expect(privHeadEntry).toBeDefined();
+    expect(privHeadEntry.data).toEqual({ badgeCount: 3 });
+    expect(privHeadEntry.etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
+    expect(privHeadEntry.tags).toEqual(['head-profile']);
+    expect(privHeadEntry.scope).toBe('private');
+    expect(privHeadEntry.staleTime).toBe(5_000);
+  });
+
+  it('preserves full metadata for public head.loader in HYBRID PPR shell #__REKNEW_CACHE__', async () => {
+    const pprHeadTag = createTag(() => 'ppr-head');
+    const pprHeadLoader = serverLoader(async () => ({ seoTitle: 'PPR Shop' }), {
+      id: 'pprHeadOnlyLoader',
+      scope: 'public',
+      staleTime: 20_000,
+      serverStaleTime: 180_000,
+      cacheTag: () => [pprHeadTag()],
+    });
+    const pprPublicLoader = serverLoader(async () => ({ featured: true }), {
+      id: 'pprRoutePublicLoader',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+    const pprPrivateLoader = serverLoader(async () => ({ user: 'Bob' }), {
+      id: 'pprRoutePrivateLoader',
+      scope: 'private',
+    });
+
+    const pprHeadDef = createHead(
+      pprHeadLoader,
+      () => ({}) as Record<string, never>,
+      ({ data }) => ({ title: data.seoTitle }),
+    );
+
+    const pprManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/ppr-head-shop') {
+          return {
+            id: 'ppr-head-shop',
+            pattern: '^/ppr-head-shop$',
+            params: {} as Record<string, string>,
+            component: () => <div>PPR Shop</div>,
+            head: pprHeadDef,
+            loaders: [pprPublicLoader, pprPrivateLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const memoryCache = createServerMemoryCache();
+    const res = await handleSsr(new Request('https://example.com/ppr-head-shop'), {
+      manifest: pprManifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+    const html = await res.text();
+    const cacheMatch = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
+    const headEntry = cacheJson['pprHeadOnlyLoader:{}'];
+    expect(headEntry).toBeDefined();
+    expect(headEntry.data).toEqual({ seoTitle: 'PPR Shop' });
+    expect(headEntry.etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
+    expect(headEntry.tags).toEqual(['ppr-head']);
+    expect(headEntry.scope).toBe('public');
+    expect(headEntry.staleTime).toBe(20_000);
+    expect(headEntry.serverStaleTime).toBe(180_000);
   });
 });
