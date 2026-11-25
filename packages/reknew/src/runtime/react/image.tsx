@@ -1,5 +1,5 @@
 import type { CSSProperties, ImgHTMLAttributes, Ref, SyntheticEvent } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { preload } from 'react-dom';
 
 const DEFAULT_BREAKPOINTS = [384, 640, 750, 1080, 1200, 1920];
@@ -74,6 +74,15 @@ export function Image({
   ...restProps
 }: ImageProps) {
   const [isLoaded, setIsLoaded] = useState(false);
+  const [reusedSrc, setReusedSrc] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (placeholder !== 'reuse' || isLoaded) {
+      setReusedSrc(undefined);
+      return;
+    }
+    setReusedSrc(findReusedImageSource(src));
+  }, [placeholder, isLoaded, src]);
 
   let srcset: string | undefined;
 
@@ -99,15 +108,12 @@ export function Image({
   const computedFetchPriority = priority ? 'high' : undefined;
 
   let computedStyle = styleProp;
-  if (placeholder === 'reuse' && !isLoaded) {
-    const reusedSrc = findReusedImageSource(src);
-    if (reusedSrc) {
-      computedStyle = {
-        backgroundImage: `url("${reusedSrc}")`,
-        backgroundSize: 'cover',
-        ...styleProp,
-      };
-    }
+  if (placeholder === 'reuse' && !isLoaded && reusedSrc) {
+    computedStyle = {
+      backgroundImage: `url("${reusedSrc}")`,
+      backgroundSize: 'cover',
+      ...styleProp,
+    };
   }
 
   const handleLoad = (event: SyntheticEvent<HTMLImageElement>) => {
