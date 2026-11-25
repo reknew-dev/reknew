@@ -50,11 +50,15 @@ export function createBatchScheduler(
           const response = await fetcher(requestItems);
           const updated = response.updated ?? {};
           const notModified = new Set(response.notModified ?? []);
+          const errors = response.errors ?? {};
 
           for (const entry of chunk) {
             const key = `${entry.item.loaderId}:${canonicalJson(entry.item.args)}`;
+            const err = errors[key];
             const up = updated[key];
-            if (up !== undefined) {
+            if (err !== undefined) {
+              entry.reject(new Error(err.message));
+            } else if (up !== undefined) {
               entry.resolve({
                 data: up.data,
                 etag: up.etag,

@@ -165,4 +165,57 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('includes normalized request headers in ctx.fetch memoization key so Authorization/Accept headers do not collide', async () => {
+    const originalFetch = globalThis.fetch;
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get('authorization') ?? 'none';
+      return new Response(JSON.stringify({ auth }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const ctx = createRequestContext({
+        requestId: 'req_header_key',
+        currentScope: 'private',
+      });
+
+      await runWithRequestContext(ctx, async () => {
+        const resA1 = await ctx.fetch('https://api.example.com/profile', {
+          headers: { Authorization: 'Bearer token-a', Accept: 'application/json' },
+        });
+        const resB = await ctx.fetch('https://api.example.com/profile', {
+          headers: { Authorization: 'Bearer token-b', Accept: 'application/json' },
+        });
+        const resA2 = await ctx.fetch('https://api.example.com/profile', {
+          headers: { accept: 'application/json', authorization: 'Bearer token-a' },
+        });
+
+        expect(await resA1.json()).toEqual({ auth: 'Bearer token-a' });
+        expect(await resB.json()).toEqual({ auth: 'Bearer token-b' });
+        expect(await resA2.json()).toEqual({ auth: 'Bearer token-a' });
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('uses getActiveScope() when recording executed loaders in memoizeLoader', async () => {
+    const ctx = createRequestContext({
+      requestId: 'req_nested_scope',
+      currentScope: 'private',
+    });
+
+    await runWithRequestContext({ ...ctx, currentScope: 'public' }, async () => {
+      await ctx.memoizeLoader('pubLoader', { id: 1 }, async () => ({ ok: true }));
+    });
+
+    const executed = ctx.getExecutedLoaders?.() ?? [];
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.scope).toBe('public');
+  });
 });

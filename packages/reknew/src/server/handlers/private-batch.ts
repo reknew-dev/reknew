@@ -83,6 +83,7 @@ export async function handlePrivateBatch(
 
   const notModified: string[] = [];
   const updated: Record<string, { data: unknown; etag: string; tags: string[] }> = {};
+  const errors: Record<string, { message: string }> = {};
 
   await Promise.all(
     payload.loaders.map(async (item) => {
@@ -101,15 +102,21 @@ export async function handlePrivateBatch(
       }
 
       const key = `${loader.id}:${canonicalJson(validatedArgs)}`;
-      const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
-      const data = normalizeLoaderData(rawData);
-      const etag = generateWeakEtag(canonicalJson(data));
-      const tags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
+      try {
+        const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
+        const data = normalizeLoaderData(rawData);
+        const etag = generateWeakEtag(canonicalJson(data));
+        const tags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
 
-      if (item.etag && matchesIfNoneMatch(item.etag, etag)) {
-        notModified.push(key);
-      } else {
-        updated[key] = { data, etag, tags };
+        if (item.etag && matchesIfNoneMatch(item.etag, etag)) {
+          notModified.push(key);
+        } else {
+          updated[key] = { data, etag, tags };
+        }
+      } catch (err) {
+        errors[key] = {
+          message: err instanceof Error ? err.message : String(err),
+        };
       }
     }),
   );
@@ -126,6 +133,7 @@ export async function handlePrivateBatch(
     userScope,
     notModified,
     updated,
+    ...(Object.keys(errors).length > 0 ? { errors } : {}),
   });
 
   return new Response(responseBody, {

@@ -183,4 +183,47 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
     const res = await handlePrivateBatch(req, options);
     expect(res.headers.get('x-reload-required')).toBe('true');
   });
+
+  it('isolates individual loader failures into errors[key] while returning 200 OK for healthy loaders', async () => {
+    const failingLoader = serverLoader(
+      async () => {
+        throw new Error('Database timeout');
+      },
+      { id: 'failingLoader', scope: 'private' },
+    );
+
+    const req = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        loaders: [
+          { loaderId: 'profileLoader', args: {} },
+          { loaderId: 'failingLoader', args: {} },
+        ],
+      }),
+    });
+
+    const res = await handlePrivateBatch(req, {
+      ...options,
+      loaders: {
+        ...options.loaders,
+        failingLoader,
+      },
+    });
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.updated['profileLoader:{}']?.data).toEqual({
+      id: 'u1',
+      name: 'Alice',
+    });
+    expect(json.errors?.['failingLoader:{}']).toEqual({
+      message: 'Database timeout',
+    });
+  });
 });

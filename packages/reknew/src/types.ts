@@ -382,6 +382,7 @@ export interface BatchResponsePayload {
       tags?: string[];
     }
   >;
+  errors?: Record<string, { message: string }>;
 }
 
 /**

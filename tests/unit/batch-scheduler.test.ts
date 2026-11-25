@@ -82,4 +82,29 @@ describe('BatchScheduler', () => {
     await promise;
     warnSpy.mockRestore();
   });
+
+  it('rejects only entries present in response.errors while resolving healthy entries', async () => {
+    const fetcher = vi.fn().mockResolvedValue({
+      updated: {
+        'loaderA:{"id":"1"}': { data: { a: 1 } },
+      },
+      notModified: [],
+      errors: {
+        'loaderB:{"id":"2"}': { message: 'Loader B failed' },
+      },
+    });
+
+    const scheduler = createBatchScheduler(fetcher, { delayMs: 4 });
+
+    const p1 = scheduler.schedule({ loaderId: 'loaderA', args: { id: '1' } });
+    const p2 = scheduler.schedule({ loaderId: 'loaderB', args: { id: '2' } });
+
+    const p2Expectation = expect(p2).rejects.toThrow('Loader B failed');
+
+    vi.advanceTimersByTime(4);
+    await Promise.resolve();
+
+    expect(await p1).toEqual({ a: 1 });
+    await p2Expectation;
+  });
 });

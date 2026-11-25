@@ -173,4 +173,76 @@ describe('ServerMemoryCache and stampede coalescing', () => {
     await cache.invalidateTags(['ext']);
     expect(adapterInvalidateTags).toHaveBeenCalledWith(['ext']);
   });
+
+  it('bypasses local L1 cache by default when storeAdapter is provided to prevent stale reads across instances', async () => {
+    const store = new Map<string, ServerCacheEntry>();
+    const sharedAdapter: ServerCacheStoreAdapter = {
+      get: async (k) => store.get(k) ?? null,
+      set: async (k, e) => {
+        store.set(k, e);
+      },
+      delete: async (k) => {
+        store.delete(k);
+      },
+      invalidateTags: async (tags) => {
+        for (const [k, v] of store.entries()) {
+          if (v.tags.some((t) => tags.includes(t))) {
+            store.delete(k);
+          }
+        }
+      },
+    };
+
+    const instanceA = createServerMemoryCache({ storeAdapter: sharedAdapter });
+    const instanceB = createServerMemoryCache({ storeAdapter: sharedAdapter });
+
+    await instanceA.set('shared:post:1', {
+      jsonPayload: JSON.stringify({ title: 'Initial' }),
+      etag: 'W/"v1"',
+      tags: ['post:1'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    expect((await instanceB.get('shared:post:1'))?.etag).toBe('W/"v1"');
+    expect(instanceA.getEntryCount()).toBe(0);
+    expect(instanceB.getEntryCount()).toBe(0);
+
+    await instanceA.invalidateTags(['post:1']);
+
+    expect(await instanceB.get('shared:post:1')).toBeNull();
+  });
+
+  it('allows opting into local L1 cache with enableLocalCache: true alongside storeAdapter', async () => {
+    const store = new Map<string, ServerCacheEntry>();
+    const adapterGet = vi.fn(async (k: string) => store.get(k) ?? null);
+    const sharedAdapter: ServerCacheStoreAdapter = {
+      get: adapterGet,
+      set: async (k, e) => {
+        store.set(k, e);
+      },
+      delete: async (k) => {
+        store.delete(k);
+      },
+      invalidateTags: async () => {},
+    };
+
+    const cache = createServerMemoryCache({
+      storeAdapter: sharedAdapter,
+      enableLocalCache: true,
+    });
+
+    await cache.set('opt-in:1', {
+      jsonPayload: JSON.stringify({ ok: true }),
+      etag: 'W/"opt"',
+      tags: ['opt'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    expect(cache.getEntryCount()).toBe(1);
+    const hit = await cache.get('opt-in:1');
+    expect(hit?.etag).toBe('W/"opt"');
+    expect(adapterGet).not.toHaveBeenCalled();
+  });
 });
