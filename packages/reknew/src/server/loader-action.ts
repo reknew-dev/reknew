@@ -130,16 +130,17 @@ export function serverLoader<TArgs, TData>(
         ctx.assertCanAccessPrivate(id);
       }
 
-      return ctx.memoizeLoader(id, validatedArgs, () => {
-        if (ctx.currentScope !== scope) {
-          const subCtx: RequestContextData = {
-            ...ctx,
-            currentScope: scope,
-          };
-          return runWithRequestContext(subCtx, () => handler(validatedArgs));
-        }
-        return Promise.resolve(handler(validatedArgs));
-      });
+      const runInScope = () =>
+        ctx.memoizeLoader(id, validatedArgs, async () => handler(validatedArgs));
+
+      if (ctx.currentScope !== scope) {
+        const subCtx: RequestContextData = {
+          ...ctx,
+          currentScope: scope,
+        };
+        return runWithRequestContext(subCtx, runInScope);
+      }
+      return runInScope();
     }
 
     return handler(validatedArgs);

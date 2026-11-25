@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 import {
   createRequestContext,
   getRequestContext,
@@ -217,5 +218,122 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
     const executed = ctx.getExecutedLoaders?.() ?? [];
     expect(executed).toHaveLength(1);
     expect(executed[0]?.scope).toBe('public');
+  });
+
+  it('records loader own scope when executing serverLoader(public) inside a private request context', async () => {
+    const publicLoader = serverLoader(async (args: { id: string }) => ({ id: args.id }), {
+      id: 'pubFromPrivateCtx',
+      scope: 'public',
+    });
+
+    const ctx = createRequestContext({
+      requestId: 'req_loader_scope',
+      currentScope: 'private',
+    });
+
+    await runWithRequestContext(ctx, async () => {
+      await publicLoader({ id: '42' });
+    });
+
+    const executed = ctx.getExecutedLoaders?.() ?? [];
+    expect(executed).toHaveLength(1);
+    expect(executed[0]?.loaderId).toBe('pubFromPrivateCtx');
+    expect(executed[0]?.scope).toBe('public');
+  });
+
+  it('evicts failed fetch promises from fetchCache so subsequent retries succeed', async () => {
+    const originalFetch = globalThis.fetch;
+    let attempt = 0;
+    const mockFetch = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error('transient network error');
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const ctx = createRequestContext({
+        requestId: 'req_fetch_retry',
+        currentScope: 'private',
+      });
+
+      await runWithRequestContext(ctx, async () => {
+        await expect(ctx.fetch('https://api.example.com/flaky')).rejects.toThrow(
+          'transient network error',
+        );
+        const retryRes = await ctx.fetch('https://api.example.com/flaky');
+        expect(retryRes.status).toBe(200);
+        expect(await retryRes.json()).toEqual({ ok: true });
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('clones null-body status responses (204 No Content) across repeated memoized fetches without TypeError', async () => {
+    const originalFetch = globalThis.fetch;
+    const mockFetch = vi.fn(async () => new Response(null, { status: 204 }));
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const ctx = createRequestContext({
+        requestId: 'req_fetch_204',
+        currentScope: 'private',
+      });
+
+      await runWithRequestContext(ctx, async () => {
+        const res1 = await ctx.fetch('https://api.example.com/empty');
+        const res2 = await ctx.fetch('https://api.example.com/empty');
+        expect(res1.status).toBe(204);
+        expect(res2.status).toBe(204);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('replaces Request headers when fetchInit.headers is provided instead of merging them', async () => {
+    const originalFetch = globalThis.fetch;
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      return new Response(
+        JSON.stringify({ old: headers.get('x-old'), next: headers.get('x-new') }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+    });
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const ctx = createRequestContext({
+        requestId: 'req_fetch_replace_headers',
+        currentScope: 'private',
+      });
+
+      await runWithRequestContext(ctx, async () => {
+        const reqA = new Request('https://api.example.com/items', {
+          headers: { 'X-Old': 'one' },
+        });
+        const reqB = new Request('https://api.example.com/items', {
+          headers: { 'X-Old': 'two' },
+        });
+        const res1 = await ctx.fetch(reqA, { headers: { 'X-New': '2' } });
+        const res2 = await ctx.fetch(reqB, { headers: { 'X-New': '2' } });
+        expect(res1.status).toBe(200);
+        expect(res2.status).toBe(200);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -245,4 +245,96 @@ describe('ServerMemoryCache and stampede coalescing', () => {
     expect(hit?.etag).toBe('W/"opt"');
     expect(adapterGet).not.toHaveBeenCalled();
   });
+
+  it('deduplicates concurrent fetchOrSet calls through inFlightMap before calling storeAdapter.get and guards clear() races', async () => {
+    const store = new Map<string, ServerCacheEntry>();
+    let resolveAdapterGet: ((value: ServerCacheEntry | null) => void) | undefined;
+    const adapterGet = vi.fn(
+      () =>
+        new Promise<ServerCacheEntry | null>((resolve) => {
+          resolveAdapterGet = resolve;
+        }),
+    );
+    const sharedAdapter: ServerCacheStoreAdapter = {
+      get: adapterGet,
+      set: async (k, e) => {
+        store.set(k, e);
+      },
+      delete: async (k) => {
+        store.delete(k);
+      },
+      invalidateTags: async () => {},
+    };
+
+    const cache = createServerMemoryCache({ storeAdapter: sharedAdapter });
+    const compute = vi.fn(async () => ({
+      jsonPayload: JSON.stringify({ n: 1 }),
+      etag: 'W/"n1"',
+      tags: ['t1'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    }));
+
+    const calls = Array.from({ length: 20 }, () => cache.fetchOrSet('stampede:key', compute));
+    expect(adapterGet).toHaveBeenCalledTimes(1);
+
+    resolveAdapterGet?.(null);
+    const results = await Promise.all(calls);
+    expect(compute).toHaveBeenCalledTimes(1);
+    expect(results.every((r) => r.etag === 'W/"n1"')).toBe(true);
+
+    let resolveSlowCompute: ((value: ServerCacheEntry) => void) | undefined;
+    let markSlowEntered: (() => void) | undefined;
+    const slowEntered = new Promise<void>((resolve) => {
+      markSlowEntered = resolve;
+    });
+    const slowCompute = vi.fn(
+      () =>
+        new Promise<ServerCacheEntry>((resolve) => {
+          resolveSlowCompute = resolve;
+          markSlowEntered?.();
+        }),
+    );
+    const instantAdapter: ServerCacheStoreAdapter = {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+      invalidateTags: async () => {},
+    };
+    const raceCache = createServerMemoryCache({ storeAdapter: instantAdapter });
+    const oldPromise = raceCache.fetchOrSet('race:key', slowCompute);
+    await slowEntered;
+    await raceCache.clear();
+
+    const newCompute = vi.fn(
+      () =>
+        new Promise<ServerCacheEntry>((resolve) => {
+          setTimeout(() => {
+            resolve({
+              jsonPayload: JSON.stringify({ v: 'new' }),
+              etag: 'W/"new"',
+              tags: [],
+              createdAt: Date.now(),
+              ttlMs: 60_000,
+            });
+          }, 20);
+        }),
+    );
+
+    const newPromiseA = raceCache.fetchOrSet('race:key', newCompute);
+    resolveSlowCompute?.({
+      jsonPayload: JSON.stringify({ v: 'old' }),
+      etag: 'W/"old"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await oldPromise;
+
+    const newPromiseB = raceCache.fetchOrSet('race:key', newCompute);
+    const [newA, newB] = await Promise.all([newPromiseA, newPromiseB]);
+    expect(newA.etag).toBe('W/"new"');
+    expect(newB.etag).toBe('W/"new"');
+    expect(newCompute).toHaveBeenCalledTimes(1);
+  });
 });

@@ -245,27 +245,25 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     const method = (
       fetchInit?.method ?? (input instanceof Request ? input.method : 'GET')
     ).toUpperCase();
-    if (method !== 'GET') {
+    if (method !== 'GET' || fetchInit?.signal) {
       return globalThis.fetch(input, fetchInit);
     }
 
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const mergedHeaders = new Headers(
-      typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined,
-    );
-    if (fetchInit?.headers) {
-      new Headers(fetchInit.headers).forEach((value, key) => {
-        mergedHeaders.set(key, value);
-      });
-    }
-    const sortedHeaders = Array.from(mergedHeaders.entries())
+    const effectiveHeaders =
+      fetchInit?.headers !== undefined
+        ? new Headers(fetchInit.headers)
+        : new Headers(
+            typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined,
+          );
+    const sortedHeaders = Array.from(effectiveHeaders.entries())
       .map(([k, v]) => [k.toLowerCase(), v] as const)
       .sort(([a], [b]) => a.localeCompare(b));
     const fetchKey = sortedHeaders.length > 0 ? `${url}:${canonicalJson(sortedHeaders)}` : url;
 
     let cached = fetchCache.get(fetchKey);
     if (!cached) {
-      cached = (async () => {
+      const pending = (async () => {
         const response = await globalThis.fetch(input, fetchInit);
         const arrayBuffer = await response.arrayBuffer();
         return {
@@ -275,11 +273,19 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
           headers: new Headers(response.headers),
         };
       })();
+      cached = pending.catch((err) => {
+        if (fetchCache.get(fetchKey) === cached) {
+          fetchCache.delete(fetchKey);
+        }
+        throw err;
+      });
       fetchCache.set(fetchKey, cached);
     }
 
     const data = await cached;
-    return new Response(data.body.slice(0), {
+    const isNullBody =
+      data.status === 101 || data.status === 204 || data.status === 205 || data.status === 304;
+    return new Response(isNullBody ? null : data.body.slice(0), {
       status: data.status,
       statusText: data.statusText,
       headers: new Headers(data.headers),
