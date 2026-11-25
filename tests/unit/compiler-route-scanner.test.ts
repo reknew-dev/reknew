@@ -33,7 +33,6 @@ describe('Route scanner (app/ exclusively)', () => {
     writeFileSync(join(appDir, 'error.tsx'), 'export default function RootError() {}');
     writeFileSync(join(appDir, 'not-found.tsx'), 'export default function RootNotFound() {}');
 
-    // Create conflicting src files that should NEVER be scanned as routes
     writeFileSync(join(srcDir, 'app', 'provider.tsx'), 'export const AppProvider = () => null;');
     writeFileSync(join(srcDir, 'pages', 'page.tsx'), 'export default function IgnoredPage() {}');
 
@@ -145,5 +144,26 @@ describe('Route scanner (app/ exclusively)', () => {
     const manifest = generateRouteManifest(appDir, tempDir);
     expect(matchRoute(manifest, '/api/v1.0/status')?.route.path).toBe('/api/v1.0/status');
     expect(matchRoute(manifest, '/api/v1X0/status')).toBeNull();
+  });
+
+  it('orders longer nested catch-all routes before shorter catch-all routes and avoids capturing trailing slashes', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'posts', '[...slug]', 'edit'), { recursive: true });
+    writeFileSync(
+      join(appDir, 'posts', '[...slug]', 'page.tsx'),
+      'export default function CatchAllPost() {}',
+    );
+    writeFileSync(
+      join(appDir, 'posts', '[...slug]', 'edit', 'page.tsx'),
+      'export default function CatchAllPostEdit() {}',
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const editMatch = matchRoute(manifest, '/posts/a/b/edit');
+    expect(editMatch?.route.path).toBe('/posts/*slug/edit');
+
+    const catchAllWithTrailingSlash = matchRoute(manifest, '/posts/a/b/');
+    expect(catchAllWithTrailingSlash?.route.path).toBe('/posts/*slug');
+    expect(catchAllWithTrailingSlash?.params.slug).toBe('a/b');
   });
 });

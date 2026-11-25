@@ -69,6 +69,10 @@ function sortRoutes(routes: RouteRecord[]): RouteRecord[] {
     const bCatchAll = b.isCatchAll ? 1 : 0;
     if (aCatchAll !== bCatchAll) return aCatchAll - bCatchAll;
 
+    if (aCatchAll === 1 && bCatchAll === 1 && aSegs.length !== bSegs.length) {
+      return bSegs.length - aSegs.length;
+    }
+
     if (aSegs.length !== bSegs.length) {
       return aSegs.length - bSegs.length;
     }
@@ -317,6 +321,56 @@ function resolveModuleFilePath(
   return null;
 }
 
+function findLocalServerLoaderMeta(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST program
+  ast: any,
+  localVarName: string,
+  targetFile: string,
+): ResolvedLoaderMetadata | null {
+  for (const stmt of ast.program.body) {
+    const varDecl =
+      stmt.type === 'VariableDeclaration'
+        ? stmt
+        : stmt.type === 'ExportNamedDeclaration' && stmt.declaration?.type === 'VariableDeclaration'
+          ? stmt.declaration
+          : null;
+    if (!varDecl) {
+      continue;
+    }
+    for (const decl of varDecl.declarations) {
+      if (decl.id?.type === 'Identifier' && decl.id.name === localVarName) {
+        const init = decl.init;
+        if (init?.type === 'CallExpression') {
+          const callee = init.callee;
+          const calleeName = callee.type === 'Identifier' ? callee.name : callee.property?.name;
+          if (calleeName === 'serverLoader') {
+            const secondArg = init.arguments[1];
+            const props = extractObjectProperties(secondArg);
+            const cleanPath = (targetFile.split('?')[0] ?? targetFile).replace(/\\/g, '/');
+            const deterministicHash = xxHash64(`${cleanPath}:${localVarName}`).slice(0, 8);
+            const explicitId = typeof props.id === 'string' ? props.id : undefined;
+            const loaderId = explicitId ?? `loader_${localVarName}_${deterministicHash}`;
+            const scope = props.scope === 'public' ? 'public' : 'private';
+            const staleTime = typeof props.staleTime === 'number' ? props.staleTime : 0;
+            const gcTime = typeof props.gcTime === 'number' ? props.gcTime : 300000;
+            const revalidateOnFocus =
+              typeof props.revalidateOnFocus === 'boolean' ? props.revalidateOnFocus : true;
+
+            return {
+              loaderId,
+              scope,
+              staleTime,
+              gcTime,
+              revalidateOnFocus,
+            };
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function resolveExportedLoaderMetadata(
   projectRoot: string,
   fromRelPath: string,
@@ -353,34 +407,20 @@ export function resolveExportedLoaderMetadata(
   for (const stmt of ast.program.body) {
     if (stmt.type === 'ExportNamedDeclaration') {
       if (stmt.declaration?.type === 'VariableDeclaration') {
-        for (const decl of stmt.declaration.declarations) {
-          if (decl.id?.type === 'Identifier' && decl.id.name === exportName) {
-            const init = decl.init;
-            if (init?.type === 'CallExpression') {
-              const callee = init.callee;
-              const calleeName = callee.type === 'Identifier' ? callee.name : callee.property?.name;
-              if (calleeName === 'serverLoader') {
-                const secondArg = init.arguments[1];
-                const props = extractObjectProperties(secondArg);
-                const varName = exportName;
-                const cleanPath = targetFile.split('?')[0] ?? targetFile;
-                const deterministicHash = xxHash64(`${cleanPath}:${varName}`).slice(0, 8);
-                const explicitId = typeof props.id === 'string' ? props.id : undefined;
-                const loaderId = explicitId ?? `loader_${varName}_${deterministicHash}`;
-                const scope = props.scope === 'public' ? 'public' : 'private';
-                const staleTime = typeof props.staleTime === 'number' ? props.staleTime : 0;
-                const gcTime = typeof props.gcTime === 'number' ? props.gcTime : 300000;
-                const revalidateOnFocus =
-                  typeof props.revalidateOnFocus === 'boolean' ? props.revalidateOnFocus : true;
+        const directMeta = findLocalServerLoaderMeta(ast, exportName, targetFile);
+        if (directMeta) {
+          return directMeta;
+        }
+      }
 
-                return {
-                  loaderId,
-                  scope,
-                  staleTime,
-                  gcTime,
-                  revalidateOnFocus,
-                };
-              }
+      if (stmt.specifiers && !stmt.source) {
+        for (const spec of stmt.specifiers) {
+          const expName =
+            spec.exported.type === 'Identifier' ? spec.exported.name : spec.exported.value;
+          if (expName === exportName && spec.local?.type === 'Identifier') {
+            const localMeta = findLocalServerLoaderMeta(ast, spec.local.name, targetFile);
+            if (localMeta) {
+              return localMeta;
             }
           }
         }
@@ -661,7 +701,7 @@ function hoistedLoaderSignature(l: HoistedLoaderAnalysis): string {
         : l.argsSource === 'searchParams'
           ? canonicalJson(l.searchParamKeyMap ?? {})
           : '';
-  return `${l.loaderName}:${l.argsSource}:${argsMeta}`;
+  return `${l.loaderId ?? l.loaderName}:${l.argsSource}:${argsMeta}`;
 }
 
 /**
@@ -770,22 +810,18 @@ export function analyzeRouteModule(
   });
 
   if (projectRoot) {
+    const absFilePath = resolve(projectRoot, filePath);
     for (const l of hoistedLoaders) {
       const binding = importBindings.get(l.loaderName);
-      if (binding) {
-        const meta = resolveExportedLoaderMetadata(
-          projectRoot,
-          filePath,
-          binding.source,
-          binding.importedName,
-        );
-        if (meta) {
-          l.loaderId = meta.loaderId;
-          l.scope = meta.scope;
-          l.staleTime = meta.staleTime;
-          l.gcTime = meta.gcTime;
-          l.revalidateOnFocus = meta.revalidateOnFocus;
-        }
+      const meta = binding
+        ? resolveExportedLoaderMetadata(projectRoot, filePath, binding.source, binding.importedName)
+        : findLocalServerLoaderMeta(ast, l.loaderName, absFilePath);
+      if (meta) {
+        l.loaderId = meta.loaderId;
+        l.scope = meta.scope;
+        l.staleTime = meta.staleTime;
+        l.gcTime = meta.gcTime;
+        l.revalidateOnFocus = meta.revalidateOnFocus;
       }
     }
   }
@@ -891,7 +927,7 @@ function pathToRegex(path: string, paramNames: string[]): string {
   const segments = path.split('/').filter(Boolean);
   const regexSegments = segments.map((segment) => {
     if (segment.startsWith('*') && paramNames.includes(segment.slice(1))) {
-      return '(.+)';
+      return '(.+?)';
     }
     if (segment.startsWith(':') && paramNames.includes(segment.slice(1))) {
       return '([^/]+)';
