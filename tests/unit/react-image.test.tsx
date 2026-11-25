@@ -162,4 +162,69 @@ describe('<Image> component', () => {
       container.remove();
     }
   });
+
+  it('matches normalized absolute URLs without self-matching or prefix collisions, resets on src change, and skips already-complete images', () => {
+    const mockEntries: Partial<PerformanceResourceTiming>[] = [
+      { name: `${window.location.origin}/images/hero.jpg?w=80` },
+      { name: `${window.location.origin}/images/hero.jpg.bak?w=40` },
+      { name: `${window.location.origin}/images/hero.jpg?w=1200` },
+      { name: `${window.location.origin}/images/second.jpg?w=80` },
+    ];
+    vi.spyOn(window.performance, 'getEntriesByType').mockReturnValue(
+      mockEntries as PerformanceEntryList,
+    );
+
+    const { container, rerender } = render(
+      <Image src="/images/hero.jpg?w=1200" alt="Hero" placeholder="reuse" />,
+    );
+    const img = container.querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img?.style.backgroundImage).toContain('/images/hero.jpg?w=80');
+    expect(img?.style.backgroundImage).not.toContain('w=1200');
+    expect(img?.style.backgroundImage).not.toContain('.bak');
+
+    if (img) {
+      fireEvent.load(img);
+    }
+    expect(img?.style.backgroundImage).toBe('');
+
+    rerender(<Image src="/images/second.jpg?w=1200" alt="Second" placeholder="reuse" />);
+    expect(img?.style.backgroundImage).toContain('/images/second.jpg?w=80');
+
+    const alreadyCachedContainer = document.createElement('div');
+    document.body.appendChild(alreadyCachedContainer);
+    const originalCompleteDesc = Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      'complete',
+    );
+    const originalNaturalWidthDesc = Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      'naturalWidth',
+    );
+    Object.defineProperty(HTMLImageElement.prototype, 'complete', {
+      configurable: true,
+      get: () => true,
+    });
+    Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', {
+      configurable: true,
+      get: () => 800,
+    });
+
+    try {
+      const cachedResult = render(
+        <Image src="/images/hero.jpg?w=1200" alt="Cached" placeholder="reuse" />,
+        { container: alreadyCachedContainer },
+      );
+      const cachedImg = cachedResult.container.querySelector('img');
+      expect(cachedImg?.style.backgroundImage).toBe('');
+    } finally {
+      if (originalCompleteDesc) {
+        Object.defineProperty(HTMLImageElement.prototype, 'complete', originalCompleteDesc);
+      }
+      if (originalNaturalWidthDesc) {
+        Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', originalNaturalWidthDesc);
+      }
+      alreadyCachedContainer.remove();
+    }
+  });
 });
