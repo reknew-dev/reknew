@@ -55,6 +55,7 @@ export interface ReknewConfig {
   cache?: {
     maxMemoryBytes?: number;
     storeAdapter?: ServerCacheStoreAdapter;
+    enableLocalCache?: boolean;
   };
   security: {
     secrets: [string, ...string[]];
