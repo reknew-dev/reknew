@@ -64,7 +64,49 @@ function walkAst(node: any, visitor: (node: any, parent: any) => void, parent?: 
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-function isVariableReference(node: any, parent: any): boolean {
+function collectPatternBindingNodes(patternNode: any, bindingNodes: Set<object>): void {
+  if (!patternNode || typeof patternNode !== 'object') {
+    return;
+  }
+  switch (patternNode.type) {
+    case 'Identifier':
+      bindingNodes.add(patternNode);
+      break;
+    case 'ObjectPattern':
+      if (Array.isArray(patternNode.properties)) {
+        for (const prop of patternNode.properties) {
+          if (prop.type === 'ObjectProperty') {
+            if (prop.key === prop.value) {
+              bindingNodes.add(prop.key);
+            }
+            collectPatternBindingNodes(prop.value, bindingNodes);
+          } else if (prop.type === 'RestElement') {
+            collectPatternBindingNodes(prop.argument, bindingNodes);
+          }
+        }
+      }
+      break;
+    case 'ArrayPattern':
+      if (Array.isArray(patternNode.elements)) {
+        for (const el of patternNode.elements) {
+          collectPatternBindingNodes(el, bindingNodes);
+        }
+      }
+      break;
+    case 'AssignmentPattern':
+      collectPatternBindingNodes(patternNode.left, bindingNodes);
+      break;
+    case 'RestElement':
+      collectPatternBindingNodes(patternNode.argument, bindingNodes);
+      break;
+  }
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+function isVariableReference(node: any, parent: any, bindingNodes: Set<object>): boolean {
+  if (bindingNodes.has(node)) {
+    return false;
+  }
   if (!parent) {
     return true;
   }
@@ -75,6 +117,29 @@ function isVariableReference(node: any, parent: any): boolean {
     pt === 'ImportNamespaceSpecifier' ||
     pt === 'ImportDeclaration'
   ) {
+    return false;
+  }
+  if (pt === 'VariableDeclarator' && parent.id === node) {
+    return false;
+  }
+  if (
+    (pt === 'FunctionDeclaration' ||
+      pt === 'FunctionExpression' ||
+      pt === 'ArrowFunctionExpression') &&
+    (parent.id === node || (Array.isArray(parent.params) && parent.params.includes(node)))
+  ) {
+    return false;
+  }
+  if (pt === 'ClassDeclaration' && parent.id === node) {
+    return false;
+  }
+  if (pt === 'CatchClause' && parent.param === node) {
+    return false;
+  }
+  if (pt === 'RestElement' && parent.argument === node) {
+    return false;
+  }
+  if (pt === 'AssignmentPattern' && parent.left === node) {
     return false;
   }
   if (pt === 'MemberExpression' && parent.property === node && !parent.computed) {
@@ -105,6 +170,16 @@ function isVariableReference(node: any, parent: any): boolean {
   if (pt === 'ExportSpecifier' && parent.exported === node && parent.local !== node) {
     return false;
   }
+  if (
+    (pt === 'TSAsExpression' ||
+      pt === 'TSSatisfiesExpression' ||
+      pt === 'TSNonNullExpression' ||
+      pt === 'TSTypeAssertion' ||
+      pt === 'TSInstantiationExpression') &&
+    parent.expression === node
+  ) {
+    return true;
+  }
   if (typeof pt === 'string' && pt.startsWith('TS')) {
     return false;
   }
@@ -117,18 +192,12 @@ function removeImportSpecifier(
   spec: { start: number; end: number },
 ): void {
   let forwardIndex = spec.end;
-  while (
-    forwardIndex < code.length &&
-    (code[forwardIndex] === ' ' || code[forwardIndex] === '\t')
-  ) {
+  while (forwardIndex < code.length && /\s/.test(code[forwardIndex] ?? '')) {
     forwardIndex++;
   }
   if (code[forwardIndex] === ',') {
     forwardIndex++;
-    while (
-      forwardIndex < code.length &&
-      (code[forwardIndex] === ' ' || code[forwardIndex] === '\t')
-    ) {
+    while (forwardIndex < code.length && /\s/.test(code[forwardIndex] ?? '')) {
       forwardIndex++;
     }
     s.remove(spec.start, forwardIndex);
@@ -136,7 +205,7 @@ function removeImportSpecifier(
   }
 
   let backwardIndex = spec.start - 1;
-  while (backwardIndex >= 0 && (code[backwardIndex] === ' ' || code[backwardIndex] === '\t')) {
+  while (backwardIndex >= 0 && /\s/.test(code[backwardIndex] ?? '')) {
     backwardIndex--;
   }
   if (code[backwardIndex] === ',') {
@@ -256,29 +325,163 @@ function extractLoaderMeta(optionsNode: any): ExtractedLoaderMeta {
 /**
  * Transforms server module code for client builds by replacing serverLoader with client proxies.
  */
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+function parseModuleAst(code: string, cleanId: string): any {
+  const isTsWithoutJsx = /\.(?:ts|mts|cts)$/i.test(cleanId);
+  if (!isTsWithoutJsx) {
+    return parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'] });
+  }
+  try {
+    return parse(code, { sourceType: 'module', plugins: ['typescript'] });
+  } catch {
+    return parse(code, { sourceType: 'module', plugins: ['typescript', 'jsx'] });
+  }
+}
+
+function collectCandidateReferences(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+  node: any,
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+  parent: any,
+  bindingNodes: Set<object>,
+  shadowed: Set<string>,
+  out: Array<{ name: string; start: number; end: number }>,
+): void {
+  if (!node || typeof node !== 'object') {
+    return;
+  }
+
+  let nextShadowed = shadowed;
+  if (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  ) {
+    const localNames = new Set<string>(shadowed);
+    if (Array.isArray(node.params)) {
+      for (const param of node.params) {
+        extractDeclaredNames(param, localNames);
+      }
+    }
+    if (node.body?.type === 'BlockStatement' && Array.isArray(node.body.body)) {
+      for (const stmt of node.body.body) {
+        if (stmt.type === 'VariableDeclaration') {
+          for (const dec of stmt.declarations) {
+            extractDeclaredNames(dec.id, localNames);
+          }
+        } else if (
+          (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') &&
+          stmt.id?.type === 'Identifier'
+        ) {
+          localNames.add(stmt.id.name);
+        }
+      }
+    }
+    nextShadowed = localNames;
+  } else if (node.type === 'BlockStatement' && parent?.type !== 'Program') {
+    const localNames = new Set<string>(shadowed);
+    if (Array.isArray(node.body)) {
+      for (const stmt of node.body) {
+        if (stmt.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+          for (const dec of stmt.declarations) {
+            extractDeclaredNames(dec.id, localNames);
+          }
+        } else if (
+          (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') &&
+          stmt.id?.type === 'Identifier'
+        ) {
+          localNames.add(stmt.id.name);
+        }
+      }
+    }
+    nextShadowed = localNames;
+  } else if (node.type === 'CatchClause' && node.param) {
+    const localNames = new Set<string>(shadowed);
+    extractDeclaredNames(node.param, localNames);
+    nextShadowed = localNames;
+  }
+
+  if (node.type === 'Identifier') {
+    if (!nextShadowed.has(node.name) && isVariableReference(node, parent, bindingNodes)) {
+      out.push({ name: node.name, start: node.start, end: node.end });
+    }
+  } else if (node.type === 'JSXIdentifier' && parent) {
+    const isComponentTag =
+      (parent.type === 'JSXOpeningElement' || parent.type === 'JSXClosingElement') &&
+      parent.name === node &&
+      !/^[a-z]/.test(node.name);
+    const isMemberObject = parent.type === 'JSXMemberExpression' && parent.object === node;
+    if ((isComponentTag || isMemberObject) && !nextShadowed.has(node.name)) {
+      out.push({ name: node.name, start: node.start, end: node.end });
+    }
+  }
+
+  for (const key of Object.keys(node)) {
+    if (
+      key === 'loc' ||
+      key === 'start' ||
+      key === 'end' ||
+      key === 'comments' ||
+      key === 'leadingComments' ||
+      key === 'trailingComments'
+    ) {
+      continue;
+    }
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item && typeof item === 'object' && typeof item.type === 'string') {
+          collectCandidateReferences(item, node, bindingNodes, nextShadowed, out);
+        }
+      }
+    } else if (val && typeof val === 'object' && typeof val.type === 'string') {
+      collectCandidateReferences(val, node, bindingNodes, nextShadowed, out);
+    }
+  }
+}
+
 export function transformServerCode(
   code: string,
   options: TransformServerCodeOptions,
 ): TransformResult {
   const isSsr = Boolean(options.ssr);
   const cleanId = options.id.split('?')[0] ?? options.id;
-
-  const ast = parse(code, {
-    sourceType: 'module',
-    plugins: ['typescript', 'jsx'],
-  });
+  const ast = parseModuleAst(code, cleanId);
 
   const s = new MagicString(code);
 
   if (isSsr) {
     let hasModifiedSsr = false;
+    let ssrLoaderName = 'serverLoader';
+    let ssrActionName = 'serverAction';
+
     walkAst(ast, (node, parent) => {
+      if (
+        node.type === 'ImportDeclaration' &&
+        (node.source.value === 'reknew' || node.source.value === 'reknew/server')
+      ) {
+        for (const specifier of node.specifiers) {
+          if (specifier.type === 'ImportSpecifier' && specifier.imported) {
+            const importedName =
+              specifier.imported.type === 'Identifier'
+                ? specifier.imported.name
+                : specifier.imported.value;
+            if (importedName === 'serverLoader') {
+              ssrLoaderName = specifier.local.name;
+            } else if (importedName === 'serverAction') {
+              ssrActionName = specifier.local.name;
+            }
+          }
+        }
+      }
+
       if (node.type === 'CallExpression') {
         const callee = node.callee;
         const calleeName = callee.type === 'Identifier' ? callee.name : null;
 
-        if (calleeName === 'serverLoader' || calleeName === 'serverAction') {
-          let varName = calleeName === 'serverLoader' ? 'loader' : 'action';
+        if (calleeName === ssrLoaderName || calleeName === ssrActionName) {
+          const isLoader = calleeName === ssrLoaderName;
+          let varName = isLoader ? 'loader' : 'action';
           if (
             parent &&
             parent.type === 'VariableDeclarator' &&
@@ -289,7 +492,7 @@ export function transformServerCode(
           }
 
           const deterministicHash = xxHash64(`${cleanId}:${varName}`).slice(0, 8);
-          const prefix = calleeName === 'serverLoader' ? 'loader' : 'action';
+          const prefix = isLoader ? 'loader' : 'action';
           const deterministicId = `${prefix}_${varName}_${deterministicHash}`;
 
           const secondArg = node.arguments[1];
@@ -320,14 +523,40 @@ export function transformServerCode(
   let hasTransformedLoader = false;
   let hasTransformedAction = false;
   const serverImports = {
-    loaderSpecifier: null as ImportSpecifierInfo | null,
-    actionSpecifier: null as ImportSpecifierInfo | null,
+    loaderSpecifier: null as (ImportSpecifierInfo & { source: string }) | null,
+    actionSpecifier: null as (ImportSpecifierInfo & { source: string }) | null,
   };
   let reknewImportStart = -1;
 
   const transformedRanges: { start: number; end: number }[] = [];
   const allImports: ImportDeclarationInfo[] = [];
   const candidateReferences: { name: string; start: number; end: number }[] = [];
+  const bindingNodes = new Set<object>();
+
+  walkAst(ast, (node) => {
+    if (node.type === 'VariableDeclarator' && node.id) {
+      collectPatternBindingNodes(node.id, bindingNodes);
+    } else if (
+      (node.type === 'FunctionDeclaration' ||
+        node.type === 'FunctionExpression' ||
+        node.type === 'ArrowFunctionExpression') &&
+      Array.isArray(node.params)
+    ) {
+      for (const p of node.params) {
+        collectPatternBindingNodes(p, bindingNodes);
+      }
+    } else if (node.type === 'CatchClause' && node.param) {
+      collectPatternBindingNodes(node.param, bindingNodes);
+    }
+  });
+
+  collectCandidateReferences(
+    ast.program,
+    undefined,
+    bindingNodes,
+    new Set<string>(),
+    candidateReferences,
+  );
 
   walkAst(ast, (node, parent) => {
     if (node.type === 'ImportDeclaration') {
@@ -350,7 +579,9 @@ export function transformServerCode(
       });
 
       if (node.source.value === 'reknew' || node.source.value === 'reknew/server') {
-        reknewImportStart = node.start;
+        if (node.source.value === 'reknew') {
+          reknewImportStart = node.start;
+        }
         for (const specifier of node.specifiers) {
           if (specifier.type === 'ImportSpecifier' && specifier.imported) {
             const importedName =
@@ -362,26 +593,18 @@ export function transformServerCode(
                 start: specifier.start,
                 end: specifier.end,
                 localName: specifier.local.name,
+                source: node.source.value,
               };
             } else if (importedName === 'serverAction') {
               serverImports.actionSpecifier = {
                 start: specifier.start,
                 end: specifier.end,
                 localName: specifier.local.name,
+                source: node.source.value,
               };
             }
           }
         }
-      }
-    }
-
-    if (node.type === 'Identifier') {
-      if (isVariableReference(node, parent)) {
-        candidateReferences.push({
-          name: node.name,
-          start: node.start,
-          end: node.end,
-        });
       }
     }
 
@@ -443,6 +666,12 @@ export function transformServerCode(
       end: number;
       declaredNames: Set<string>;
       removed: boolean;
+      isDeclaratorOnly: boolean;
+      parentStmt?: {
+        start: number;
+        end: number;
+        declarators: Array<{ start: number; end: number; removed: boolean }>;
+      };
     }> = [];
 
     for (const stmt of ast.program.body) {
@@ -451,20 +680,45 @@ export function transformServerCode(
         typeof stmt.start === 'number' &&
         typeof stmt.end === 'number'
       ) {
-        const declaredNames = new Set<string>();
-        for (const declarator of stmt.declarations) {
-          extractDeclaredNames(declarator.id, declaredNames);
-        }
-        if (declaredNames.size > 0) {
-          topLevelDecls.push({
+        if (stmt.declarations.length === 1) {
+          const declaredNames = new Set<string>();
+          extractDeclaredNames(stmt.declarations[0].id, declaredNames);
+          if (declaredNames.size > 0) {
+            topLevelDecls.push({
+              start: stmt.start,
+              end: stmt.end,
+              declaredNames,
+              removed: false,
+              isDeclaratorOnly: false,
+            });
+          }
+        } else {
+          const parentStmt = {
             start: stmt.start,
             end: stmt.end,
-            declaredNames,
-            removed: false,
-          });
+            declarators: [] as Array<{ start: number; end: number; removed: boolean }>,
+          };
+          for (const declarator of stmt.declarations) {
+            if (typeof declarator.start === 'number' && typeof declarator.end === 'number') {
+              const decTrack = { start: declarator.start, end: declarator.end, removed: false };
+              parentStmt.declarators.push(decTrack);
+              const declaredNames = new Set<string>();
+              extractDeclaredNames(declarator.id, declaredNames);
+              if (declaredNames.size > 0) {
+                topLevelDecls.push({
+                  start: declarator.start,
+                  end: declarator.end,
+                  declaredNames,
+                  removed: false,
+                  isDeclaratorOnly: true,
+                  parentStmt,
+                });
+              }
+            }
+          }
         }
       } else if (
-        stmt.type === 'FunctionDeclaration' &&
+        (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') &&
         stmt.id?.type === 'Identifier' &&
         typeof stmt.id.name === 'string' &&
         typeof stmt.start === 'number' &&
@@ -475,6 +729,7 @@ export function transformServerCode(
           end: stmt.end,
           declaredNames: new Set([stmt.id.name]),
           removed: false,
+          isDeclaratorOnly: false,
         });
       }
     }
@@ -502,7 +757,22 @@ export function transformServerCode(
         if (!isReferencedOutside) {
           decl.removed = true;
           excludedRanges.push({ start: decl.start, end: decl.end });
-          removeStatementRange(s, code, decl.start, decl.end);
+          if (decl.isDeclaratorOnly && decl.parentStmt) {
+            const target = decl.parentStmt.declarators.find(
+              (d) => d.start === decl.start && d.end === decl.end,
+            );
+            if (target) {
+              target.removed = true;
+            }
+            const remaining = decl.parentStmt.declarators.filter((d) => !d.removed);
+            if (remaining.length === 0) {
+              removeStatementRange(s, code, decl.parentStmt.start, decl.parentStmt.end);
+            } else {
+              removeImportSpecifier(s, code, { start: decl.start, end: decl.end });
+            }
+          } else {
+            removeStatementRange(s, code, decl.start, decl.end);
+          }
           changed = true;
         }
       }
@@ -531,17 +801,64 @@ export function transformServerCode(
       if (activeSpecifiers.length === 0) {
         removeStatementRange(s, code, importDecl.start, importDecl.end);
       } else if (activeSpecifiers.length < importDecl.specifiers.length) {
-        for (const spec of importDecl.specifiers) {
-          if (!outsideReferences.has(spec.localName)) {
-            removeImportSpecifier(s, code, spec);
+        const rawSpecifiers = importDecl.node.specifiers as Array<{
+          type: string;
+          start: number;
+          end: number;
+          local: { name: string };
+        }>;
+        const defaultSpec = rawSpecifiers.find((sp) => sp.type === 'ImportDefaultSpecifier');
+        const namedSpecs = rawSpecifiers.filter((sp) => sp.type === 'ImportSpecifier');
+        const activeNamed = namedSpecs.filter((sp) => outsideReferences.has(sp.local.name));
+
+        if (defaultSpec && namedSpecs.length > 0 && activeNamed.length === 0) {
+          const lastNamedEnd = namedSpecs[namedSpecs.length - 1]?.end;
+          const closingBraceIdx = lastNamedEnd !== undefined ? code.indexOf('}', lastNamedEnd) : -1;
+          if (closingBraceIdx !== -1) {
+            s.remove(defaultSpec.end, closingBraceIdx + 1);
+          }
+        } else {
+          for (const spec of importDecl.specifiers) {
+            if (!outsideReferences.has(spec.localName)) {
+              removeImportSpecifier(s, code, spec);
+            }
           }
         }
       }
     }
   }
 
+  for (const importDecl of allImports) {
+    if (importDecl.source !== 'reknew/server') {
+      continue;
+    }
+    const rawSpecifiers = importDecl.node.specifiers as Array<{
+      type: string;
+      start: number;
+      end: number;
+      imported?: { type: string; name?: string; value?: string };
+    }>;
+    const serverHookSpecs = rawSpecifiers.filter((sp) => {
+      if (sp.type !== 'ImportSpecifier' || !sp.imported) return false;
+      const name = sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value;
+      return (
+        (hasTransformedLoader && name === 'serverLoader') ||
+        (hasTransformedAction && name === 'serverAction')
+      );
+    });
+    if (serverHookSpecs.length > 0) {
+      if (serverHookSpecs.length === rawSpecifiers.length) {
+        removeStatementRange(s, code, importDecl.start, importDecl.end);
+      } else {
+        for (const sp of serverHookSpecs) {
+          removeImportSpecifier(s, code, { start: sp.start, end: sp.end });
+        }
+      }
+    }
+  }
+
   if (hasTransformedLoader) {
-    if (serverImports.loaderSpecifier) {
+    if (serverImports.loaderSpecifier && serverImports.loaderSpecifier.source === 'reknew') {
       s.overwrite(
         serverImports.loaderSpecifier.start,
         serverImports.loaderSpecifier.end,
@@ -555,7 +872,7 @@ export function transformServerCode(
   }
 
   if (hasTransformedAction) {
-    if (serverImports.actionSpecifier) {
+    if (serverImports.actionSpecifier && serverImports.actionSpecifier.source === 'reknew') {
       s.overwrite(
         serverImports.actionSpecifier.start,
         serverImports.actionSpecifier.end,

@@ -1,3 +1,4 @@
+import { parse } from '@babel/parser';
 import { describe, expect, it } from 'vitest';
 import { transformServerCode } from '../../packages/reknew/src/compiler/ast-transform';
 
@@ -256,5 +257,195 @@ export const saveAction = serverAction(async () => ({ ok: true }));
     expect(queryActionId).toBe(cleanActionId);
     expect(querySsr.code).toContain(`id: "${cleanLoaderId}"`);
     expect(querySsr.code).toContain(`id: "${cleanActionId}"`);
+  });
+
+  it('preserves JSX component tags, namespace components, and local components in TSX DCE', () => {
+    const input = `
+import { serverLoader } from 'reknew';
+import { Card } from './Card';
+import * as UI from './ui';
+import { UnusedServerHelper } from './server-only';
+
+function PostBadge({ count }: { count: number }) {
+  return <span>{count}</span>;
+}
+
+const MyIcon = () => <svg />;
+
+const serverOnlyDb = UnusedServerHelper();
+
+export const postLoader = serverLoader(async () => ({ count: serverOnlyDb }), { scope: 'public' });
+
+export default function Page() {
+  const post = postLoader.read({});
+  return (
+    <Card>
+      <UI.Button />
+      <MyIcon />
+      <PostBadge count={post.count} />
+    </Card>
+  );
+}
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/app/page.tsx',
+      ssr: false,
+    });
+
+    expect(result.code).toContain("from './Card'");
+    expect(result.code).toContain("from './ui'");
+    expect(result.code).toContain('function PostBadge');
+    expect(result.code).toContain('const MyIcon');
+    expect(result.code).not.toContain('UnusedServerHelper');
+    expect(result.code).not.toContain('serverOnlyDb');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript', 'jsx'] }),
+    ).not.toThrow();
+  });
+
+  it('preserves TypeScript runtime value expressions (as, satisfies, non-null, instantiation) in DCE', () => {
+    const input = `
+import { serverLoader } from 'reknew';
+import { fmt } from './fmt';
+import { genericFn } from './gen';
+import { db } from './db';
+
+const helper = (x: string) => x.toUpperCase();
+const maybe = { a: 1 } as { a: number } | null;
+const serverSecret = db.query();
+
+export const l = serverLoader(async () => serverSecret, { scope: 'public' });
+export const inst = genericFn<string>;
+
+export function Page() {
+  const f = fmt as (s: string) => string;
+  const h = helper satisfies (s: string) => string;
+  return f(h(String(maybe!.a)));
+}
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/app/ts-expr.tsx',
+      ssr: false,
+    });
+
+    expect(result.code).toContain("from './fmt'");
+    expect(result.code).toContain("from './gen'");
+    expect(result.code).toContain('const helper');
+    expect(result.code).toContain('const maybe');
+    expect(result.code).not.toContain('serverSecret');
+    expect(result.code).not.toContain("from './db'");
+  });
+
+  it('eliminates unused ClassDeclaration, unused declarators in multi-declarator const, and shadowed bindings', () => {
+    const input = `
+import { PrismaClient } from '@prisma/client';
+import { serverLoader } from 'reknew';
+
+class Repo {
+  client = new PrismaClient();
+}
+
+const repo = new Repo();
+const db = new PrismaClient();
+const secret = new PrismaClient(), pub = 42;
+
+export const l = serverLoader(async () => ({ r: repo, s: secret }), { scope: 'public' });
+
+export function ClientComp({ db }: { db: string }) {
+  return String(pub) + db;
+}
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/app/shadow.tsx',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain('PrismaClient');
+    expect(result.code).not.toContain('class Repo');
+    expect(result.code).not.toContain('const repo');
+    expect(result.code).not.toContain('const db');
+    expect(result.code).not.toContain('secret');
+    expect(result.code).toContain('pub = 42');
+    expect(result.code).toContain('function ClientComp({ db }');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript', 'jsx'] }),
+    ).not.toThrow();
+  });
+
+  it('rewrites serverLoader imported from reknew/server to import __createLoaderProxy from reknew', () => {
+    const input = `
+import { serverLoader } from 'reknew/server';
+
+export const myLoader = serverLoader(async () => ({ ok: true }), { scope: 'public' });
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/entities/server-import.ts',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain("from 'reknew/server'");
+    expect(result.code).toContain("import { __createLoaderProxy } from 'reknew'");
+    expect(result.code).toContain('__createLoaderProxy(');
+  });
+
+  it('supports aliased serverLoader/serverAction imports in SSR mode', () => {
+    const input = `
+import { serverLoader as createMyLoader, serverAction as createMyAction } from 'reknew';
+
+export const postsLoader = createMyLoader(async () => [], { scope: 'public' });
+export const savePost = createMyAction(async () => ({ ok: true }));
+`;
+
+    const clientResult = transformServerCode(input, {
+      id: '/src/entities/aliased.ts',
+      ssr: false,
+    });
+    const ssrResult = transformServerCode(input, {
+      id: '/src/entities/aliased.ts',
+      ssr: true,
+    });
+
+    const loaderId = clientResult.code.match(/__createLoaderProxy\("([^"]+)"/)?.[1];
+    const actionId = clientResult.code.match(/__createActionProxy\("([^"]+)"/)?.[1];
+
+    expect(loaderId).toBeDefined();
+    expect(actionId).toBeDefined();
+    expect(ssrResult.code).toContain(`id: "${loaderId}"`);
+    expect(ssrResult.code).toContain(`id: "${actionId}"`);
+  });
+
+  it('parses generic arrow functions in .ts files and removes multiline unused import specifiers cleanly', () => {
+    const input = `
+import { serverLoader } from 'reknew';
+import DefaultUsed, {
+  unusedA,
+  unusedB,
+} from './mod';
+
+const identity = <T>(x: T): T => x;
+
+export const l = serverLoader(async () => ({ a: unusedA, b: unusedB }), { scope: 'public' });
+
+export function run(v: string) {
+  return DefaultUsed(identity(v));
+}
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/entities/generic.ts',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain('unusedA');
+    expect(result.code).not.toContain('unusedB');
+    expect(result.code).toContain('DefaultUsed');
+    expect(result.code).toContain('const identity');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript'] }),
+    ).not.toThrow();
   });
 });
