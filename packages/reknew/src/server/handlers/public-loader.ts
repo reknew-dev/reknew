@@ -44,6 +44,8 @@ function resolveCachedEntryState(cached: ServerCacheEntry): {
     if (!isControlEnvelope(parsedData)) {
       adjustedPayload = JSON.stringify({
         ...parsed,
+        etag: typeof parsed.etag === 'string' ? parsed.etag : cached.etag,
+        tags: Array.isArray(parsed.tags) ? parsed.tags : cached.tags,
         serverStaleTime: remainingTtlMs,
       });
     }

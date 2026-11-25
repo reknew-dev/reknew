@@ -1,6 +1,6 @@
 import type React from 'react';
 import { Suspense } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
 import { createTag, redirect, serverLoader } from '../../packages/reknew/src/server/loader-action';
@@ -549,5 +549,90 @@ describe('handleSsr streaming SSR handler', () => {
     expect(headEntry.scope).toBe('public');
     expect(headEntry.staleTime).toBe(20_000);
     expect(headEntry.serverStaleTime).toBe(180_000);
+  });
+
+  it('caches public loaders with staleTime: 0 using default serverStaleTime (300s) and injects remainingTtlMs on HIT', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const memoryCache = createServerMemoryCache();
+      let execCount = 0;
+
+      const zeroClientStalePubLoader = serverLoader(
+        async () => {
+          execCount += 1;
+          return { items: ['a', 'b'] };
+        },
+        {
+          id: 'zeroClientStalePubLoader',
+          scope: 'public',
+          staleTime: 0,
+        },
+      );
+
+      const privSiblingLoader = serverLoader(async () => ({ user: 'ok' }), {
+        id: 'privSiblingForTtlCheck',
+        scope: 'private',
+      });
+
+      const ssrManifest: RouteManifest = {
+        routes: [],
+        match: (pathname) => {
+          if (pathname === '/default-server-ttl') {
+            return {
+              id: 'default-server-ttl',
+              pattern: '^/default-server-ttl$',
+              params: {},
+              component: () => <div>Zero Client Stale</div>,
+              loaders: [zeroClientStalePubLoader],
+            };
+          }
+          if (pathname === '/dynamic-shared-ttl') {
+            return {
+              id: 'dynamic-shared-ttl',
+              pattern: '^/dynamic-shared-ttl$',
+              params: {},
+              component: () => <div>Dynamic Shared TTL</div>,
+              loaders: [zeroClientStalePubLoader, privSiblingLoader],
+            };
+          }
+          return null;
+        },
+      };
+
+      const res1 = await handleSsr(new Request('https://example.com/default-server-ttl'), {
+        manifest: ssrManifest,
+        serverMemoryCache: memoryCache,
+      });
+      expect(res1.status).toBe(200);
+      expect(execCount).toBe(1);
+
+      vi.setSystemTime(Date.now() + 100_000);
+
+      const res2 = await handleSsr(new Request('https://example.com/default-server-ttl'), {
+        manifest: ssrManifest,
+        serverMemoryCache: memoryCache,
+      });
+      expect(res2.status).toBe(200);
+      expect(execCount).toBe(1);
+      expect(res2.headers.get('cache-control')).toContain('s-maxage=200');
+
+      const res3 = await handleSsr(new Request('https://example.com/dynamic-shared-ttl'), {
+        manifest: ssrManifest,
+        serverMemoryCache: memoryCache,
+        disablePpr: true,
+      });
+      expect(res3.status).toBe(200);
+      expect(execCount).toBe(1);
+
+      const html3 = await res3.text();
+      const cacheMatch = html3.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+      const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
+      const entry = cacheJson['zeroClientStalePubLoader:{}'];
+      expect(entry).toBeDefined();
+      expect(entry.serverStaleTime).toBeLessThanOrEqual(200_000);
+      expect(entry.serverStaleTime).toBeGreaterThanOrEqual(199_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -143,7 +143,11 @@ function classifyRouteLoaders(matchedRoute: MatchedRoute): {
   }
 
   const isPurePublic = isPurePublicRoute(matchedRoute);
-  const isMixed = publicLoaders.length > 0 && privateLoaders.length > 0;
+  const headLoaderScope = matchedRoute.head?.loader
+    ? (matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope)
+    : undefined;
+  const isMixed =
+    publicLoaders.length > 0 && privateLoaders.length > 0 && headLoaderScope !== 'private';
 
   return { isPurePublic, isMixed, publicLoaders, privateLoaders };
 }
@@ -165,12 +169,12 @@ async function resolvePublicLoaderEntry(
   memoryCache?: ServerMemoryCache,
 ): Promise<ResolvedPublicLoaderEntry | RedirectEnvelope | NotFoundEnvelope> {
   const cacheKey = `${loader.id}:${canonicalJson(args)}`;
-  const serverStaleTime = loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+  const serverStaleTime = loader.options?.serverStaleTime ?? 300_000;
   const staleTime = loader.options?.staleTime ?? 0;
   const now = Date.now();
   const start = performance.now();
 
-  if (memoryCache) {
+  if (memoryCache && serverStaleTime > 0) {
     const cached = await memoryCache.get(cacheKey);
     if (cached) {
       const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - now);
@@ -180,6 +184,10 @@ async function resolvePublicLoaderEntry(
         data = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed;
       } catch {
         data = cached.jsonPayload;
+      }
+
+      if (isRedirectEnvelope(data) || isNotFoundEnvelope(data)) {
+        return data;
       }
 
       return {
@@ -195,7 +203,15 @@ async function resolvePublicLoaderEntry(
     }
   }
 
-  const result = await loader(args);
+  let result: unknown;
+  try {
+    result = await loader(args);
+  } catch (err) {
+    if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
+      return err;
+    }
+    throw err;
+  }
   const durationMs = performance.now() - start;
   if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
     return result;
@@ -209,7 +225,12 @@ async function resolvePublicLoaderEntry(
 
   if (memoryCache && serverStaleTime > 0) {
     await memoryCache.set(cacheKey, {
-      jsonPayload: JSON.stringify({ data: normalizedResult }),
+      jsonPayload: JSON.stringify({
+        data: normalizedResult,
+        etag,
+        tags: normalizedTags,
+        serverStaleTime,
+      }),
       etag,
       tags: normalizedTags,
       createdAt: now,
@@ -404,6 +425,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       let headHtml = '';
 
       const effectiveShellMemoryCache = options.disablePpr ? undefined : options.serverMemoryCache;
+      const publicShellCtx = createRequestContext({ currentScope: 'public' });
 
       if (matchedRoute.head) {
         let headLoaderData: unknown;
@@ -420,7 +442,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 })
               : undefined;
 
-            const entry = await resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache);
+            const entry = await runWithRequestContext(publicShellCtx, () =>
+              resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache),
+            );
 
             if (isRedirectEnvelope(entry)) {
               return new Response(null, {
@@ -447,7 +471,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               etag: entry.etag,
               tags: entry.tags,
               scope: 'public',
-              serverStaleTime: entry.serverStaleTime,
+              serverStaleTime: entry.remainingTtlMs,
               staleTime: entry.staleTime,
             };
 
@@ -469,7 +493,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       for (const loader of loaderClassification.publicLoaders) {
         const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-        const entry = await resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache);
+        const entry = await runWithRequestContext(publicShellCtx, () =>
+          resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache),
+        );
 
         if (isRedirectEnvelope(entry)) {
           return new Response(null, {
@@ -495,7 +521,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           etag: entry.etag,
           tags: entry.tags,
           scope: 'public' as const,
-          serverStaleTime: entry.serverStaleTime,
+          serverStaleTime: entry.remainingTtlMs,
           staleTime: entry.staleTime,
         };
         publicCache[cacheKey] = entryMeta;
@@ -582,13 +608,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       shellTemplate = earlyHeadHtml + shellReactHtml + closingHtml;
       const shellEtag = generateWeakEtag(shellTemplate);
 
-      await options.serverMemoryCache.set(shellCacheKey, {
-        jsonPayload: shellTemplate,
-        etag: shellEtag,
-        tags: combinedPublicTags,
-        createdAt: Date.now(),
-        ttlMs: minPublicStaleTime,
-      });
+      if (minPublicStaleTime > 0) {
+        await options.serverMemoryCache.set(shellCacheKey, {
+          jsonPayload: shellTemplate,
+          etag: shellEtag,
+          tags: combinedPublicTags,
+          createdAt: Date.now(),
+          ttlMs: minPublicStaleTime,
+        });
+      }
     }
 
     const reqNonce = generateCspNonce();
@@ -793,7 +821,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               etag: entry.etag,
               tags: entry.tags,
               scope: 'public',
-              serverStaleTime: entry.serverStaleTime,
+              serverStaleTime: entry.remainingTtlMs,
               staleTime: entry.staleTime,
             };
 
@@ -890,7 +918,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               etag: entry.etag,
               tags: entry.tags,
               scope: 'public' as const,
-              serverStaleTime: entry.serverStaleTime,
+              serverStaleTime: entry.remainingTtlMs,
               staleTime: entry.staleTime,
             };
             initialCache[cacheKey] = entryMeta;
