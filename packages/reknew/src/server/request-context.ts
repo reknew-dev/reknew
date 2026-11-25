@@ -203,7 +203,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
       executedLoaders.set(key, {
         loaderId,
         args,
-        scope: currentScope ?? 'private',
+        scope: getActiveScope() ?? 'private',
         status: existing ? 'HIT' : 'MISS',
         isUnhoisted,
       });
@@ -250,8 +250,20 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     }
 
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const mergedHeaders = new Headers(
+      typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined,
+    );
+    if (fetchInit?.headers) {
+      new Headers(fetchInit.headers).forEach((value, key) => {
+        mergedHeaders.set(key, value);
+      });
+    }
+    const sortedHeaders = Array.from(mergedHeaders.entries())
+      .map(([k, v]) => [k.toLowerCase(), v] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
+    const fetchKey = sortedHeaders.length > 0 ? `${url}:${canonicalJson(sortedHeaders)}` : url;
 
-    let cached = fetchCache.get(url);
+    let cached = fetchCache.get(fetchKey);
     if (!cached) {
       cached = (async () => {
         const response = await globalThis.fetch(input, fetchInit);
@@ -263,7 +275,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
           headers: new Headers(response.headers),
         };
       })();
-      fetchCache.set(url, cached);
+      fetchCache.set(fetchKey, cached);
     }
 
     const data = await cached;
