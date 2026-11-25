@@ -16,11 +16,18 @@ export function escapeHtml(str: string): string {
 }
 
 const VALID_ATTR_NAME_REGEX = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
+const EVENT_HANDLER_ATTR_REGEX = /^on/i;
 
-function formatAttributes(item: Record<string, string | undefined>): string {
+function formatAttributes(item: Record<string, unknown>): string {
   return Object.entries(item)
-    .filter(([k, v]) => v !== undefined && VALID_ATTR_NAME_REGEX.test(k))
-    .map(([k, v]) => `${k}="${escapeHtml(v as string)}"`)
+    .filter(
+      ([k, v]) =>
+        v !== undefined &&
+        v !== null &&
+        VALID_ATTR_NAME_REGEX.test(k) &&
+        !EVENT_HANDLER_ATTR_REGEX.test(k),
+    )
+    .map(([k, v]) => `${k}="${escapeHtml(String(v))}"`)
     .join(' ');
 }
 
@@ -51,7 +58,11 @@ export function renderHeadElements(metadata: HeadMetadata): string {
 
   if (metadata.preloadImages) {
     for (const url of metadata.preloadImages) {
-      parts.push(`<link rel="preload" as="image" href="${escapeHtml(url)}" fetchpriority="high"/>`);
+      if (typeof url === 'string' && url.length > 0) {
+        parts.push(
+          `<link rel="preload" as="image" href="${escapeHtml(url)}" fetchpriority="high"/>`,
+        );
+      }
     }
   }
 

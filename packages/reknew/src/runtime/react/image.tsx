@@ -1,5 +1,5 @@
 import type { CSSProperties, ImgHTMLAttributes, Ref, SyntheticEvent } from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { preload } from 'react-dom';
 
 const DEFAULT_BREAKPOINTS = [384, 640, 750, 1080, 1200, 1920];
@@ -42,14 +42,26 @@ function findReusedImageSource(src: string): string | undefined {
 
   window.performance.setResourceTimingBufferSize?.(1000);
 
-  const baseSrc = src.split('?')[0] ?? src;
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(src, window.location.origin);
+  } catch {
+    return undefined;
+  }
+
   const entries = window.performance.getEntriesByType('resource');
 
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i];
-    if (entry?.name?.includes(baseSrc) && entry.name !== src) {
-      return entry.name;
+    if (!entry?.name) {
+      continue;
     }
+    try {
+      const entryUrl = new URL(entry.name, window.location.origin);
+      if (entryUrl.pathname === targetUrl.pathname && entryUrl.href !== targetUrl.href) {
+        return entry.name;
+      }
+    } catch {}
   }
 
   return undefined;
@@ -73,11 +85,32 @@ export function Image({
   ref,
   ...restProps
 }: ImageProps) {
-  const [isLoaded, setIsLoaded] = useState(false);
+  const localImgRef = useRef<HTMLImageElement | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const isLoaded = loadedSrc === src;
   const [reusedSrc, setReusedSrc] = useState<string | undefined>(undefined);
+
+  const mergedRef = useCallback(
+    (node: HTMLImageElement | null) => {
+      localImgRef.current = node;
+      if (typeof ref === 'function') {
+        return ref(node);
+      }
+      if (ref && typeof ref === 'object') {
+        (ref as { current: HTMLImageElement | null }).current = node;
+      }
+      return undefined;
+    },
+    [ref],
+  );
 
   useEffect(() => {
     if (placeholder !== 'reuse' || isLoaded) {
+      setReusedSrc(undefined);
+      return;
+    }
+    if (localImgRef.current?.complete && localImgRef.current.naturalWidth > 0) {
+      setLoadedSrc(src);
       setReusedSrc(undefined);
       return;
     }
@@ -109,8 +142,9 @@ export function Image({
 
   let computedStyle = styleProp;
   if (placeholder === 'reuse' && !isLoaded && reusedSrc) {
+    const escapedReusedSrc = reusedSrc.replace(/["\\\n\r]/g, '\\$&');
     computedStyle = {
-      backgroundImage: `url("${reusedSrc}")`,
+      backgroundImage: `url("${escapedReusedSrc}")`,
       backgroundSize: 'cover',
       ...styleProp,
     };
@@ -118,14 +152,14 @@ export function Image({
 
   const handleLoad = (event: SyntheticEvent<HTMLImageElement>) => {
     if (placeholder === 'reuse') {
-      setIsLoaded(true);
+      setLoadedSrc(src);
     }
     onLoad?.(event);
   };
 
   return (
     <img
-      ref={ref}
+      ref={mergedRef}
       src={src}
       alt={alt}
       width={width}

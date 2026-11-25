@@ -200,4 +200,39 @@ describe('createHead and renderHeadElements', () => {
     });
     expect(meta.title).toBe('Proxy: Hello');
   });
+
+  it('blocks on* event-handler attributes, skips null/undefined, coerces primitives, and skips empty preloadImages', () => {
+    const html = renderHeadElements({
+      meta: [
+        {
+          name: 'description',
+          onload: 'alert(1)',
+          onerror: 'alert(2)',
+          ONCLICK: 'alert(3)',
+          content: 123 as unknown as string,
+          optional: null as unknown as string,
+        },
+      ],
+      links: [
+        {
+          rel: 'icon',
+          onfocus: 'xss()',
+          href: '/favicon.ico',
+        },
+      ],
+      preloadImages: ['', '/images/valid.webp'],
+    });
+
+    expect(html).toContain('<meta name="description" content="123"/>');
+    expect(html).toContain('<link rel="icon" href="/favicon.ico"/>');
+    expect(html).toContain(
+      '<link rel="preload" as="image" href="/images/valid.webp" fetchpriority="high"/>',
+    );
+    expect(html).not.toContain('onload');
+    expect(html).not.toContain('onerror');
+    expect(html).not.toContain('ONCLICK');
+    expect(html).not.toContain('onfocus');
+    expect(html).not.toContain('optional');
+    expect(html).not.toContain('href=""');
+  });
 });
