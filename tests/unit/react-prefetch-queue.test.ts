@@ -128,4 +128,45 @@ describe('createPrefetchQueue', () => {
     expect(recoveryTask).toHaveBeenCalledTimes(1);
     expect(queue.isQueued('retry-key')).toBe(false);
   });
+
+  it('resolves queued tasks on clear() without hanging and prevents stale release from corrupting new concurrency', async () => {
+    const queue = createPrefetchQueue({ concurrency: 1 });
+    let resolveStale!: (v: string) => void;
+    const stalePromise = new Promise<string>((resolve) => {
+      resolveStale = resolve;
+    });
+
+    const pStale = queue.enqueue(() => stalePromise, 'stale-key');
+    const pQueued = queue.enqueue(async () => 'queued-val', 'queued-key');
+    expect(queue.getActiveCount()).toBe(1);
+    expect(queue.getQueueLength()).toBe(1);
+
+    queue.clear();
+    expect(queue.getActiveCount()).toBe(0);
+    expect(queue.getQueueLength()).toBe(0);
+    expect(await pQueued).toBeUndefined();
+
+    let resolveFreshA!: (v: string) => void;
+    const freshAPromise = new Promise<string>((resolve) => {
+      resolveFreshA = resolve;
+    });
+    const freshATask = vi.fn(() => freshAPromise);
+    const freshBTask = vi.fn(async () => 'fresh-b');
+
+    const pFreshA = queue.enqueue(freshATask, 'fresh-a');
+    const pFreshB = queue.enqueue(freshBTask, 'fresh-b');
+    expect(queue.getActiveCount()).toBe(1);
+    expect(freshBTask).not.toHaveBeenCalled();
+
+    resolveStale('stale-done');
+    await pStale;
+
+    expect(queue.getActiveCount()).toBe(1);
+    expect(freshBTask).not.toHaveBeenCalled();
+
+    resolveFreshA('fresh-a');
+    expect(await pFreshA).toBe('fresh-a');
+    expect(await pFreshB).toBe('fresh-b');
+    expect(queue.getActiveCount()).toBe(0);
+  });
 });

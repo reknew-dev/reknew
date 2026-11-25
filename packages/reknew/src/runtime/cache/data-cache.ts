@@ -725,6 +725,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         if (entry.tags.includes(tag)) {
           skipInitialRevalidateKeys.delete(key);
           entry.staleAt = 0;
+          entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
           const subs = subscribersByKey.get(key);
           if (subs && subs.size > 0 && effectiveFetcher) {
             const { loaderId, args: parsedArgs } = parseCacheKey(key);
@@ -764,6 +765,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       if (entry) {
         skipInitialRevalidateKeys.delete(key);
         entry.staleAt = 0;
+        entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
         const subs = subscribersByKey.get(key);
         if (subs && subs.size > 0 && effectiveFetcher) {
           const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;

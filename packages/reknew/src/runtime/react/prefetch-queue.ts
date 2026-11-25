@@ -1,5 +1,6 @@
 export interface PrefetchQueueOptions {
   concurrency?: number;
+  cooldownMs?: number;
   shouldSkipPrefetch?: () => boolean;
 }
 
@@ -28,11 +29,14 @@ function defaultShouldSkipPrefetch(): boolean {
 
 export function createPrefetchQueue(options: PrefetchQueueOptions = {}): PrefetchQueue {
   const concurrency = options.concurrency ?? 2;
+  const cooldownMs = options.cooldownMs ?? 0;
   const shouldSkip = options.shouldSkipPrefetch ?? defaultShouldSkipPrefetch;
 
+  let generation = 0;
   let activeCount = 0;
   const queue: QueuedItem[] = [];
   const inFlightKeys = new Set<string>();
+  const recentCompletedAt = new Map<string, number>();
 
   const drain = () => {
     activeCount = Math.max(0, activeCount - 1);
@@ -50,10 +54,17 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
     reject: (reason?: unknown) => void,
     key?: string,
   ) => {
+    const taskGen = generation;
     activeCount += 1;
-    const release = () => {
+    const release = (markCompleted: boolean) => {
+      if (taskGen !== generation) {
+        return;
+      }
       if (key) {
         inFlightKeys.delete(key);
+        if (markCompleted && cooldownMs > 0) {
+          recentCompletedAt.set(key, Date.now());
+        }
       }
       drain();
     };
@@ -61,17 +72,17 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
     try {
       taskPromise = Promise.resolve(task());
     } catch (error) {
-      release();
+      release(false);
       reject(error);
       return;
     }
     taskPromise.then(
       (value) => {
-        release();
+        release(true);
         resolve(value);
       },
       (error) => {
-        release();
+        release(false);
         reject(error);
       },
     );
@@ -86,6 +97,12 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
       if (key) {
         if (inFlightKeys.has(key)) {
           return Promise.resolve(undefined);
+        }
+        if (cooldownMs > 0) {
+          const completedAt = recentCompletedAt.get(key);
+          if (completedAt !== undefined && Date.now() - completedAt < cooldownMs) {
+            return Promise.resolve(undefined);
+          }
         }
         inFlightKeys.add(key);
       }
@@ -111,8 +128,13 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
     },
 
     clear(): void {
-      queue.length = 0;
+      generation += 1;
+      const pending = queue.splice(0, queue.length);
+      for (const item of pending) {
+        item.resolve(undefined);
+      }
       inFlightKeys.clear();
+      recentCompletedAt.clear();
       activeCount = 0;
     },
 
