@@ -142,7 +142,7 @@ export async function handlePublicLoader(
     ? loader.options.cacheTag(validatedArgs)
     : [];
 
-  if (rev && options.secrets && options.secrets.length > 0) {
+  if (rev && loaderTags.length > 0 && options.secrets && options.secrets.length > 0) {
     const verification = await verifyRevisionToken({
       token: rev,
       loaderTags,

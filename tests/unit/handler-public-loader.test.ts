@@ -663,4 +663,53 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(json.etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
     expect(json.tags).toEqual(['article:warmed-1']);
   });
+
+  it('does not bypass memoryCache with rev token when public loader has no cacheTag', async () => {
+    const cache = createServerMemoryCache();
+    let execCount = 0;
+
+    const taglessLoader = serverLoader(
+      async () => {
+        execCount += 1;
+        return { v: execCount };
+      },
+      {
+        id: 'taglessPubLoader',
+        scope: 'public',
+        serverStaleTime: 60_000,
+      },
+    );
+
+    const secret = 'tagless-rev-secret';
+    const res1 = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/taglessPubLoader?args={}'),
+      {
+        loaders: { taglessPubLoader: taglessLoader },
+        memoryCache: cache,
+        secrets: [secret],
+      },
+    );
+    expect(res1.status).toBe(200);
+    expect(execCount).toBe(1);
+
+    const revToken = await createRevisionToken({
+      invalidatedTags: ['unrelated:tag'],
+      secret,
+    });
+
+    const res2 = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/taglessPubLoader?args={}&rev=${encodeURIComponent(revToken)}`,
+      ),
+      {
+        loaders: { taglessPubLoader: taglessLoader },
+        memoryCache: cache,
+        secrets: [secret],
+      },
+    );
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get('x-reknew-rev')).toBeNull();
+    expect(execCount).toBe(1);
+    expect(await res2.json()).toMatchObject({ data: { v: 1 } });
+  });
 });

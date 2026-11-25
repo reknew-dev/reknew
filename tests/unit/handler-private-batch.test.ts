@@ -226,4 +226,94 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
       message: 'Database timeout',
     });
   });
+
+  it('keys responses by raw request args for schema-defaulted loaders, isolates schema/public errors, and ignores null items', async () => {
+    const { createBatchScheduler } = await import(
+      '../../packages/reknew/src/runtime/cache/batch-scheduler'
+    );
+
+    const defaultedLoader = serverLoader(
+      async (args: { limit: number }) => ({ limit: args.limit, items: ['a'] }),
+      {
+        id: 'defaultedPrivLoader',
+        scope: 'private',
+        schema: {
+          parse: (raw: unknown) => {
+            const obj = (raw ?? {}) as { limit?: number };
+            if (obj.limit !== undefined && typeof obj.limit !== 'number') {
+              throw new Error('limit must be a number');
+            }
+            return { limit: obj.limit ?? 10 };
+          },
+        },
+      },
+    );
+
+    const publicOnlyLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'publicDisallowedLoader',
+      scope: 'public',
+    });
+
+    const scheduler = createBatchScheduler(
+      async (items) => {
+        const res = await handlePrivateBatch(
+          new Request('https://example.com/_reknew/private-batch', {
+            method: 'POST',
+            headers: {
+              'X-Reknew-Request': '1',
+              Origin: 'https://example.com',
+              Host: 'example.com',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ loaders: items }),
+          }),
+          {
+            loaders: {
+              defaultedPrivLoader: defaultedLoader,
+              publicDisallowedLoader: publicOnlyLoader,
+            },
+          },
+        );
+        return res.json();
+      },
+      { delayMs: 0 },
+    );
+
+    const pDefault = scheduler.schedule({ loaderId: 'defaultedPrivLoader', args: {} });
+    const pInvalid = scheduler.schedule({
+      loaderId: 'defaultedPrivLoader',
+      args: { limit: 'bad' },
+    });
+    const pPublic = scheduler.schedule({ loaderId: 'publicDisallowedLoader', args: {} });
+
+    const invalidExpect = expect(pInvalid).rejects.toThrow(/Schema validation failed/);
+    const publicExpect = expect(pPublic).rejects.toThrow(/Public loaders cannot be requested/);
+
+    await scheduler.flush();
+    expect(await pDefault).toEqual({ limit: 10, items: ['a'] });
+    await invalidExpect;
+    await publicExpect;
+
+    const nullItemRes = await handlePrivateBatch(
+      new Request('https://example.com/_reknew/private-batch', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          Origin: 'https://example.com',
+          Host: 'example.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ loaders: [null, { loaderId: 'defaultedPrivLoader', args: {} }] }),
+      }),
+      {
+        loaders: { defaultedPrivLoader: defaultedLoader },
+      },
+    );
+    expect(nullItemRes.status).toBe(200);
+    const nullItemJson = await nullItemRes.json();
+    expect(nullItemJson.updated['defaultedPrivLoader:{}']?.data).toEqual({
+      limit: 10,
+      items: ['a'],
+    });
+  });
 });
