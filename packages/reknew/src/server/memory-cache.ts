@@ -169,23 +169,25 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     key: CacheKey,
     compute: () => Promise<ServerCacheEntry>,
   ): Promise<ServerCacheEntry> {
-    const cached = await get(key);
-    if (cached) {
-      return cached;
-    }
-
     const inFlight = inFlightMap.get(key);
     if (inFlight) {
       return inFlight;
     }
 
-    const promise = (async () => {
+    let promise!: Promise<ServerCacheEntry>;
+    promise = (async () => {
       try {
+        const cached = await get(key);
+        if (cached) {
+          return cached;
+        }
         const result = await compute();
         await set(key, result);
         return result;
       } finally {
-        inFlightMap.delete(key);
+        if (inFlightMap.get(key) === promise) {
+          inFlightMap.delete(key);
+        }
       }
     })();
 
