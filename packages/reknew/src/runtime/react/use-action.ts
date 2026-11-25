@@ -14,17 +14,25 @@ import { useCache } from './use-cache';
 const MAX_ACTIVE_LOADERS = 10;
 
 function parseTargetKey(key: string): { loaderId: string; args: unknown } {
-  const separatorIdx = key.indexOf(':');
-  const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
-  let parsedArgs: unknown = {};
-  if (separatorIdx !== -1) {
+  let searchFrom = 0;
+  while (searchFrom < key.length) {
+    const separatorIdx = key.indexOf(':', searchFrom);
+    if (separatorIdx === -1) {
+      break;
+    }
+    const candidateArgs = key.slice(separatorIdx + 1);
     try {
-      parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
+      const parsedArgs = JSON.parse(candidateArgs) as unknown;
+      return { loaderId: key.slice(0, separatorIdx), args: parsedArgs };
     } catch {
-      parsedArgs = {};
+      searchFrom = separatorIdx + 1;
     }
   }
-  return { loaderId, args: parsedArgs };
+  const fallbackIdx = key.indexOf(':');
+  return {
+    loaderId: fallbackIdx !== -1 ? key.slice(0, fallbackIdx) : key,
+    args: {},
+  };
 }
 
 type ActionExecutor<TArgs, TResult> = (payload: {
@@ -186,6 +194,9 @@ export function useAction<TArgs, TResult>(
                 payload.invalidatedTags ?? [],
                 payload.rev,
               );
+            }
+            for (let i = rollbacks.length - 1; i >= 0; i--) {
+              rollbacks[i]?.();
             }
             result = (
               payload.actionResult !== undefined ? payload.actionResult : payload

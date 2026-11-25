@@ -1402,4 +1402,239 @@ describe('React runtime hooks & DataCacheProvider', () => {
       vi.useRealTimers();
     }
   });
+
+  it('discards delayed private-batch responses when userScope changes mid-flight', async () => {
+    const originalFetch = globalThis.fetch;
+    let resolveDelayedFetch: ((res: Response) => void) | undefined;
+    const mockFetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveDelayedFetch = resolve;
+        }),
+    );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const cache = createDataCache({
+        userScope: 'hmac_u1',
+        batchSchedulerOptions: { delayMs: 0 },
+      });
+      const privLoader = __createLoaderProxy<Record<string, never>, { user: string }>(
+        'privProfile',
+        {
+          scope: 'private',
+        },
+      );
+
+      const pendingFetch = cache.fetch(privLoader, {});
+      await new Promise((r) => setTimeout(r, 10));
+
+      cache.setUserScope('guest');
+      expect(cache.getUserScope()).toBe('guest');
+
+      resolveDelayedFetch?.(
+        new Response(
+          JSON.stringify({
+            userScope: 'hmac_u1',
+            notModified: [],
+            updated: {
+              'privProfile:{}': {
+                data: { user: 'Alice' },
+                etag: 'W/"alice"',
+                tags: [],
+              },
+            },
+            errors: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+      await pendingFetch.catch(() => undefined);
+
+      expect(cache.getUserScope()).toBe('guest');
+      expect(cache.getData(privLoader, {})).toBeUndefined();
+      expect(cache.getSnapshot('privProfile:{}').status).toBe('pending');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('broadcasts auth:change from static SSR tab on action userScope change without broadcasting initial private-batch hydrate', async () => {
+    const originalFetch = globalThis.fetch;
+    const postedMessages: unknown[] = [];
+
+    class MockStaticBC {
+      static instances: MockStaticBC[] = [];
+      name: string;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+        MockStaticBC.instances.push(this);
+      }
+      postMessage(data: unknown) {
+        postedMessages.push(data);
+        for (const ch of MockStaticBC.instances) {
+          if (ch !== this && ch.name === this.name) {
+            ch.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        const idx = MockStaticBC.instances.indexOf(this);
+        if (idx !== -1) {
+          MockStaticBC.instances.splice(idx, 1);
+        }
+      }
+    }
+
+    const originalBC = globalThis.BroadcastChannel;
+    globalThis.BroadcastChannel = MockStaticBC as unknown as typeof BroadcastChannel;
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          userScope: 'hmac_u1',
+          notModified: [],
+          updated: {
+            'privStaticTest:{}': {
+              data: { ok: true },
+              etag: 'W/"s1"',
+              tags: [],
+            },
+          },
+          errors: {},
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      const staticCache = createDataCache({ batchSchedulerOptions: { delayMs: 0 } });
+      const logoutAction = __createActionProxy<{ ok: boolean }, { loggedOut: boolean }>(
+        'logoutFromStatic',
+        async () => ({
+          actionResult: { loggedOut: true },
+          updatedLoaders: {},
+          invalidatedTags: [],
+          userScope: 'guest',
+        }),
+      );
+
+      let runLogout: ((args: { ok: boolean }) => Promise<unknown>) | undefined;
+      render(
+        <DataCacheProvider cache={staticCache}>
+          <StaticLogoutTrigger
+            action={logoutAction}
+            onReady={(exec) => {
+              runLogout = exec;
+            }}
+          />
+        </DataCacheProvider>,
+      );
+
+      const privLoader = __createLoaderProxy<Record<string, never>, { ok: boolean }>(
+        'privStaticTest',
+        { scope: 'private' },
+      );
+      await staticCache.fetch(privLoader, {});
+      expect(staticCache.getUserScope()).toBe('hmac_u1');
+      expect(postedMessages).toHaveLength(0);
+
+      const secondStaticCache = createDataCache({ batchSchedulerOptions: { delayMs: 0 } });
+      let runSecondLogout: ((args: { ok: boolean }) => Promise<unknown>) | undefined;
+      render(
+        <DataCacheProvider cache={secondStaticCache}>
+          <StaticLogoutTrigger
+            action={logoutAction}
+            onReady={(exec) => {
+              runSecondLogout = exec;
+            }}
+          />
+        </DataCacheProvider>,
+      );
+
+      await act(async () => {
+        await runSecondLogout?.({ ok: true });
+      });
+
+      expect(postedMessages).toEqual([{ type: 'auth:change', userScope: 'guest' }]);
+      void runLogout;
+    } finally {
+      globalThis.BroadcastChannel = originalBC;
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('clears remaining optimistic overlays when useAction succeeds with empty updatedLoaders and invalidatedTags', async () => {
+    const cache = createDataCache();
+    const notesLoader = __createLoaderProxy<Record<string, never>, { text: string }>(
+      'notesLoader',
+      {
+        scope: 'private',
+      },
+    );
+    cache.setEntryData('notesLoader:{}', { text: 'Original' }, { scope: 'private' });
+
+    const noopAction = __createActionProxy<{ text: string }, { ok: boolean }>(
+      'noopWithOptimistic',
+      async () => ({
+        actionResult: { ok: true },
+        updatedLoaders: {},
+        invalidatedTags: [],
+      }),
+    );
+
+    let runAction: ((args: { text: string }) => Promise<unknown>) | undefined;
+    render(
+      <DataCacheProvider cache={cache}>
+        <NotesOptimisticView
+          loader={notesLoader}
+          action={noopAction}
+          onReady={(exec) => {
+            runAction = exec;
+          }}
+        />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByTestId('note-text').textContent).toBe('Original');
+
+    await act(async () => {
+      await runAction?.({ text: 'Optimistic Draft' });
+    });
+
+    expect(screen.getByTestId('note-text').textContent).toBe('Original');
+    expect(cache.getData(notesLoader, {})).toEqual({ text: 'Original' });
+  });
 });
+
+function StaticLogoutTrigger({
+  action,
+  onReady,
+}: {
+  action: ActionClientProxy<{ ok: boolean }, { loggedOut: boolean }>;
+  onReady: (exec: (args: { ok: boolean }) => Promise<unknown>) => void;
+}) {
+  const { execute } = useAction(action);
+  onReady(execute);
+  return <div>Static</div>;
+}
+
+function NotesOptimisticView({
+  loader,
+  action,
+  onReady,
+}: {
+  loader: LoaderClientProxy<Record<string, never>, { text: string }>;
+  action: ActionClientProxy<{ text: string }, { ok: boolean }>;
+  onReady: (exec: (args: { text: string }) => Promise<unknown>) => void;
+}) {
+  const data = loader.read({});
+  const { execute } = useAction(action, {
+    optimistic: (args, c) => {
+      c.setData(loader, {}, { text: args.text });
+    },
+  });
+  onReady(execute);
+  return <div data-testid="note-text">{data.text}</div>;
+}

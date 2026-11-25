@@ -106,7 +106,7 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
     }
 
     const unsubscribeScope = defaultCache.subscribeUserScope?.((newScope, prevScope) => {
-      if (isApplyingRemote || prevScope === undefined || newScope === prevScope) {
+      if (isApplyingRemote || newScope === prevScope) {
         return;
       }
       if (broadcast) {
