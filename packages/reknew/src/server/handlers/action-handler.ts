@@ -89,6 +89,14 @@ export async function handleAction(
     return new Response('Invalid JSON payload', { status: 400 });
   }
 
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return new Response('Invalid payload format', { status: 400 });
+  }
+
+  if (payload.activeLoaders !== undefined && !Array.isArray(payload.activeLoaders)) {
+    return new Response('activeLoaders must be an array', { status: 400 });
+  }
+
   if (payload.activeLoaders && payload.activeLoaders.length > 10) {
     return new Response('activeLoaders exceeds maximum limit of 10', {
       status: 400,
@@ -136,6 +144,17 @@ export async function handleAction(
   const debugLoaderEntries: DebugLoaderLogEntry[] = [];
 
   if (invalidatedTags.length > 0 && options.loaders) {
+    const privateRefetchCtx = createRequestContext({
+      ...options.contextInit,
+      currentScope: 'private',
+    });
+    const isControlEnvelope = (value: unknown): boolean => {
+      if (typeof value !== 'object' || value === null) {
+        return false;
+      }
+      const envelopeType = (value as Record<string, unknown>).$type;
+      return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
+    };
     const tagSet = new Set(invalidatedTags);
     const scheduledKeys = new Set<string>();
     const matchedTasks: Array<{
@@ -174,10 +193,13 @@ export async function handleAction(
               ...options.contextInit,
               currentScope: 'public',
             })
-          : ctx;
+          : privateRefetchCtx;
       const loaderStart = performance.now();
       const rawData = await runWithRequestContext(loaderCtx, () => loader(loaderArgs));
       const loaderDurationMs = performance.now() - loaderStart;
+      if (isControlEnvelope(rawData)) {
+        return;
+      }
       const data = normalizeLoaderData(rawData);
       const etag = generateWeakEtag(canonicalJson(data));
       const staleTime = loader.options?.staleTime;
@@ -220,7 +242,7 @@ export async function handleAction(
         args: loaderArgs as Record<string, unknown>,
         status: 'MISS',
         durationMs: loaderDurationMs,
-        ttlSeconds: rawTtlMs !== undefined ? Math.round(rawTtlMs / 1000) : undefined,
+        ttlSeconds: rawTtlMs !== undefined ? Math.max(0, Math.round(rawTtlMs / 1000)) : undefined,
         tags,
       });
     };
@@ -269,7 +291,14 @@ export async function handleAction(
         try {
           defaultArgs = loader.options.schema.parse({});
         } catch {
-          continue;
+          if (!loader.acceptsZeroArgs) {
+            continue;
+          }
+          try {
+            defaultArgs = loader.options.schema.parse(undefined);
+          } catch {
+            continue;
+          }
         }
       } else if (!loader.acceptsZeroArgs) {
         continue;
