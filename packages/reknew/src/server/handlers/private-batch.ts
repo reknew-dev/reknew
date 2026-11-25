@@ -14,6 +14,14 @@ export interface PrivateBatchHandlerOptions {
   contextInit?: RequestContextOptions;
 }
 
+function isControlEnvelope(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const envelopeType = (value as Record<string, unknown>).$type;
+  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
+}
+
 export async function handlePrivateBatch(
   request: Request,
   options: PrivateBatchHandlerOptions,
@@ -87,8 +95,20 @@ export async function handlePrivateBatch(
 
   await Promise.all(
     payload.loaders.map(async (item) => {
+      if (!item || typeof item !== 'object' || typeof item.loaderId !== 'string') {
+        return;
+      }
+
+      const responseKey = `${item.loaderId}:${canonicalJson(item.args)}`;
       const loader = options.loaders[item.loaderId];
       if (!loader) {
+        return;
+      }
+
+      if (loader.scope === 'public') {
+        errors[responseKey] = {
+          message: 'Public loaders cannot be requested via private-batch.',
+        };
         return;
       }
 
@@ -96,25 +116,32 @@ export async function handlePrivateBatch(
       if (loader.options.schema) {
         try {
           validatedArgs = loader.options.schema.parse(item.args);
-        } catch {
+        } catch (err) {
+          errors[responseKey] = {
+            message: `Schema validation failed: ${err instanceof Error ? err.message : String(err)}`,
+          };
           return;
         }
       }
 
-      const key = `${loader.id}:${canonicalJson(validatedArgs)}`;
       try {
         const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
         const data = normalizeLoaderData(rawData);
+        if (isControlEnvelope(rawData)) {
+          updated[responseKey] = { data, etag: '', tags: [] };
+          return;
+        }
+
         const etag = generateWeakEtag(canonicalJson(data));
         const tags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
 
         if (item.etag && matchesIfNoneMatch(item.etag, etag)) {
-          notModified.push(key);
+          notModified.push(responseKey);
         } else {
-          updated[key] = { data, etag, tags };
+          updated[responseKey] = { data, etag, tags };
         }
       } catch (err) {
-        errors[key] = {
+        errors[responseKey] = {
           message: err instanceof Error ? err.message : String(err),
         };
       }

@@ -167,4 +167,46 @@ describe('Revision token utility (rev)', () => {
     expect(result.valid).toBe(false);
     expect(result.reason).toBe('invalid_signature');
   });
+
+  it('verifies HMAC before expiration check, rejects non-numeric expireAt as invalid_format, and enforces unmatched_tags for empty loaderTags', async () => {
+    const forgedPast = await verifyRevisionToken({
+      token: '1.user_b.W10.forgedsig',
+      expectedUserScope: 'user_a',
+      secrets: [secret1],
+    });
+    expect(forgedPast.valid).toBe(false);
+    expect(forgedPast.reason).toBe('invalid_signature');
+
+    const nonNumericExpire = await verifyRevisionToken({
+      token: 'notanumber.guest.W10.forgedsig',
+      secrets: [secret1],
+    });
+    expect(nonNumericExpire.valid).toBe(false);
+    expect(nonNumericExpire.reason).toBe('invalid_format');
+
+    const validToken = await createRevisionToken({
+      expireAt: Date.now() + 15_000,
+      userScope: 'user_a',
+      invalidatedTags: ['post:1'],
+      secret: secret1,
+    });
+
+    const emptyLoaderTags = await verifyRevisionToken({
+      token: validToken,
+      expectedUserScope: 'user_a',
+      loaderTags: [],
+      secrets: [secret1],
+    });
+    expect(emptyLoaderTags.valid).toBe(false);
+    expect(emptyLoaderTags.reason).toBe('unmatched_tags');
+
+    const mismatchedScope = await verifyRevisionToken({
+      token: validToken,
+      expectedUserScope: 'user_b',
+      loaderTags: ['post:1'],
+      secrets: [secret1],
+    });
+    expect(mismatchedScope.valid).toBe(false);
+    expect(mismatchedScope.reason).toBe('mismatched_scope');
+  });
 });

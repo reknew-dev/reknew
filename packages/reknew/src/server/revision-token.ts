@@ -21,7 +21,9 @@ function fromBase64Url(base64: string): string {
   if (typeof Buffer !== 'undefined') {
     return Buffer.from(base64, 'base64url').toString('utf8');
   }
-  const padded = base64.replace(/-/g, '+').replace(/_/g, '/');
+  const base64Standard = base64.replace(/-/g, '+').replace(/_/g, '/');
+  const padLength = (4 - (base64Standard.length % 4)) % 4;
+  const padded = padLength === 0 ? base64Standard : base64Standard + '='.repeat(padLength);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -92,10 +94,12 @@ export async function verifyRevisionToken(
     return { valid: false, reason: 'invalid_format' };
   }
 
+  if (!/^\d+$/.test(expireAtStr)) {
+    return { valid: false, reason: 'invalid_format' };
+  }
   const expireAt = Number(expireAtStr);
-  const now = options.now ?? Date.now();
-  if (!Number.isFinite(expireAt) || expireAt <= now) {
-    return { valid: false, expireAt, reason: 'expired' };
+  if (!Number.isFinite(expireAt)) {
+    return { valid: false, reason: 'invalid_format' };
   }
 
   const payload = `${expireAtStr}.${userScopeHash}.${encodedTags}`;
@@ -112,6 +116,11 @@ export async function verifyRevisionToken(
 
   if (!matched) {
     return { valid: false, expireAt, reason: 'invalid_signature' };
+  }
+
+  const now = options.now ?? Date.now();
+  if (expireAt <= now) {
+    return { valid: false, expireAt, reason: 'expired' };
   }
 
   let tags: string[] = [];
@@ -133,7 +142,7 @@ export async function verifyRevisionToken(
     return { valid: false, expireAt, tags, reason: 'mismatched_scope' };
   }
 
-  if (options.loaderTags && options.loaderTags.length > 0) {
+  if (options.loaderTags !== undefined) {
     const hasIntersection = tags.some((t) => options.loaderTags?.includes(t));
     if (!hasIntersection) {
       return { valid: false, expireAt, tags, reason: 'unmatched_tags' };
