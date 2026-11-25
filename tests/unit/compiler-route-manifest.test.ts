@@ -237,4 +237,30 @@ export default function DashboardPage() {
     expect(dashboardRoute?.layoutChunks).toEqual(['RootLayout', 'DashboardLayout']);
     expect(dashboardRoute?.chunks).toContain('DashboardPage');
   });
+
+  it('deduplicates hoisted loader calls when literal argument keys differ only in ordering', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'catalog'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'catalog', 'page.tsx'),
+      `
+import { filterLoader } from './loaders';
+export default function CatalogPage() {
+  const first = filterLoader.read({ b: 2, a: 1 });
+  const second = filterLoader.read({ a: 1, b: 2 });
+  return <div>{first.count + second.count}</div>;
+}
+`,
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const catalogRoute = manifest.routes.find((r) => r.path === '/catalog');
+    expect(catalogRoute).toBeDefined();
+
+    const filterCalls =
+      catalogRoute?.hoistedLoaders.filter((l) => l.loaderName === 'filterLoader') ?? [];
+    expect(filterCalls).toHaveLength(1);
+    expect(filterCalls[0]?.literalArgs).toEqual({ b: 2, a: 1 });
+  });
 });
