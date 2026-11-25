@@ -148,6 +148,67 @@ function removeImportSpecifier(
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+function extractDeclaredNames(patternNode: any, names: Set<string>): void {
+  if (!patternNode || typeof patternNode !== 'object') {
+    return;
+  }
+  switch (patternNode.type) {
+    case 'Identifier':
+      if (typeof patternNode.name === 'string') {
+        names.add(patternNode.name);
+      }
+      break;
+    case 'ObjectPattern':
+      if (Array.isArray(patternNode.properties)) {
+        for (const prop of patternNode.properties) {
+          if (prop.type === 'ObjectProperty') {
+            extractDeclaredNames(prop.value, names);
+          } else if (prop.type === 'RestElement') {
+            extractDeclaredNames(prop.argument, names);
+          }
+        }
+      }
+      break;
+    case 'ArrayPattern':
+      if (Array.isArray(patternNode.elements)) {
+        for (const elem of patternNode.elements) {
+          extractDeclaredNames(elem, names);
+        }
+      }
+      break;
+    case 'AssignmentPattern':
+      extractDeclaredNames(patternNode.left, names);
+      break;
+    case 'RestElement':
+      extractDeclaredNames(patternNode.argument, names);
+      break;
+  }
+}
+
+function isInsideRanges(
+  start: number,
+  end: number,
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+): boolean {
+  for (const range of ranges) {
+    if (start >= range.start && end <= range.end) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function removeStatementRange(s: MagicString, code: string, start: number, end: number): void {
+  let removeEnd = end;
+  if (code[removeEnd] === '\r' && code[removeEnd + 1] === '\n') {
+    removeEnd += 2;
+  } else if (code[removeEnd] === '\n') {
+    removeEnd += 1;
+  }
+  s.remove(start, removeEnd);
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
 function extractObjectProperties(objectNode: any): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   if (objectNode?.type !== 'ObjectExpression' || !Array.isArray(objectNode.properties)) {
@@ -200,6 +261,7 @@ export function transformServerCode(
   options: TransformServerCodeOptions,
 ): TransformResult {
   const isSsr = Boolean(options.ssr);
+  const cleanId = options.id.split('?')[0] ?? options.id;
 
   const ast = parse(code, {
     sourceType: 'module',
@@ -226,7 +288,7 @@ export function transformServerCode(
             varName = parent.id.name;
           }
 
-          const deterministicHash = xxHash64(`${options.id}:${varName}`).slice(0, 8);
+          const deterministicHash = xxHash64(`${cleanId}:${varName}`).slice(0, 8);
           const prefix = calleeName === 'serverLoader' ? 'loader' : 'action';
           const deterministicId = `${prefix}_${varName}_${deterministicHash}`;
 
@@ -343,7 +405,7 @@ export function transformServerCode(
           varName = parent.id.name;
         }
 
-        const deterministicHash = xxHash64(`${options.id}:${varName}`).slice(0, 8);
+        const deterministicHash = xxHash64(`${cleanId}:${varName}`).slice(0, 8);
         const id = extracted.id ?? `loader_${varName}_${deterministicHash}`;
         const replacement = `__createLoaderProxy(${JSON.stringify(id)}, ${JSON.stringify(extracted.meta)})`;
 
@@ -365,7 +427,7 @@ export function transformServerCode(
           varName = parent.id.name;
         }
 
-        const deterministicHash = xxHash64(`${options.id}:${varName}`).slice(0, 8);
+        const deterministicHash = xxHash64(`${cleanId}:${varName}`).slice(0, 8);
         const id = explicitId ?? `action_${varName}_${deterministicHash}`;
         const replacement = `__createActionProxy(${JSON.stringify(id)})`;
 
@@ -375,16 +437,80 @@ export function transformServerCode(
   });
 
   if (hasTransformedLoader || hasTransformedAction) {
-    const outsideReferences = new Set<string>();
-    for (const ref of candidateReferences) {
-      let isInsideTransformed = false;
-      for (const range of transformedRanges) {
-        if (ref.start >= range.start && ref.end <= range.end) {
-          isInsideTransformed = true;
-          break;
+    const excludedRanges = [...transformedRanges];
+    const topLevelDecls: Array<{
+      start: number;
+      end: number;
+      declaredNames: Set<string>;
+      removed: boolean;
+    }> = [];
+
+    for (const stmt of ast.program.body) {
+      if (
+        stmt.type === 'VariableDeclaration' &&
+        typeof stmt.start === 'number' &&
+        typeof stmt.end === 'number'
+      ) {
+        const declaredNames = new Set<string>();
+        for (const declarator of stmt.declarations) {
+          extractDeclaredNames(declarator.id, declaredNames);
+        }
+        if (declaredNames.size > 0) {
+          topLevelDecls.push({
+            start: stmt.start,
+            end: stmt.end,
+            declaredNames,
+            removed: false,
+          });
+        }
+      } else if (
+        stmt.type === 'FunctionDeclaration' &&
+        stmt.id?.type === 'Identifier' &&
+        typeof stmt.id.name === 'string' &&
+        typeof stmt.start === 'number' &&
+        typeof stmt.end === 'number'
+      ) {
+        topLevelDecls.push({
+          start: stmt.start,
+          end: stmt.end,
+          declaredNames: new Set([stmt.id.name]),
+          removed: false,
+        });
+      }
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const decl of topLevelDecls) {
+        if (decl.removed) {
+          continue;
+        }
+        let isReferencedOutside = false;
+        for (const ref of candidateReferences) {
+          if (ref.start >= decl.start && ref.end <= decl.end) {
+            continue;
+          }
+          if (isInsideRanges(ref.start, ref.end, excludedRanges)) {
+            continue;
+          }
+          if (decl.declaredNames.has(ref.name)) {
+            isReferencedOutside = true;
+            break;
+          }
+        }
+        if (!isReferencedOutside) {
+          decl.removed = true;
+          excludedRanges.push({ start: decl.start, end: decl.end });
+          removeStatementRange(s, code, decl.start, decl.end);
+          changed = true;
         }
       }
-      if (!isInsideTransformed) {
+    }
+
+    const outsideReferences = new Set<string>();
+    for (const ref of candidateReferences) {
+      if (!isInsideRanges(ref.start, ref.end, excludedRanges)) {
         outsideReferences.add(ref.name);
       }
     }
@@ -403,13 +529,7 @@ export function transformServerCode(
       );
 
       if (activeSpecifiers.length === 0) {
-        let end = importDecl.end;
-        if (code[end] === '\r' && code[end + 1] === '\n') {
-          end += 2;
-        } else if (code[end] === '\n') {
-          end += 1;
-        }
-        s.remove(importDecl.start, end);
+        removeStatementRange(s, code, importDecl.start, importDecl.end);
       } else if (activeSpecifiers.length < importDecl.specifiers.length) {
         for (const spec of importDecl.specifiers) {
           if (!outsideReferences.has(spec.localName)) {

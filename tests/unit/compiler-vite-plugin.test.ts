@@ -1,9 +1,12 @@
+// @vitest-environment node
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import * as viteEntry from '../../packages/reknew/src/compiler/index';
 import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
+import { serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { allowExpectedError } from '../setup-integrity-gate';
 
 describe('Vite Plugin integration (reknew)', () => {
   it('returns a Vite plugin object with pre enforcement and hooks', () => {
@@ -269,6 +272,273 @@ export function Button() {
       expect(() => resolve('plugin-secret-sdk', '/src/app/page.tsx', { ssr: false })).toThrowError(
         /Server-only package "plugin-secret-sdk" cannot be imported in client code/,
       );
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('loads TypeScript reknew.config.ts and wires mode, cache, and security flags into dev middleware', async () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-tsconfig-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(tempDir, { recursive: true });
+    writeFileSync(join(tempDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    const typesPath = resolve(process.cwd(), 'packages/reknew/src/types.ts').replace(/\\/g, '/');
+    writeFileSync(
+      join(tempDir, 'reknew.config.ts'),
+      `import type { ReknewConfig } from '${typesPath}';
+
+const config = {
+  mode: 'serverless',
+  cache: {
+    maxMemoryBytes: 4096,
+  },
+  security: {
+    secrets: ['ts-config-secret'],
+    serverOnlyPackages: ['ts-server-sdk'],
+    preventPublicLoaderCrossSite: true,
+    requireReknewRequest: true,
+  },
+  debug: false,
+} satisfies ReknewConfig;
+
+export default config;
+`,
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const resolveId = plugin.resolveId as (
+        source: string,
+        importer: string | undefined,
+        options?: { ssr?: boolean },
+      ) => unknown;
+      expect(() => resolveId('ts-server-sdk', '/src/app/page.tsx', { ssr: false })).toThrowError(
+        /Server-only package "ts-server-sdk" cannot be imported in client code/,
+      );
+
+      let execCount = 0;
+      const serverlessPubLoader = serverLoader(
+        async () => {
+          execCount += 1;
+          return { count: execCount };
+        },
+        {
+          id: 'serverlessPubLoader',
+          scope: 'public',
+          serverStaleTime: 60_000,
+        },
+      );
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: {
+            statusCode: number;
+            statusMessage: string;
+            setHeader: (k: string, v: string) => void;
+            write: (chunk: unknown) => void;
+            end: (chunk?: unknown) => void;
+          },
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: {
+          use: (fn: (typeof middlewares)[number]) => middlewares.push(fn),
+        },
+        watcher: { on: () => {} },
+        ssrLoadModule: async () => ({
+          handleRpcRequest: (await import('../../packages/reknew/src/server')).handleRpcRequest,
+          getAllServerLoaders: () => new Map([[serverlessPubLoader.id, serverlessPubLoader]]),
+          getAllServerActions: () => new Map(),
+          handleSsr: (await import('../../packages/reknew/src/server')).handleSsr,
+        }),
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+      expect(middleware).toBeDefined();
+
+      const invokeRpc = async (headers: Record<string, string>) => {
+        let body = '';
+        const mockRes = {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: () => {},
+          write: (c: unknown) => {
+            body += String(c);
+          },
+          end: (c?: unknown) => {
+            if (c) body += String(c);
+          },
+        };
+        await middleware?.(
+          {
+            url: '/_reknew/loader/serverlessPubLoader?args={}',
+            method: 'GET',
+            headers: { host: 'localhost:5173', ...headers },
+          },
+          mockRes,
+          () => {},
+        );
+        return { statusCode: mockRes.statusCode, body };
+      };
+
+      const crossSiteRes = await invokeRpc({
+        'sec-fetch-site': 'cross-site',
+        'x-reknew-request': '1',
+      });
+      expect(crossSiteRes.statusCode).toBe(403);
+
+      const missingHeaderRes = await invokeRpc({});
+      expect(missingHeaderRes.statusCode).toBe(403);
+
+      const firstOk = await invokeRpc({ 'x-reknew-request': '1' });
+      const secondOk = await invokeRpc({ 'x-reknew-request': '1' });
+      expect(firstOk.statusCode).toBe(200);
+      expect(secondOk.statusCode).toBe(200);
+      expect(execCount).toBe(2);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('logs console.warn when reknew.config file fails to load instead of silently swallowing errors', async () => {
+    allowExpectedError(/failed to load config from/);
+    const tempDir = join(
+      tmpdir(),
+      `reknew-badconfig-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(tempDir, { recursive: true });
+    writeFileSync(join(tempDir, 'reknew.config.mjs'), 'export default {{{ invalid syntax;');
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('caches dev RPC route module loading across requests until watcher change and passes cookies to dev SSR', async () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-dev-cache-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    const appDir = join(tempDir, 'app');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(
+      join(appDir, 'page.tsx'),
+      `export default function HomePage() { return <div>Home</div>; }`,
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const watcherListeners = new Map<string, (file: string) => void>();
+      const pagePath = resolve(tempDir, 'app/page.tsx');
+      let pageLoadCount = 0;
+      let capturedCookies: Record<string, string> | undefined;
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: {
+            statusCode: number;
+            statusMessage: string;
+            setHeader: (k: string, v: string) => void;
+            write: (chunk: unknown) => void;
+            end: (chunk?: unknown) => void;
+          },
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: {
+          use: (fn: (typeof middlewares)[number]) => middlewares.push(fn),
+        },
+        watcher: {
+          on: (event: string, cb: (file: string) => void) => {
+            watcherListeners.set(event, cb);
+          },
+        },
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            return {
+              handleRpcRequest: (await import('../../packages/reknew/src/server')).handleRpcRequest,
+              getAllServerLoaders: () => new Map(),
+              getAllServerActions: () => new Map(),
+              handleSsr: async (
+                _req: Request,
+                opts: { getCookies?: (r: Request) => Record<string, string> },
+              ) => {
+                capturedCookies = opts.getCookies?.(_req);
+                return new Response('<html></html>', { status: 200 });
+              },
+            };
+          }
+          if (id === pagePath) {
+            pageLoadCount += 1;
+            return { default: () => null };
+          }
+          return {};
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+      expect(middleware).toBeDefined();
+
+      const invokeReq = async (url: string, headers: Record<string, string> = {}) => {
+        const mockRes = {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: () => {},
+          write: () => {},
+          end: () => {},
+        };
+        await middleware?.(
+          { url, method: 'GET', headers: { host: 'localhost:5173', ...headers } },
+          mockRes,
+          () => {},
+        );
+      };
+
+      await invokeReq('/_reknew/loader/missing?args={}');
+      await invokeReq('/_reknew/loader/missing?args={}');
+      expect(pageLoadCount).toBe(1);
+
+      watcherListeners.get('change')?.(pagePath);
+      await invokeReq('/_reknew/loader/missing?args={}');
+      expect(pageLoadCount).toBe(2);
+
+      await invokeReq('/', {
+        accept: 'text/html',
+        cookie: 'session=abc123; theme=dark%20mode',
+      });
+      expect(capturedCookies).toEqual({
+        session: 'abc123',
+        theme: 'dark mode',
+      });
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

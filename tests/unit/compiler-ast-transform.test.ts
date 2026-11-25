@@ -179,4 +179,82 @@ export const updateAction = serverAction(async ({ id }: { id: string }) => {
     expect(ssrResult.code).toContain(`id: "${loaderClientMatch?.[1]}"`);
     expect(ssrResult.code).toContain(`id: "${actionClientMatch?.[1]}"`);
   });
+
+  it('eliminates unused top-level server declarations and cascading imports via fixed-point DCE while keeping client-referenced helpers', () => {
+    const input = `
+import { PrismaClient } from '@prisma/client';
+import { formatDate } from './date';
+import { serverLoader } from 'reknew';
+
+const db = new PrismaClient();
+
+function queryPosts() {
+  return db.post.findMany();
+}
+
+function formatTitle(title: string) {
+  return title.trim();
+}
+
+export const postsLoader = serverLoader(
+  async () => {
+    const rows = await queryPosts();
+    return rows.map((r) => ({ ...r, date: formatDate(r.createdAt) }));
+  },
+  { scope: 'public' },
+);
+
+export function PostTitle({ title }: { title: string }) {
+  return <h1>{formatTitle(title)}</h1>;
+}
+`;
+
+    const result = transformServerCode(input, {
+      id: '/src/entities/post/model.server.ts',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain('PrismaClient');
+    expect(result.code).not.toContain('@prisma/client');
+    expect(result.code).not.toContain('new PrismaClient');
+    expect(result.code).not.toContain('const db');
+    expect(result.code).not.toContain('queryPosts');
+    expect(result.code).not.toContain('formatDate');
+    expect(result.code).toContain('formatTitle');
+    expect(result.code).toContain('__createLoaderProxy');
+  });
+
+  it('strips Vite query strings from options.id before computing deterministic loader and action hashes', () => {
+    const input = `
+import { serverLoader, serverAction } from 'reknew';
+
+export const feedLoader = serverLoader(async () => ({ items: [] }), { scope: 'public' });
+export const saveAction = serverAction(async () => ({ ok: true }));
+`;
+
+    const cleanClient = transformServerCode(input, {
+      id: '/src/entities/feed/model.server.ts',
+      ssr: false,
+    });
+    const queryClient = transformServerCode(input, {
+      id: '/src/entities/feed/model.server.ts?v=123&t=456',
+      ssr: false,
+    });
+    const querySsr = transformServerCode(input, {
+      id: '/src/entities/feed/model.server.ts?v=123&t=456',
+      ssr: true,
+    });
+
+    const cleanLoaderId = cleanClient.code.match(/__createLoaderProxy\("([^"]+)"/)?.[1];
+    const queryLoaderId = queryClient.code.match(/__createLoaderProxy\("([^"]+)"/)?.[1];
+    const cleanActionId = cleanClient.code.match(/__createActionProxy\("([^"]+)"/)?.[1];
+    const queryActionId = queryClient.code.match(/__createActionProxy\("([^"]+)"/)?.[1];
+
+    expect(cleanLoaderId).toBeDefined();
+    expect(queryLoaderId).toBe(cleanLoaderId);
+    expect(cleanActionId).toBeDefined();
+    expect(queryActionId).toBe(cleanActionId);
+    expect(querySsr.code).toContain(`id: "${cleanLoaderId}"`);
+    expect(querySsr.code).toContain(`id: "${cleanActionId}"`);
+  });
 });

@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { parse } from '@babel/parser';
+import { canonicalJson } from '../runtime/cache/canonical-json';
 import { xxHash64 } from '../server/etag';
 
 export interface RouteRecord {
@@ -627,11 +628,11 @@ function resolveComponentName(ast: any, relPath: string): string {
 function hoistedLoaderSignature(l: HoistedLoaderAnalysis): string {
   const argsMeta =
     l.argsSource === 'literal'
-      ? JSON.stringify(l.literalArgs ?? {})
+      ? canonicalJson(l.literalArgs ?? {})
       : l.argsSource === 'params'
-        ? JSON.stringify(l.paramKeyMap ?? {})
+        ? canonicalJson(l.paramKeyMap ?? {})
         : l.argsSource === 'searchParams'
-          ? JSON.stringify(l.searchParamKeyMap ?? {})
+          ? canonicalJson(l.searchParamKeyMap ?? {})
           : '';
   return `${l.loaderName}:${l.argsSource}:${argsMeta}`;
 }
