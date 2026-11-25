@@ -7,9 +7,14 @@ import type {
 
 function toBase64Url(str: string): string {
   if (typeof Buffer !== 'undefined') {
-    return Buffer.from(str).toString('base64url');
+    return Buffer.from(str, 'utf8').toString('base64url');
   }
-  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i] ?? 0);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function fromBase64Url(base64: string): string {
@@ -17,7 +22,12 @@ function fromBase64Url(base64: string): string {
     return Buffer.from(base64, 'base64url').toString('utf8');
   }
   const padded = base64.replace(/-/g, '+').replace(/_/g, '/');
-  return atob(padded);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 function timingSafeEqual(a: string, b: string): boolean {
@@ -88,6 +98,22 @@ export async function verifyRevisionToken(
     return { valid: false, expireAt, reason: 'expired' };
   }
 
+  const payload = `${expireAtStr}.${userScopeHash}.${encodedTags}`;
+  let matched = false;
+  for (const secret of options.secrets) {
+    try {
+      const expectedSig = await computeHmacSha256(secret, payload);
+      if (timingSafeEqual(expectedSig, signature)) {
+        matched = true;
+        break;
+      }
+    } catch {}
+  }
+
+  if (!matched) {
+    return { valid: false, expireAt, reason: 'invalid_signature' };
+  }
+
   let tags: string[] = [];
   try {
     const parsed = JSON.parse(fromBase64Url(encodedTags));
@@ -112,22 +138,6 @@ export async function verifyRevisionToken(
     if (!hasIntersection) {
       return { valid: false, expireAt, tags, reason: 'unmatched_tags' };
     }
-  }
-
-  const payload = `${expireAtStr}.${userScopeHash}.${encodedTags}`;
-  let matched = false;
-  for (const secret of options.secrets) {
-    try {
-      const expectedSig = await computeHmacSha256(secret, payload);
-      if (timingSafeEqual(expectedSig, signature)) {
-        matched = true;
-        break;
-      }
-    } catch {}
-  }
-
-  if (!matched) {
-    return { valid: false, expireAt, tags, reason: 'invalid_signature' };
   }
 
   return { valid: true, expireAt, tags };

@@ -119,4 +119,52 @@ describe('Revision token utility (rev)', () => {
     expect(unmatchedResult.valid).toBe(false);
     expect(unmatchedResult.reason).toBe('unmatched_tags');
   });
+
+  it('supports UTF-8 tags even when Buffer is unavailable (TextEncoder/TextDecoder fallback)', async () => {
+    const originalBuffer = globalThis.Buffer;
+    (globalThis as unknown as { Buffer: unknown }).Buffer = undefined;
+
+    try {
+      const expireAt = Date.now() + 15_000;
+      const token = await createRevisionToken({
+        expireAt,
+        userScope: 'user_kr',
+        invalidatedTags: ['게시글:1', '사용자:홍길동'],
+        secret: secret1,
+      });
+
+      const result = await verifyRevisionToken({
+        token,
+        expectedUserScope: 'user_kr',
+        loaderTags: ['게시글:1'],
+        secrets: [secret1],
+      });
+
+      expect(result.valid).toBe(true);
+      expect(result.tags).toEqual(['게시글:1', '사용자:홍길동']);
+    } finally {
+      (globalThis as unknown as { Buffer: unknown }).Buffer = originalBuffer;
+    }
+  });
+
+  it('verifies HMAC signature before checking scope or tags so forged tokens always fail with invalid_signature', async () => {
+    const expireAt = Date.now() + 15_000;
+    const token = await createRevisionToken({
+      expireAt,
+      userScope: 'user_a',
+      invalidatedTags: ['tag_a'],
+      secret: secret1,
+    });
+
+    const forgedToken = `${token.slice(0, -5)}00000`;
+    const result = await verifyRevisionToken({
+      token: forgedToken,
+      expectedUserScope: 'user_b',
+      loaderTags: ['tag_b'],
+      secrets: [secret1],
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.reason).toBe('invalid_signature');
+  });
 });
