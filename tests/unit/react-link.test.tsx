@@ -12,6 +12,7 @@ import {
   setReloadRequired,
   useRouter,
 } from '../../packages/reknew/src/runtime/react/router';
+import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 import type { AnyServerLoader, RouteManifest } from '../../packages/reknew/src/types';
 
@@ -746,5 +747,108 @@ describe('<Link> component', () => {
     expect(thirdIntentEv?.trigger).toBe('intent');
     expect(thirdIntentEv?.loaders?.[0]?.name).toBe('privCartLoader');
     expect(thirdIntentEv?.loaders?.[0]?.status).toBe('SWR');
+  });
+
+  it('unobserves anchor after IntersectionObserver trigger and applies cooldown for staleTime: 0 hovers until invalidated', async () => {
+    const unobserveSpy = vi.fn();
+    let ioCallback:
+      | ((entries: Array<{ target: Element; isIntersecting: boolean }>) => void)
+      | null = null;
+    const MockIO = vi.fn(function (
+      this: unknown,
+      cb: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void,
+    ) {
+      ioCallback = cb;
+      return {
+        observe: vi.fn(),
+        unobserve: unobserveSpy,
+        disconnect: vi.fn(),
+      };
+    });
+    vi.stubGlobal('IntersectionObserver', MockIO);
+
+    let fetchCount = 0;
+    const zeroStalePublicLoader = __createLoaderProxy<Record<string, never>, { ok: boolean }>(
+      'zeroStaleCooldownLoader',
+      {
+        scope: 'public',
+        staleTime: 0,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+    );
+    const cache = createDataCache({
+      fetcher: async () => {
+        fetchCount += 1;
+        return {
+          status: 200,
+          data: { ok: true },
+          etag: `W/"z${fetchCount}"`,
+          tags: [],
+        };
+      },
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <div>Home</div>,
+          };
+        }
+        if (pathname === '/zero-cooldown') {
+          return {
+            id: 'zero-cooldown',
+            pattern: '^/zero-cooldown$',
+            params: {},
+            component: () => <div>Zero</div>,
+            loaders: [zeroStalePublicLoader as unknown as AnyServerLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/zero-cooldown" prefetch="all">
+            Zero Cooldown
+          </Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    const triggerIO = ioCallback as
+      | ((entries: Array<{ target: Element; isIntersecting: boolean }>) => void)
+      | null;
+    if (anchor && triggerIO) {
+      triggerIO([{ target: anchor, isIntersecting: true }]);
+    }
+    await vi.waitFor(() => {
+      expect(fetchCount).toBe(1);
+      expect(cache.getEntry(zeroStalePublicLoader, {})?.status).toBe('resolved');
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(unobserveSpy).toHaveBeenCalledWith(anchor);
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+    await new Promise((r) => setTimeout(r, 15));
+    expect(fetchCount).toBe(1);
+
+    await cache.invalidate(zeroStalePublicLoader, {});
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+    await vi.waitFor(() => {
+      expect(fetchCount).toBe(2);
+    });
   });
 });

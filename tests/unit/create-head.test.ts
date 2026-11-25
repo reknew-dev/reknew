@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createHead, renderHeadElements } from '../../packages/reknew/src/runtime/react/head';
+import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 
 describe('createHead and renderHeadElements', () => {
@@ -175,5 +176,28 @@ describe('createHead and renderHeadElements', () => {
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('123bad');
     expect(html).not.toContain('bad attr');
+  });
+
+  it('supports 2-argument createHead overload with compiled LoaderClientProxy object', async () => {
+    const proxy = __createLoaderProxy<{ id: string }, { title: string }>('postProxyLoader', {
+      scope: 'public',
+      staleTime: 60_000,
+      gcTime: 300_000,
+      revalidateOnFocus: true,
+    });
+
+    const head = createHead(proxy, ({ data }) => ({
+      title: `Proxy: ${data.title}`,
+    }));
+
+    expect(head.loader).toBe(proxy);
+    expect(typeof head.resolve).toBe('function');
+
+    const meta = await head.resolve({
+      data: { title: 'Hello' },
+      params: { id: '1' },
+      searchParams: new URLSearchParams(),
+    });
+    expect(meta.title).toBe('Proxy: Hello');
   });
 });

@@ -13,6 +13,7 @@ import React, {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -60,6 +61,9 @@ export const ParamsContext = createContext<Record<string, string>>({});
 
 export { isReloadRequired, setReloadRequired };
 
+const ZERO_STALE_PREFETCH_COOLDOWN_MS = 2_000;
+const zeroStalePrefetchHistory = new Map<string, { at: number; revision: number }>();
+
 export const defaultPrefetchQueue = createPrefetchQueue({ concurrency: 2 });
 
 export function useRouter(): RouterContextValue {
@@ -106,6 +110,7 @@ interface RouteErrorBoundaryProps {
   resetKey?: string;
   onRedirect: (location: string) => void;
   onNotFound: () => void;
+  onError?: (error: unknown) => void;
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
   children: ReactNode;
@@ -142,6 +147,7 @@ class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteE
   }
 
   override componentDidCatch(error: unknown) {
+    this.props.onError?.(error);
     if (isRedirectEnvelope(error)) {
       this.props.onRedirect(error.location);
     } else if (isNotFoundEnvelope(error)) {
@@ -370,6 +376,10 @@ export function RouterRoot({
     if (typeof window === 'undefined') return;
 
     const onPopState = () => {
+      if (isReloadRequired()) {
+        window.location.reload();
+        return;
+      }
       const nextPathname = window.location.pathname;
       const nextSearchParams = new URLSearchParams(window.location.search);
       cacheContext?.cache.clearInitialRevalidateSkips();
@@ -427,8 +437,9 @@ export function RouterRoot({
     [cacheContext, manifest, pathname, syncHoistedKeysForRoute],
   );
 
-  const matched = manifest ? manifest.match(pathname) : null;
-  const currentParams = matched?.params ?? {};
+  const matched = useMemo(() => (manifest ? manifest.match(pathname) : null), [manifest, pathname]);
+  const currentParams = useMemo(() => matched?.params ?? {}, [matched]);
+  const searchParamsKey = searchParams.toString();
 
   useEffect(() => {
     if (typeof document === 'undefined' || !matched?.head) {
@@ -436,10 +447,12 @@ export function RouterRoot({
     }
     let cancelled = false;
     let latestCallId = 0;
+    let fetchedHeadLoader = false;
     const headDef = matched.head;
+    const effectiveSearchParams = new URLSearchParams(searchParamsKey);
     const headArgs = headDef.loader
       ? headDef.getArgs
-        ? headDef.getArgs({ params: currentParams, searchParams })
+        ? headDef.getArgs({ params: currentParams, searchParams: effectiveSearchParams })
         : currentParams
       : undefined;
 
@@ -447,11 +460,14 @@ export function RouterRoot({
       let headData: unknown;
       if (headDef.loader && cacheContext) {
         headData = cacheContext.cache.getData(headDef.loader, headArgs);
-        if (
-          headData === undefined ||
-          isRedirectEnvelope(headData) ||
-          isNotFoundEnvelope(headData)
-        ) {
+        if (headData === undefined) {
+          if (!fetchedHeadLoader) {
+            fetchedHeadLoader = true;
+            void cacheContext.cache.fetch(headDef.loader, headArgs).catch(() => {});
+          }
+          return;
+        }
+        if (isRedirectEnvelope(headData) || isNotFoundEnvelope(headData)) {
           return;
         }
       }
@@ -462,7 +478,7 @@ export function RouterRoot({
           headDef.resolve({
             data: headData,
             params: currentParams,
-            searchParams,
+            searchParams: effectiveSearchParams,
           }),
         );
       } catch {
@@ -487,7 +503,7 @@ export function RouterRoot({
       cancelled = true;
       unsubscribe?.();
     };
-  }, [matched, currentParams, searchParams, cacheContext]);
+  }, [matched, currentParams, searchParamsKey, cacheContext]);
 
   const EffectiveNotFound = matched?.notFound ?? notFoundComponent ?? DefaultNotFound;
   const EffectiveError = matched?.error ?? errorComponent;
@@ -501,6 +517,7 @@ export function RouterRoot({
           key={pathname}
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundTriggered(true)}
+          onError={() => setIsNavigating(false)}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
@@ -516,11 +533,14 @@ export function RouterRoot({
           : matched.layout
             ? [matched.layout]
             : [];
+      const boundaryResetKey = `${pathname}?${searchParams.toString()}`;
       let content: ReactNode = (
         <RouteErrorBoundary
-          key={pathname}
+          key={boundaryResetKey}
+          resetKey={boundaryResetKey}
           onRedirect={(location) => navigate(location, { replace: true })}
-          onNotFound={() => setNotFoundTriggered(true)}
+          onNotFound={() => {}}
+          onError={() => setIsNavigating(false)}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
@@ -542,12 +562,12 @@ export function RouterRoot({
         }
       }
 
-      const boundaryResetKey = `${pathname}?${searchParams.toString()}`;
       routeElement = (
         <RouteErrorBoundary
           resetKey={boundaryResetKey}
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundTriggered(true)}
+          onError={() => setIsNavigating(false)}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
@@ -625,10 +645,7 @@ export function Link({
       const prefetchableChunks = (matched.chunks ?? []).filter(
         (chunk) => !(activeLayoutChunks.has(chunk) && targetLayoutChunks.has(chunk)),
       );
-      const chunksToPrefetch =
-        trigger === 'intent'
-          ? prefetchableChunks.filter((chunk) => !loadedChunks.has(chunk))
-          : prefetchableChunks;
+      const chunksToPrefetch = prefetchableChunks.filter((chunk) => !loadedChunks.has(chunk));
       const initialChunkGroups = partitionChunks(chunksToPrefetch);
       let chunkDuration = 0;
       const prefetchTasks: Promise<unknown>[] = [];
@@ -637,18 +654,20 @@ export function Link({
       const alreadyPreloadedOnViewport =
         prefetchableChunks.length === 0 && preloadedOnViewportRef.current === targetPath;
       const shouldPreloadChunk =
-        Boolean(matched.preloadChunk) &&
-        !(trigger === 'intent' && (allRouteChunksLoaded || alreadyPreloadedOnViewport));
+        Boolean(matched.preloadChunk) && !(allRouteChunksLoaded || alreadyPreloadedOnViewport);
 
       if (shouldPreloadChunk) {
-        if (trigger === 'viewport') {
-          preloadedOnViewportRef.current = targetPath;
-        }
         prefetchTasks.push(
           (async () => {
             const cStart = typeof performance !== 'undefined' ? performance.now() : 0;
             try {
               await matched.preloadChunk?.();
+              for (const chunk of chunksToPrefetch) {
+                loadedChunks.add(chunk);
+              }
+              if (prefetchableChunks.length === 0) {
+                preloadedOnViewportRef.current = targetPath;
+              }
             } catch {}
             chunkDuration = typeof performance !== 'undefined' ? performance.now() - cStart : 0;
           })(),
@@ -684,12 +703,26 @@ export function Link({
           }
 
           if (shouldPrefetch) {
+            const loaderKey = cacheContext.cache.getMemoizedKey(loader.id, resolvedArgs);
+            const staleTime = (loader.options as { staleTime?: number })?.staleTime ?? 0;
             let preStatus: DebugLoaderStatus = 'MISS';
+            let existingRevision = 0;
             if (cacheContext.cache.getEntry) {
               const existingEntry = cacheContext.cache.getEntry(loader, resolvedArgs);
               if (existingEntry && existingEntry.status === 'resolved') {
+                existingRevision = existingEntry.snapshot.revision;
                 const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
                 preStatus = now >= (existingEntry.staleAt ?? 0) ? 'SWR' : 'HIT';
+              }
+            }
+            if (staleTime <= 0 && existingRevision > 0) {
+              const recorded = zeroStalePrefetchHistory.get(loaderKey);
+              if (
+                recorded &&
+                recorded.revision === existingRevision &&
+                Date.now() - recorded.at < ZERO_STALE_PREFETCH_COOLDOWN_MS
+              ) {
+                continue;
               }
             }
             const record = {
@@ -704,6 +737,15 @@ export function Link({
               (async () => {
                 try {
                   await cacheContext.cache.prefetch(loader, resolvedArgs);
+                  if (staleTime <= 0) {
+                    const updatedEntry = cacheContext.cache.getEntry?.(loader, resolvedArgs);
+                    if (updatedEntry && updatedEntry.status === 'resolved') {
+                      zeroStalePrefetchHistory.set(loaderKey, {
+                        at: Date.now(),
+                        revision: updatedEntry.snapshot.revision,
+                      });
+                    }
+                  }
                 } catch {}
                 record.durationMs =
                   preStatus === 'HIT'
@@ -747,7 +789,7 @@ export function Link({
         const totalDuration =
           typeof performance !== 'undefined' ? performance.now() - prefetchStartTime : 0;
         const chunkGroups = initialChunkGroups.map((g) =>
-          g.status === 'MISS' ? { ...g, durationMs: chunkDuration || totalDuration } : g,
+          g.status === 'MISS' ? { ...g, durationMs: chunkDuration } : g,
         );
         const finalLoaders: DebugLoaderLogEntry[] = [];
         if (cacheContext) {
@@ -795,6 +837,7 @@ export function Link({
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (entry.isIntersecting) {
+          observer.unobserve(entry.target);
           void defaultPrefetchQueue.enqueue(() => executePrefetch('viewport'), `viewport:${to}`);
         }
       }

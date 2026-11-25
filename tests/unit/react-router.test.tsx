@@ -5,7 +5,12 @@ import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-ca
 import { loadedChunks } from '../../packages/reknew/src/runtime/react/client-telemetry';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
-import { RouterRoot, useParams, useRouter } from '../../packages/reknew/src/runtime/react/router';
+import {
+  RouterRoot,
+  setReloadRequired,
+  useParams,
+  useRouter,
+} from '../../packages/reknew/src/runtime/react/router';
 import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import type {
   AnyServerLoader,
@@ -962,7 +967,183 @@ describe('RouterRoot & hooks', () => {
 
     expect(screen.getByTestId('gated-secret').textContent).toBe('unlocked');
   });
+
+  it('recovers inner boundary on query change, keeps layouts mounted on page notFound, clears isNavigating on error, reloads on popstate skew, and fetches route-only head.loader', async () => {
+    allowExpectedError(
+      /The above error occurred in|RouteErrorBoundary|redirect|notFound|Query boom/,
+    );
+    queryLayoutMountCount = 0;
+
+    const headOnlyLoader = __createLoaderProxy<Record<string, never>, { title: string }>(
+      'routeHeadOnlyLoader',
+      {
+        scope: 'public',
+        staleTime: 60_000,
+        gcTime: 300_000,
+        revalidateOnFocus: true,
+      },
+    );
+
+    const cache = createDataCache({
+      fetcher: async (loaderId) => {
+        if (loaderId === 'routeHeadOnlyLoader') {
+          return {
+            status: 200,
+            data: { title: 'Head Only Title' },
+          };
+        }
+        return { status: 200, data: {} };
+      },
+    });
+
+    const navStatusHolder: { isNavigating: boolean } = { isNavigating: false };
+
+    const queryManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/search?q=bad" />,
+            layout: PersistentQueryLayout,
+          };
+        }
+        if (pathname === '/search') {
+          return {
+            id: 'search',
+            pattern: '^/search$',
+            params: {},
+            component: (props) => (
+              <>
+                <RouterNavStatusProbe holder={navStatusHolder} />
+                <SearchQueryPage searchParams={props.searchParams} />
+              </>
+            ),
+            layout: PersistentQueryLayout,
+          };
+        }
+        if (pathname === '/head-only') {
+          return {
+            id: 'head-only',
+            pattern: '^/head-only$',
+            params: {},
+            component: HeadOnlyRoutePage,
+            head: createHead(headOnlyLoader, ({ data }) => ({
+              title: data.title,
+            })),
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={queryManifest} initialPath="/" notFoundComponent={TestNotFound}>
+          <RouterNavStatusProbe holder={navStatusHolder} />
+          <TestNavButton to="/search?q=good" />
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      const buttons = screen.getAllByTestId('nav-button');
+      if (buttons[1]) {
+        fireEvent.click(buttons[1]);
+      }
+    });
+
+    expect(screen.getByText(/Query boom/)).not.toBeNull();
+    expect(navStatusHolder.isNavigating).toBe(false);
+
+    await act(async () => {
+      const buttons = screen.getAllByTestId('nav-button');
+      if (buttons[0]) {
+        fireEvent.click(buttons[0]);
+      }
+    });
+
+    expect(screen.getByTestId('search-ok').textContent).toBe('OK:good');
+    expect(queryLayoutMountCount).toBe(1);
+
+    await act(async () => {
+      window.history.pushState(null, '', '/search?q=missing');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    expect(screen.getByTestId('not-found-view').textContent).toBe('404 Custom Not Found');
+    expect(screen.getByTestId('persistent-query-layout')).not.toBeNull();
+    expect(queryLayoutMountCount).toBe(1);
+    expect(navStatusHolder.isNavigating).toBe(false);
+
+    await act(async () => {
+      window.history.pushState(null, '', '/head-only');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(document.title).toBe('Head Only Title');
+
+    const originalLocation = window.location;
+    const reloadSpy = vi.fn();
+    Object.defineProperty(window, 'location', {
+      value: {
+        ...originalLocation,
+        pathname: '/',
+        search: '',
+        reload: reloadSpy,
+      },
+      configurable: true,
+    });
+    setReloadRequired(true);
+    try {
+      await act(async () => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setReloadRequired(false);
+      Object.defineProperty(window, 'location', {
+        value: originalLocation,
+        configurable: true,
+      });
+    }
+  });
 });
+
+let queryLayoutMountCount = 0;
+
+function PersistentQueryLayout({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    queryLayoutMountCount += 1;
+  }, []);
+  return <div data-testid="persistent-query-layout">{children}</div>;
+}
+
+function SearchQueryPage({ searchParams }: { searchParams: URLSearchParams }) {
+  const q = searchParams.get('q');
+  if (q === 'bad') {
+    throw new Error('Query boom');
+  }
+  if (q === 'missing') {
+    throw { $type: 'notFound' };
+  }
+  return <div data-testid="search-ok">OK:{q}</div>;
+}
+
+function HeadOnlyRoutePage() {
+  const { isNavigating } = useRouter();
+  return <div data-testid="head-only-page">nav:{String(isNavigating)}</div>;
+}
+
+function RouterNavStatusProbe({ holder }: { holder: { isNavigating: boolean } }) {
+  const { isNavigating } = useRouter();
+  holder.isNavigating = isNavigating;
+  return null;
+}
 
 function GatedSecretPage({
   loader,

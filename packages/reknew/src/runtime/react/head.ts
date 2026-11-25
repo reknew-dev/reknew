@@ -1,4 +1,10 @@
-import type { HeadDefinition, HeadMetadata, InferRouteParams, ServerLoader } from '../../types';
+import type {
+  HeadDefinition,
+  HeadMetadata,
+  InferRouteParams,
+  Loader,
+  ServerLoader,
+} from '../../types';
 
 export function escapeHtml(str: string): string {
   return str
@@ -52,11 +58,18 @@ export function renderHeadElements(metadata: HeadMetadata): string {
   return parts.join('\n');
 }
 
+function isLoaderLike(value: unknown): boolean {
+  return (
+    typeof value === 'function' ||
+    (typeof value === 'object' && value !== null && 'id' in value && 'read' in value)
+  );
+}
+
 /**
  * Creates head metadata definition with or without a server loader.
  */
 export function createHead<TArgs, TData>(
-  loader: ServerLoader<TArgs, TData>,
+  loader: Loader<TArgs, TData>,
   getArgs: (context: { params: InferRouteParams<TArgs>; searchParams: URLSearchParams }) => TArgs,
   resolve: (context: {
     data: TData;
@@ -65,7 +78,7 @@ export function createHead<TArgs, TData>(
   }) => HeadMetadata | Promise<HeadMetadata>,
 ): HeadDefinition<TArgs, TData>;
 export function createHead<TArgs, TData>(
-  loader: ServerLoader<TArgs, TData>,
+  loader: Loader<TArgs, TData>,
   resolve: (context: {
     data: TData;
     params: InferRouteParams<TArgs>;
@@ -78,6 +91,7 @@ export function createHead(
     searchParams: URLSearchParams;
   }) => HeadMetadata | Promise<HeadMetadata>,
 ): HeadDefinition<void, void>;
+
 // biome-ignore lint/suspicious/noExplicitAny: implementation signature for overloaded helper
 export function createHead(...args: any[]): HeadDefinition<any, any> {
   if (args.length === 3) {
@@ -89,7 +103,7 @@ export function createHead(...args: any[]): HeadDefinition<any, any> {
     };
   }
 
-  if (args.length === 2 && typeof args[0] === 'function' && typeof args[1] === 'function') {
+  if (args.length === 2 && isLoaderLike(args[0]) && typeof args[1] === 'function') {
     const [loader, resolve] = args;
     return {
       loader: loader as ServerLoader<unknown, unknown>,
