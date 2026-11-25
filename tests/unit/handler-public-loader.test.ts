@@ -610,4 +610,57 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(Number(res304.headers.get('age'))).toBeGreaterThanOrEqual(89);
     expect(Number(res304.headers.get('age'))).toBeLessThanOrEqual(91);
   });
+
+  it('preserves etag and tags in JSON response when hitting an SSR-warmed serverMemoryCache entry', async () => {
+    const { handleSsr } = await import('../../packages/reknew/src/server/handlers/ssr-handler');
+    const sharedMemoryCache = createServerMemoryCache();
+
+    let execCount = 0;
+    const ssrWarmedLoader = serverLoader(
+      async () => {
+        execCount += 1;
+        return { title: 'Warmed by SSR' };
+      },
+      {
+        id: 'ssrWarmedLoader',
+        scope: 'public',
+        serverStaleTime: 120_000,
+        cacheTag: () => [createTag((id: string) => `article:${id}`)('warmed-1')],
+      },
+    );
+
+    const ssrRes = await handleSsr(new Request('https://example.com/warmed'), {
+      serverMemoryCache: sharedMemoryCache,
+      manifest: {
+        routes: [],
+        match: (pathname) =>
+          pathname === '/warmed'
+            ? {
+                id: 'warmed',
+                pattern: '^/warmed$',
+                params: {},
+                component: () => null,
+                loaders: [ssrWarmedLoader],
+              }
+            : null,
+      },
+    });
+    expect(ssrRes.status).toBe(200);
+    expect(execCount).toBe(1);
+
+    const rpcRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/ssrWarmedLoader?args={}'),
+      {
+        loaders: { ssrWarmedLoader },
+        memoryCache: sharedMemoryCache,
+      },
+    );
+
+    expect(rpcRes.status).toBe(200);
+    expect(execCount).toBe(1);
+    const json = await rpcRes.json();
+    expect(json.data).toEqual({ title: 'Warmed by SSR' });
+    expect(json.etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
+    expect(json.tags).toEqual(['article:warmed-1']);
+  });
 });

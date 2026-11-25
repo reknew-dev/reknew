@@ -380,4 +380,101 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(authShellJson.buildId).toBe('build_ppr_1');
     expect(authHtml).toMatch(/window\.__REKNEW_PUSH__\("__reknew_userScope__", "hmac_[a-f0-9]+"\)/);
   });
+
+  it('enforces PublicLoaderSecurityError when a public loader calls a private loader during HYBRID PPR shell generation', async () => {
+    const { PublicLoaderSecurityError } = await import(
+      '../../packages/reknew/src/server/request-context'
+    );
+    const { createHead } = await import('../../packages/reknew/src/runtime/react/head');
+    const memoryCache = createServerMemoryCache();
+
+    const secretPrivLoader = serverLoader(async () => ({ secret: 'leak' }), {
+      id: 'secretPrivLoader',
+      scope: 'private',
+    });
+
+    const leakyPubLoader = serverLoader(
+      async () => {
+        return await secretPrivLoader({});
+      },
+      {
+        id: 'leakyPubLoader',
+        scope: 'public',
+      },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/leaky-ppr') {
+          return {
+            id: 'leaky-ppr',
+            pattern: '^/leaky-ppr$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            head: createHead(() => ({ title: 'Leaky' })),
+            loaders: [leakyPubLoader, testPrivateLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    await expect(
+      handleSsr(new Request('https://example.com/leaky-ppr'), {
+        manifest,
+        serverMemoryCache: memoryCache,
+      }),
+    ).rejects.toThrow(PublicLoaderSecurityError);
+  });
+
+  it('falls back to DYNAMIC SSR when a mixed route has a private head.loader', async () => {
+    const { createHead } = await import('../../packages/reknew/src/runtime/react/head');
+    const memoryCache = createServerMemoryCache();
+
+    const privHeadLoader = serverLoader(async () => ({ userName: 'Alice' }), {
+      id: 'privHeadLoader',
+      scope: 'private',
+    });
+
+    const headDef = createHead(
+      privHeadLoader,
+      () => ({}),
+      ({ data }) => ({
+        title: `Dashboard for ${data.userName}`,
+      }),
+    );
+
+    const pubForMixed = serverLoader(async () => ({ items: [] }), {
+      id: 'pubForMixed',
+      scope: 'public',
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/priv-head-mixed') {
+          return {
+            id: 'priv-head-mixed',
+            pattern: '^/priv-head-mixed$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            head: headDef,
+            loaders: [pubForMixed, testPrivateLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/priv-head-mixed'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Reknew-PPR')).toBeNull();
+    const html = await res.text();
+    expect(html).toContain('<title>Dashboard for Alice</title>');
+  });
 });
