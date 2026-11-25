@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isBuiltin } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadConfigFromFile, type Plugin } from 'vite';
 import {
@@ -35,6 +35,7 @@ export interface ReknewPluginOptions {
   cache?: {
     maxMemoryBytes?: number;
     storeAdapter?: ServerCacheStoreAdapter;
+    enableLocalCache?: boolean;
   };
   security?: {
     secrets?: [string, ...string[]];
@@ -93,8 +94,12 @@ async function loadReknewConfigFile(
   return null;
 }
 
+function isUnderDir(targetPath: string, dirPath: string): boolean {
+  return targetPath === dirPath || targetPath.startsWith(`${dirPath}${sep}`);
+}
+
 function parseCookieHeader(cookieHeader: string | null): Record<string, string> {
-  const cookies: Record<string, string> = {};
+  const cookies: Record<string, string> = Object.create(null);
   if (!cookieHeader) {
     return cookies;
   }
@@ -105,7 +110,7 @@ function parseCookieHeader(cookieHeader: string | null): Record<string, string> 
     }
     const name = part.slice(0, eqIndex).trim();
     const rawValue = part.slice(eqIndex + 1).trim();
-    if (!name) {
+    if (!name || Object.hasOwn(cookies, name)) {
       continue;
     }
     try {
@@ -151,12 +156,23 @@ async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
   });
 }
 
+function copyWebResponseHeaders(res: ServerResponse, headers: Headers): void {
+  const setCookies = headers.getSetCookie?.() ?? [];
+  if (setCookies.length > 0) {
+    res.setHeader('set-cookie', setCookies);
+  }
+  headers.forEach((value, key) => {
+    if (key.toLowerCase() === 'set-cookie' && setCookies.length > 0) {
+      return;
+    }
+    res.setHeader(key, value);
+  });
+}
+
 async function sendWebResponse(res: ServerResponse, webResponse: Response): Promise<void> {
   res.statusCode = webResponse.status;
   res.statusMessage = webResponse.statusText;
-  webResponse.headers.forEach((value, key) => {
-    res.setHeader(key, value);
-  });
+  copyWebResponseHeaders(res, webResponse.headers);
   if (!webResponse.body) {
     res.end();
     return;
@@ -276,9 +292,14 @@ export function assertClientBoundary(
 export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let serverOnlyPackages = [...(options.security?.serverOnlyPackages ?? [])];
   let resolvedMode: 'stateful' | 'serverless' = options.mode ?? 'stateful';
-  let resolvedCache: { maxMemoryBytes?: number; storeAdapter?: ServerCacheStoreAdapter } = {
+  let resolvedCache: {
+    maxMemoryBytes?: number;
+    storeAdapter?: ServerCacheStoreAdapter;
+    enableLocalCache?: boolean;
+  } = {
     maxMemoryBytes: options.cache?.maxMemoryBytes,
     storeAdapter: options.cache?.storeAdapter,
+    enableLocalCache: options.cache?.enableLocalCache,
   };
   let resolvedSecrets = options.security?.secrets;
   let resolvedPreventCrossSite = options.security?.preventPublicLoaderCrossSite;
@@ -347,6 +368,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         resolvedCache = {
           maxMemoryBytes: options.cache?.maxMemoryBytes ?? fileConfig.cache?.maxMemoryBytes,
           storeAdapter: options.cache?.storeAdapter ?? fileConfig.cache?.storeAdapter,
+          enableLocalCache: options.cache?.enableLocalCache ?? fileConfig.cache?.enableLocalCache,
         };
         resolvedSecrets = options.security?.secrets ?? fileConfig.security?.secrets;
         resolvedPreventCrossSite =
@@ -362,44 +384,63 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
     },
     configureServer(server) {
       syncManifestAndTypes();
+      const srcDir = resolve(projectRoot, 'src');
       const devMemoryCache =
         resolvedMode === 'serverless' && !resolvedCache.storeAdapter
           ? undefined
           : createServerMemoryCache({
               maxMemoryBytes: resolvedCache.maxMemoryBytes,
               storeAdapter: resolvedCache.storeAdapter,
+              enableLocalCache: resolvedCache.enableLocalCache,
             });
       let rpcRoutesLoaded = false;
-      server.watcher.on('add', (file) => {
-        if (file.startsWith(appDir)) {
-          syncManifestAndTypes();
-          rpcRoutesLoaded = false;
+
+      function invalidateVirtualManifestModules(): void {
+        for (const virtualId of ['\0virtual:reknew/routes', '\0virtual:reknew/manifest']) {
+          const mod = server.moduleGraph?.getModuleById?.(virtualId);
+          if (mod) {
+            server.moduleGraph.invalidateModule(mod);
+          }
         }
-      });
-      server.watcher.on('unlink', (file) => {
-        if (file.startsWith(appDir)) {
-          syncManifestAndTypes();
-          rpcRoutesLoaded = false;
+      }
+
+      function handleWatcherUpdate(targetPath: string, isChangeEvent: boolean): void {
+        if (isUnderDir(targetPath, dotReknewDir)) {
+          return;
         }
-      });
-      server.watcher.on('addDir', (dir) => {
-        if (dir.startsWith(appDir)) {
-          syncManifestAndTypes();
-          rpcRoutesLoaded = false;
-        }
-      });
-      server.watcher.on('unlinkDir', (dir) => {
-        if (dir.startsWith(appDir)) {
-          syncManifestAndTypes();
-          rpcRoutesLoaded = false;
-        }
-      });
-      server.watcher.on('change', () => {
         rpcRoutesLoaded = false;
-      });
+        void devMemoryCache?.clear();
+        if (isUnderDir(targetPath, appDir) || isUnderDir(targetPath, srcDir)) {
+          syncManifestAndTypes();
+          invalidateVirtualManifestModules();
+        } else if (!isChangeEvent && isUnderDir(targetPath, projectRoot)) {
+          invalidateVirtualManifestModules();
+        }
+      }
+
+      server.watcher.on('add', (file) => handleWatcherUpdate(file, false));
+      server.watcher.on('unlink', (file) => handleWatcherUpdate(file, false));
+      server.watcher.on('addDir', (dir) => handleWatcherUpdate(dir, false));
+      server.watcher.on('unlinkDir', (dir) => handleWatcherUpdate(dir, false));
+      server.watcher.on('change', (file) => handleWatcherUpdate(file, true));
 
       server.middlewares.use(async (req, res, next) => {
         if (!req.url) {
+          return next();
+        }
+
+        if (req.url.startsWith('/@') || req.url.startsWith('/node_modules/')) {
+          return next();
+        }
+
+        const isReknewRoute = req.url.startsWith('/_reknew/');
+        const isHtml =
+          (req.method === 'GET' || req.method === 'HEAD') &&
+          (req.headers.accept?.includes('text/html') ||
+            (!req.url.includes('.') && req.headers['sec-fetch-dest'] === 'document') ||
+            (req.headers.accept?.includes('*/*') && !req.url.includes('.')));
+
+        if (!isReknewRoute && !isHtml) {
           return next();
         }
 
@@ -438,7 +479,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
         }
 
-        if (req.url.startsWith('/_reknew/')) {
+        if (isReknewRoute) {
           try {
             if (server.ssrLoadModule && currentManifest && !rpcRoutesLoaded) {
               for (const r of currentManifest.routes) {
@@ -456,6 +497,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
               memoryCache: devMemoryCache,
+              contextInit: {
+                cookies: parseCookieHeader(webReq.headers.get('cookie')),
+                headers: webReq.headers,
+              },
               secrets: resolvedSecrets ?? ['reknew-dev-secret'],
               preventCrossSite: resolvedPreventCrossSite,
               requireReknewRequest: resolvedRequireReknewRequest,
@@ -470,13 +515,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
         }
 
-        const isHtml =
-          (req.method === 'GET' || req.method === 'HEAD') &&
-          (req.headers.accept?.includes('text/html') ||
-            (!req.url.includes('.') && req.headers['sec-fetch-dest'] === 'document') ||
-            req.headers.accept?.includes('*/*'));
-
-        if (!isHtml || req.url.startsWith('/@') || req.url.startsWith('/node_modules/')) {
+        if (!isHtml) {
           return next();
         }
 
@@ -616,15 +655,13 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             manifest: runtimeManifest as unknown as RuntimeRouteManifest,
             bootstrapModules: ['/@id/virtual:reknew/client-entry'],
             serverMemoryCache: devMemoryCache,
-            userScopeSecret: resolvedSecrets?.[0],
+            userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
             getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
             debug: resolvedDebug ?? true,
           });
 
           res.statusCode = ssrResponse.status;
-          for (const [headerKey, headerValue] of ssrResponse.headers.entries()) {
-            res.setHeader(headerKey, headerValue);
-          }
+          copyWebResponseHeaders(res, ssrResponse.headers);
 
           if (ssrResponse.status === 304) {
             res.end();

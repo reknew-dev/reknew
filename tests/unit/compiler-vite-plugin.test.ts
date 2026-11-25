@@ -543,4 +543,319 @@ export default config;
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('passes parsed cookies and headers into dev RPC contextInit and preserves first-wins duplicate cookies', async () => {
+    const { getRequestContext } = await import('../../packages/reknew/src/server/request-context');
+    let observedCookies: Record<string, string> | undefined;
+    let observedAuthHeader: string | null = null;
+
+    const privLoader = serverLoader(
+      async () => {
+        const ctx = getRequestContext();
+        observedCookies = ctx?.getCookies();
+        observedAuthHeader = ctx?.getHeaders().get('authorization') ?? null;
+        return { ok: true };
+      },
+      { id: 'devRpcPrivLoader', scope: 'private' },
+    );
+
+    const plugin = reknew();
+    await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+      root: process.cwd(),
+      mode: 'development',
+    });
+
+    const middlewares: Array<
+      (
+        req: {
+          url?: string;
+          method?: string;
+          headers: Record<string, string>;
+          [Symbol.asyncIterator]?: () => AsyncIterator<Buffer>;
+        },
+        res: {
+          statusCode: number;
+          statusMessage: string;
+          setHeader: (k: string, v: unknown) => void;
+          write: (chunk: unknown) => void;
+          end: (chunk?: unknown) => void;
+        },
+        next: (err?: unknown) => void,
+      ) => Promise<void> | void
+    > = [];
+
+    const mockServer = {
+      middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+      watcher: { on: () => {} },
+      ssrLoadModule: async () => ({
+        handleRpcRequest: (await import('../../packages/reknew/src/server')).handleRpcRequest,
+        getAllServerLoaders: () => new Map([[privLoader.id, privLoader]]),
+        getAllServerActions: () => new Map(),
+        handleSsr: (await import('../../packages/reknew/src/server')).handleSsr,
+      }),
+    };
+
+    await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+    const middleware = middlewares[0];
+    const bodyText = JSON.stringify({ loaders: [{ loaderId: privLoader.id, args: {} }] });
+
+    const mockRes = {
+      statusCode: 200,
+      statusMessage: 'OK',
+      setHeader: () => {},
+      write: () => {},
+      end: () => {},
+    };
+
+    await middleware?.(
+      {
+        url: '/_reknew/private-batch',
+        method: 'POST',
+        headers: {
+          host: 'localhost:5173',
+          'x-reknew-request': '1',
+          origin: 'http://localhost:5173',
+          'content-type': 'application/json',
+          cookie: 'session=first; session=second; theme=dark',
+          authorization: 'Bearer dev-jwt-token',
+        },
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(bodyText);
+        },
+      },
+      mockRes,
+      () => {},
+    );
+
+    expect(mockRes.statusCode).toBe(200);
+    expect(observedCookies).toEqual({ session: 'first', theme: 'dark' });
+    expect(observedAuthHeader).toBe('Bearer dev-jwt-token');
+  });
+
+  it('clears devMemoryCache on watcher change and skips ssrLoadModule on static asset requests', async () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-hmr-cache-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      'export default function Page() { return null; }',
+    );
+
+    try {
+      let execCount = 0;
+      const pubLoader = serverLoader(
+        async () => {
+          execCount += 1;
+          return { count: execCount };
+        },
+        { id: 'hmrPubLoader', scope: 'public', serverStaleTime: 60_000 },
+      );
+
+      const plugin = reknew({ mode: 'stateful' });
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const watcherListeners = new Map<string, (file: string) => void>();
+      const ssrLoadCalls: string[] = [];
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: {
+            statusCode: number;
+            statusMessage: string;
+            setHeader: (k: string, v: unknown) => void;
+            write: (chunk: unknown) => void;
+            end: (chunk?: unknown) => void;
+          },
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: {
+          on: (event: string, cb: (file: string) => void) => {
+            watcherListeners.set(event, cb);
+          },
+        },
+        ssrLoadModule: async (id: string) => {
+          ssrLoadCalls.push(id);
+          return {
+            handleRpcRequest: (await import('../../packages/reknew/src/server')).handleRpcRequest,
+            getAllServerLoaders: () => new Map([[pubLoader.id, pubLoader]]),
+            getAllServerActions: () => new Map(),
+            handleSsr: (await import('../../packages/reknew/src/server')).handleSsr,
+          };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      let nextCalled = false;
+      await middleware?.(
+        {
+          url: '/assets/app.js',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: '*/*' },
+        },
+        {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: () => {},
+          write: () => {},
+          end: () => {},
+        },
+        () => {
+          nextCalled = true;
+        },
+      );
+      expect(nextCalled).toBe(true);
+      expect(ssrLoadCalls).toHaveLength(0);
+
+      const callRpc = async () => {
+        const res = {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: () => {},
+          write: () => {},
+          end: () => {},
+        };
+        await middleware?.(
+          {
+            url: '/_reknew/loader/hmrPubLoader?args={}',
+            method: 'GET',
+            headers: { host: 'localhost:5173' },
+          },
+          res,
+          () => {},
+        );
+      };
+
+      await callRpc();
+      await callRpc();
+      expect(execCount).toBe(1);
+
+      watcherListeners.get('change')?.(join(tempDir, 'app', 'page.tsx'));
+      await callRpc();
+      expect(execCount).toBe(2);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards secrets for rev verification, storeAdapter/enableLocalCache, and debug: false from options', async () => {
+    const { createRevisionToken } = await import('../../packages/reknew/src/server/revision-token');
+    const store = new Map<string, import('../../packages/reknew/src/types').ServerCacheEntry>();
+    const adapterSet = vi.fn(
+      async (k: string, e: import('../../packages/reknew/src/types').ServerCacheEntry) => {
+        store.set(k, e);
+      },
+    );
+
+    const revLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'configWiredPubLoader',
+      scope: 'public',
+      serverStaleTime: 60_000,
+      cacheTag: () => ['wired:tag' as import('../../packages/reknew/src/types').CacheTag],
+    });
+
+    const plugin = reknew({
+      mode: 'stateful',
+      cache: {
+        maxMemoryBytes: 8192,
+        enableLocalCache: false,
+        storeAdapter: {
+          get: async (k) => store.get(k) ?? null,
+          set: adapterSet,
+          delete: async (k) => {
+            store.delete(k);
+          },
+          invalidateTags: async () => {},
+        },
+      },
+      security: {
+        secrets: ['wired-secret-key'],
+      },
+      debug: false,
+    });
+
+    await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+      root: process.cwd(),
+      mode: 'development',
+    });
+
+    const middlewares: Array<
+      (
+        req: { url?: string; method?: string; headers: Record<string, string> },
+        res: {
+          statusCode: number;
+          statusMessage: string;
+          setHeader: (k: string, v: unknown) => void;
+          write: (chunk: unknown) => void;
+          end: (chunk?: unknown) => void;
+        },
+        next: (err?: unknown) => void,
+      ) => Promise<void> | void
+    > = [];
+
+    const mockServer = {
+      middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+      watcher: { on: () => {} },
+      ssrLoadModule: async () => ({
+        handleRpcRequest: (await import('../../packages/reknew/src/server')).handleRpcRequest,
+        getAllServerLoaders: () => new Map([[revLoader.id, revLoader]]),
+        getAllServerActions: () => new Map(),
+        handleSsr: (await import('../../packages/reknew/src/server')).handleSsr,
+      }),
+    };
+
+    await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+    const middleware = middlewares[0];
+
+    const revToken = await createRevisionToken({
+      invalidatedTags: ['wired:tag'],
+      secret: 'wired-secret-key',
+    });
+
+    const responseHeaders = new Map<string, string>();
+    await middleware?.(
+      {
+        url: `/_reknew/loader/configWiredPubLoader?args={}&rev=${encodeURIComponent(revToken)}`,
+        method: 'GET',
+        headers: { host: 'localhost:5173' },
+      },
+      {
+        statusCode: 200,
+        statusMessage: 'OK',
+        setHeader: (k, v) => responseHeaders.set(k.toLowerCase(), String(v)),
+        write: () => {},
+        end: () => {},
+      },
+      () => {},
+    );
+
+    expect(responseHeaders.get('x-reknew-rev')).toBe('bypass');
+
+    await middleware?.(
+      {
+        url: '/_reknew/loader/configWiredPubLoader?args={}',
+        method: 'GET',
+        headers: { host: 'localhost:5173' },
+      },
+      {
+        statusCode: 200,
+        statusMessage: 'OK',
+        setHeader: () => {},
+        write: () => {},
+        end: () => {},
+      },
+      () => {},
+    );
+    expect(adapterSet).toHaveBeenCalledTimes(1);
+  });
 });
