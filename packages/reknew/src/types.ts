@@ -212,7 +212,7 @@ export interface CacheClient {
     args: TArgs,
     opts?: { force?: boolean },
   ): Promise<TData>;
-  prefetch<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): void;
+  prefetch<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): Promise<void> | void;
   invalidate(target: CacheTag | Loader<unknown, unknown>, args?: unknown): Promise<void>;
   subscribe<TArgs>(loader: Loader<TArgs, unknown>, args: TArgs, listener: () => void): () => void;
 }

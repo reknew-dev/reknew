@@ -2,6 +2,7 @@ import { fireEvent, render } from '@testing-library/react';
 import { createRef, useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { loadedChunks } from '../../packages/reknew/src/runtime/react/client-telemetry';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import {
@@ -30,6 +31,7 @@ describe('<Link> component', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    loadedChunks.clear();
     setReloadRequired(false);
     defaultPrefetchQueue.clear();
 
@@ -53,6 +55,7 @@ describe('<Link> component', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     mockIntersectionCallback = null;
   });
 
@@ -481,6 +484,7 @@ describe('<Link> component', () => {
     const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchSpy);
 
+    const preloadChunk = vi.fn().mockResolvedValue(undefined);
     const privLoader = serverLoader(async () => ({ items: [] }), {
       id: 'privCartLoader',
       scope: 'private',
@@ -509,7 +513,7 @@ describe('<Link> component', () => {
             chunks: ['RootLayout', 'CartPage'],
             layoutChunks: ['RootLayout'],
             loaders: [privLoader as unknown as AnyServerLoader],
-            preloadChunk: vi.fn().mockResolvedValue(undefined),
+            preloadChunk,
           };
         }
         return null;
@@ -555,7 +559,192 @@ describe('<Link> component', () => {
     expect(viewportChunkNames).toContain('CartPage');
     expect(viewportChunkNames).not.toContain('RootLayout');
 
+    expect(preloadChunk).toHaveBeenCalledTimes(1);
     expect(intentEv).toBeDefined();
+    expect(intentEv.chunks).toBeUndefined();
     expect(intentEv.loaders?.map((l: { name: string }) => l.name)).toContain('privCartLoader');
+  });
+
+  it('measures real fetch latency and MISS -> HIT -> SWR transitions in prefetch telemetry and re-prefetches after invalidation', async () => {
+    let pubFetchCount = 0;
+    let privateBatchCount = 0;
+    const privateBatchRequests: Array<{
+      loaders: Array<{ loaderId: string; args: unknown; etag?: string }>;
+    }> = [];
+    const debugEvents: Array<{
+      kind: string;
+      type: string;
+      trigger?: string;
+      path?: string;
+      chunks?: Array<{ status: string; names: string[] }>;
+      loaders?: Array<{ name: string; status: string; durationMs?: number }>;
+    }> = [];
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === '/_reknew/debug') {
+        debugEvents.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(null, { status: 204 });
+      }
+      if (url.startsWith('/_reknew/loader/pubCatalogLoader')) {
+        pubFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            data: { items: ['k1'] },
+            etag: 'W/"pub_v1"',
+            tags: [],
+            serverStaleTime: 60_000,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/_reknew/private-batch') {
+        privateBatchCount += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          loaders: Array<{ loaderId: string; args: unknown; etag?: string }>;
+        };
+        privateBatchRequests.push(body);
+        return new Response(
+          JSON.stringify({
+            userScope: 'u_test',
+            notModified: [],
+            updated: {
+              'privCartLoader:{}': {
+                data: { count: privateBatchCount },
+                etag: `W/"cart_v${privateBatchCount}"`,
+                tags: [],
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const preloadChunk = vi.fn().mockResolvedValue(undefined);
+    const pubCatalogLoader = serverLoader(async () => ({ items: ['k1'] }), {
+      id: 'pubCatalogLoader',
+      scope: 'public',
+      staleTime: 60_000,
+    });
+    const privCartLoader = serverLoader(async () => ({ count: 1 }), {
+      id: 'privCartLoader',
+      scope: 'private',
+      staleTime: 60_000,
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <div>Home</div>,
+            chunks: ['RootLayout', 'HomePage'],
+            layoutChunks: ['RootLayout'],
+          };
+        }
+        if (pathname === '/cart') {
+          return {
+            id: 'cart',
+            pattern: '^/cart$',
+            params: {},
+            component: () => <div>Cart</div>,
+            chunks: ['RootLayout', 'CartPage'],
+            layoutChunks: ['RootLayout'],
+            loaders: [
+              pubCatalogLoader as unknown as AnyServerLoader,
+              privCartLoader as unknown as AnyServerLoader,
+            ],
+            preloadChunk,
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache({ batchSchedulerOptions: { delayMs: 2 } });
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/cart">Cart</Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    expect(anchor).not.toBeNull();
+
+    if (mockIntersectionCallback && anchor) {
+      mockIntersectionCallback([{ target: anchor, isIntersecting: true }]);
+    }
+
+    await vi.waitFor(() => {
+      expect(debugEvents).toHaveLength(1);
+    });
+
+    expect(pubFetchCount).toBe(1);
+    expect(preloadChunk).toHaveBeenCalledTimes(1);
+    const viewportEv = debugEvents[0];
+    expect(viewportEv?.trigger).toBe('viewport');
+    expect(viewportEv?.chunks?.flatMap((g) => g.names)).toEqual(['CartPage']);
+    expect(viewportEv?.loaders).toHaveLength(1);
+    expect(viewportEv?.loaders?.[0]?.name).toBe('pubCatalogLoader');
+    expect(viewportEv?.loaders?.[0]?.status).toBe('MISS');
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+
+    await vi.waitFor(() => {
+      expect(debugEvents).toHaveLength(2);
+    });
+
+    expect(privateBatchCount).toBe(1);
+    expect(preloadChunk).toHaveBeenCalledTimes(1);
+    const firstIntentEv = debugEvents[1];
+    expect(firstIntentEv?.trigger).toBe('intent');
+    expect(firstIntentEv?.chunks).toBeUndefined();
+    expect(firstIntentEv?.loaders).toHaveLength(1);
+    expect(firstIntentEv?.loaders?.[0]?.name).toBe('privCartLoader');
+    expect(firstIntentEv?.loaders?.[0]?.status).toBe('MISS');
+    expect(firstIntentEv?.loaders?.[0]?.durationMs).toBeGreaterThanOrEqual(0);
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+
+    await vi.waitFor(() => {
+      expect(debugEvents).toHaveLength(3);
+    });
+
+    expect(privateBatchCount).toBe(1);
+    const secondIntentEv = debugEvents[2];
+    expect(secondIntentEv?.trigger).toBe('intent');
+    expect(secondIntentEv?.loaders?.[0]?.name).toBe('privCartLoader');
+    expect(secondIntentEv?.loaders?.[0]?.status).toBe('HIT');
+    expect(secondIntentEv?.loaders?.[0]?.durationMs).toBe(0);
+
+    await cache.invalidate(privCartLoader, {});
+
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+
+    await vi.waitFor(() => {
+      expect(debugEvents).toHaveLength(4);
+    });
+
+    expect(privateBatchCount).toBe(2);
+    expect(privateBatchRequests[1]?.loaders[0]?.etag).toBe('W/"cart_v1"');
+    const thirdIntentEv = debugEvents[3];
+    expect(thirdIntentEv?.trigger).toBe('intent');
+    expect(thirdIntentEv?.loaders?.[0]?.name).toBe('privCartLoader');
+    expect(thirdIntentEv?.loaders?.[0]?.status).toBe('SWR');
   });
 });
