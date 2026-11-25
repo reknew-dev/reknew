@@ -18,7 +18,7 @@ function isControlEnvelope(value: unknown): boolean {
     return false;
   }
   const envelopeType = (value as Record<string, unknown>).$type;
-  return envelopeType === 'redirect' || envelopeType === 'notFound';
+  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
 }
 
 export function __createLoaderProxy<TArgs, TData>(
@@ -99,6 +99,7 @@ export function useLoaderData<TArgs, TData>(
   suspendedPromiseRef.current = { key: cacheKey, promise };
   const resolvedData = use(promise);
   if (isControlEnvelope(resolvedData)) {
+    suspendedPromiseRef.current = null;
     throw resolvedData;
   }
   return resolvedData;

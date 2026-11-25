@@ -876,4 +876,108 @@ describe('RouterRoot & hooks', () => {
     expect(screen.getByTestId('async-head-page').textContent).toBe('Streaming Architecture');
     expect(document.title).toBe('Streaming Architecture | Reknew');
   });
+
+  it('does not persist Control Envelope returned by fetcher so prefetch and revisit re-fetch cleanly', async () => {
+    allowExpectedError(/The above error occurred in|RouteErrorBoundary|redirect|notFound/);
+    let attempt = 0;
+    const gatedLoader = __createLoaderProxy<Record<string, never>, { secret: string }>(
+      'gatedLoader',
+      { scope: 'private', staleTime: 60_000 },
+    );
+
+    const fetcher = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return {
+          status: 200,
+          data: { $type: 'redirect', location: '/login', status: 302 },
+        };
+      }
+      return {
+        status: 200,
+        data: { secret: 'unlocked' },
+      };
+    });
+
+    const cache = createDataCache({ fetcher });
+
+    await cache.prefetch(gatedLoader, {});
+    expect(cache.getSnapshot(cache.getMemoizedKey(gatedLoader.id, {})).status).toBe('pending');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    attempt = 0;
+
+    const gatedManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/gated" />,
+          };
+        }
+        if (pathname === '/gated') {
+          return {
+            id: 'gated',
+            pattern: '^/gated$',
+            params: {},
+            component: () => <GatedSecretPage loader={gatedLoader} />,
+          };
+        }
+        if (pathname === '/login') {
+          return {
+            id: 'login',
+            pattern: '^/login$',
+            params: {},
+            component: GatedLoginPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={gatedManifest} initialPath="/" />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('login-page').textContent).toBe('Login Required');
+    expect(cache.getSnapshot(cache.getMemoizedKey(gatedLoader.id, {})).status).toBe('pending');
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+      fireEvent.click(screen.getByTestId('nav-button'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('gated-secret').textContent).toBe('unlocked');
+  });
 });
+
+function GatedSecretPage({
+  loader,
+}: {
+  loader: ReturnType<typeof __createLoaderProxy<Record<string, never>, { secret: string }>>;
+}) {
+  const data = loader.read({});
+  return <div data-testid="gated-secret">{data.secret}</div>;
+}
+
+function GatedLoginPage() {
+  return (
+    <div>
+      <div data-testid="login-page">Login Required</div>
+      <TestNavButton to="/gated" />
+    </div>
+  );
+}

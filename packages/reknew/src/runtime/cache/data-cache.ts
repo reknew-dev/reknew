@@ -91,10 +91,19 @@ async function defaultPublicFetcher(
   };
 }
 
+function isControlEnvelope(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const envelopeType = (value as Record<string, unknown>).$type;
+  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
+}
+
 export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const maxInactiveEntries = options.maxInactiveEntries ?? 50;
   const defaultGcTimeMs = options.defaultGcTimeMs ?? 300_000;
   let currentUserScope = options.userScope;
+  let externalScopeEpoch = 0;
   let currentSuspendOnMissing = options.suspendOnMissing ?? false;
 
   const entries = new Map<CacheKey, CacheEntry<unknown>>();
@@ -121,6 +130,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     if (buildId) {
       headers['X-Build-Id'] = buildId;
     }
+    const requestEpoch = externalScopeEpoch;
     const response = await globalThis.fetch('/_reknew/private-batch', {
       method: 'POST',
       headers,
@@ -131,8 +141,15 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       throw new Error(`Private batch request failed: ${response.status}`);
     }
     const payload = (await response.json()) as BatchResponsePayload;
+    if (requestEpoch !== externalScopeEpoch) {
+      return { notModified: [], updated: {}, errors: {} };
+    }
     if (typeof payload.userScope === 'string') {
-      setUserScope(payload.userScope);
+      if (currentUserScope === undefined) {
+        hydrateUserScope(payload.userScope);
+      } else if (payload.userScope !== currentUserScope) {
+        clearPrivateCacheInternal(payload.userScope, false);
+      }
     }
     return payload;
   }, options.batchSchedulerOptions ?? { delayMs: 4 });
@@ -579,6 +596,21 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       skipInitialRevalidateKeys.delete(key);
       overlaysByKey.delete(key);
       pendingOverlaySnapshots.delete(key);
+      const inFlight = inFlightPromises.get(key) as
+        | (Promise<unknown> & {
+            status?: 'pending' | 'fulfilled' | 'rejected';
+            value?: unknown;
+            __resolve?: (val: unknown) => void;
+          })
+        | undefined;
+      if (inFlight) {
+        inFlightPromises.delete(key);
+        if (inFlight.__resolve) {
+          inFlight.status = 'fulfilled';
+          inFlight.value = update.data;
+          inFlight.__resolve(update.data);
+        }
+      }
       const existing = entries.get(key);
       const prevRev = existing?.snapshot?.revision ?? 0;
       const gcTimeMs = existing?.gcTimeMs ?? defaultGcTimeMs;
@@ -783,15 +815,22 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     };
   }
 
-  function clearPrivateCache(newUserScope?: string): void {
+  function clearPrivateCacheInternal(newUserScope?: string, bumpExternal = true): void {
     const prevScope = currentUserScope;
     currentUserScope = newUserScope;
+    if (bumpExternal) {
+      externalScopeEpoch += 1;
+    }
 
     for (const [key, entry] of entries.entries()) {
       if (entry.scope === 'private') {
         entries.delete(key);
         overlaysByKey.delete(key);
         pendingOverlaySnapshots.delete(key);
+        const inactiveIdx = inactiveKeys.indexOf(key);
+        if (inactiveIdx !== -1) {
+          inactiveKeys.splice(inactiveIdx, 1);
+        }
         const timer = gcTimers.get(key);
         if (timer) {
           clearTimeout(timer);
@@ -806,6 +845,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
   }
 
+  function clearPrivateCache(newUserScope?: string): void {
+    clearPrivateCacheInternal(newUserScope, true);
+  }
+
   function getUserScope(): string | undefined {
     return currentUserScope;
   }
@@ -813,11 +856,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   function setUserScope(scope: string): void {
     const prev = currentUserScope;
     if (prev !== undefined && scope !== prev) {
-      clearPrivateCache(scope);
+      clearPrivateCacheInternal(scope, true);
       return;
     }
     currentUserScope = scope;
     if (scope !== prev) {
+      externalScopeEpoch += 1;
       notifyUserScopeChange(scope, prev);
     }
   }
@@ -1012,27 +1056,71 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       reason?: unknown;
     };
 
-    const fetcherPromise = Promise.resolve(
-      effectiveFetcher(loader.id, args, {
+    const requestEpoch = externalScopeEpoch;
+    let rawFetchPromise: Promise<{
+      status: number;
+      data?: unknown;
+      etag?: string;
+      tags?: string[];
+      serverRemainingTtlMs?: number;
+    }>;
+    try {
+      const maybePromise = effectiveFetcher(loader.id, args, {
         etag: currentEntry?.etag,
         scope: loaderScope,
         rev,
-      }),
-    )
-      .then((res) => {
-        inFlightPromises.delete(key);
+      });
+      rawFetchPromise =
+        maybePromise && typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+          ? (maybePromise as Promise<{
+              status: number;
+              data?: unknown;
+              etag?: string;
+              tags?: string[];
+              serverRemainingTtlMs?: number;
+            }>)
+          : Promise.resolve(maybePromise);
+    } catch (syncErr) {
+      rawFetchPromise = Promise.reject(syncErr);
+    }
+
+    const fetcherPromise = rawFetchPromise.then(
+      (res) => {
+        const keepControlEnvelopeInFlight =
+          res.status === 200 &&
+          res.data !== undefined &&
+          isControlEnvelope(res.data) &&
+          !options?.isPrefetch;
+        if (!keepControlEnvelopeInFlight) {
+          inFlightPromises.delete(key);
+        } else {
+          setTimeout(() => {
+            if (inFlightPromises.get(key) === reactPromise) {
+              inFlightPromises.delete(key);
+            }
+          }, 0);
+        }
+        if (loaderScope === 'private' && requestEpoch !== externalScopeEpoch) {
+          inFlightPromises.delete(key);
+          const staleScopeErr = new Error('Stale userScope response discarded');
+          reactPromise.status = 'rejected';
+          reactPromise.reason = staleScopeErr;
+          throw staleScopeErr;
+        }
         if (res.status === 200 && res.data !== undefined) {
           const resolvedValue = res.data as TData;
           reactPromise.status = 'fulfilled';
           reactPromise.value = resolvedValue;
-          setEntryData(key, res.data, {
-            etag: res.etag,
-            tags: res.tags,
-            serverRemainingTtlMs: res.serverRemainingTtlMs,
-            scope: loaderScope,
-            staleTime: loader.options.staleTime ?? 0,
-            gcTime: loader.options.gcTime,
-          });
+          if (!isControlEnvelope(res.data)) {
+            setEntryData(key, res.data, {
+              etag: res.etag,
+              tags: res.tags,
+              serverRemainingTtlMs: res.serverRemainingTtlMs,
+              scope: loaderScope,
+              staleTime: loader.options.staleTime ?? 0,
+              gcTime: loader.options.gcTime,
+            });
+          }
           return resolvedValue;
         }
         if (res.status === 304) {
@@ -1045,16 +1133,20 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         const statusErr = new Error(`Fetcher returned status ${res.status}`);
         reactPromise.status = 'rejected';
         reactPromise.reason = statusErr;
+        setEntryError(key, statusErr);
         throw statusErr;
-      })
-      .catch((err: unknown) => {
+      },
+      (err: unknown) => {
         inFlightPromises.delete(key);
         const error = err instanceof Error ? err : new Error(String(err));
         reactPromise.status = 'rejected';
         reactPromise.reason = error;
-        setEntryError(key, error);
+        if (!(loaderScope === 'private' && requestEpoch !== externalScopeEpoch)) {
+          setEntryError(key, error);
+        }
         throw error;
-      });
+      },
+    );
 
     reactPromise = fetcherPromise as Promise<TData> & {
       status?: 'pending' | 'fulfilled' | 'rejected';
