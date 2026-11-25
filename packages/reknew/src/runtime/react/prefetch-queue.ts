@@ -12,6 +12,7 @@ export interface PrefetchQueue {
 }
 
 interface QueuedItem {
+  key?: string;
   task: () => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
@@ -31,14 +32,14 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
 
   let activeCount = 0;
   const queue: QueuedItem[] = [];
-  const seenKeys = new Set<string>();
+  const inFlightKeys = new Set<string>();
 
   const drain = () => {
-    activeCount -= 1;
+    activeCount = Math.max(0, activeCount - 1);
     if (queue.length > 0 && activeCount < concurrency) {
       const next = queue.shift();
       if (next) {
-        runTask(next.task, next.resolve, next.reject);
+        runTask(next.task, next.resolve, next.reject, next.key);
       }
     }
   };
@@ -47,15 +48,30 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
     task: () => Promise<T>,
     resolve: (value: unknown) => void,
     reject: (reason?: unknown) => void,
+    key?: string,
   ) => {
     activeCount += 1;
-    task().then(
+    const release = () => {
+      if (key) {
+        inFlightKeys.delete(key);
+      }
+      drain();
+    };
+    let taskPromise: Promise<T>;
+    try {
+      taskPromise = Promise.resolve(task());
+    } catch (error) {
+      release();
+      reject(error);
+      return;
+    }
+    taskPromise.then(
       (value) => {
-        drain();
+        release();
         resolve(value);
       },
       (error) => {
-        drain();
+        release();
         reject(error);
       },
     );
@@ -68,20 +84,21 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
       }
 
       if (key) {
-        if (seenKeys.has(key)) {
+        if (inFlightKeys.has(key)) {
           return Promise.resolve(undefined);
         }
-        seenKeys.add(key);
+        inFlightKeys.add(key);
       }
 
       if (activeCount < concurrency) {
         return new Promise<T>((resolve, reject) => {
-          runTask(task, resolve as (value: unknown) => void, reject);
+          runTask(task, resolve as (value: unknown) => void, reject, key);
         });
       }
 
       return new Promise<T>((resolve, reject) => {
         queue.push({
+          key,
           task: task as () => Promise<unknown>,
           resolve: resolve as (value: unknown) => void,
           reject,
@@ -90,12 +107,12 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
     },
 
     isQueued(key: string): boolean {
-      return seenKeys.has(key);
+      return inFlightKeys.has(key);
     },
 
     clear(): void {
       queue.length = 0;
-      seenKeys.clear();
+      inFlightKeys.clear();
       activeCount = 0;
     },
 

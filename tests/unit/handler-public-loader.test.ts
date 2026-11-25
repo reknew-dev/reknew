@@ -6,7 +6,10 @@ import {
   redirect,
   serverLoader,
 } from '../../packages/reknew/src/server/loader-action';
-import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import {
+  createServerMemoryCache,
+  type ServerMemoryCache,
+} from '../../packages/reknew/src/server/memory-cache';
 import { createRevisionToken } from '../../packages/reknew/src/server/revision-token';
 import type { Schema } from '../../packages/reknew/src/types';
 
@@ -505,5 +508,106 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(res2.status).toBe(200);
     expect(res2.headers.get('cache-control')).toBe('private, no-store');
     expect(memoryCache.getEntryCount()).toBe(0);
+  });
+
+  it('bypasses memoryCache reads and writes when serverStaleTime <= 0', async () => {
+    const memoryCache = createServerMemoryCache();
+    let execCount = 0;
+
+    const zeroTtlLoader = serverLoader(
+      async () => {
+        execCount += 1;
+        return { count: execCount };
+      },
+      {
+        id: 'zeroTtlLoader',
+        scope: 'public',
+        serverStaleTime: 0,
+      },
+    );
+
+    const req1 = new Request('https://example.com/_reknew/loader/zeroTtlLoader?args={}');
+    const res1 = await handlePublicLoader(req1, {
+      loaders: { zeroTtlLoader },
+      memoryCache,
+    });
+
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('cache-control')).toBe('public, max-age=0, s-maxage=0');
+    expect(memoryCache.getEntryCount()).toBe(0);
+    const json1 = await res1.json();
+    expect(json1.data).toEqual({ count: 1 });
+    expect(json1.serverStaleTime).toBe(0);
+
+    const req2 = new Request('https://example.com/_reknew/loader/zeroTtlLoader?args={}');
+    const res2 = await handlePublicLoader(req2, {
+      loaders: { zeroTtlLoader },
+      memoryCache,
+    });
+
+    expect(res2.status).toBe(200);
+    expect(execCount).toBe(2);
+    expect(memoryCache.getEntryCount()).toBe(0);
+  });
+
+  it('computes Age header and adjusted remaining serverStaleTime on fetchOrSet 200 and 304 responses', async () => {
+    const baseCache = createServerMemoryCache();
+    const agedCreatedAt = Date.now() - 90_000;
+    const agedEntry = {
+      jsonPayload: JSON.stringify({
+        data: { id: 'p_fos', title: 'Single-Flight Hit' },
+        etag: 'W/"aged_fos"',
+        tags: ['post:p_fos'],
+        serverStaleTime: 300_000,
+      }),
+      etag: 'W/"aged_fos"',
+      tags: ['post:p_fos'],
+      createdAt: agedCreatedAt,
+      ttlMs: 300_000,
+    };
+
+    const fetchOrSetOnlyCache: ServerMemoryCache = {
+      ...baseCache,
+      async get() {
+        return null;
+      },
+      async fetchOrSet() {
+        return agedEntry;
+      },
+    };
+
+    const res200 = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p_fos' }))}`,
+      ),
+      {
+        loaders: { articleLoader },
+        memoryCache: fetchOrSetOnlyCache,
+      },
+    );
+
+    expect(res200.status).toBe(200);
+    expect(Number(res200.headers.get('age'))).toBeGreaterThanOrEqual(89);
+    expect(Number(res200.headers.get('age'))).toBeLessThanOrEqual(91);
+    const json200 = await res200.json();
+    expect(json200.serverStaleTime).toBeLessThanOrEqual(211_000);
+    expect(json200.serverStaleTime).toBeGreaterThanOrEqual(208_000);
+
+    const res304 = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(JSON.stringify({ id: 'p_fos' }))}`,
+        {
+          headers: { 'If-None-Match': 'W/"aged_fos"' },
+        },
+      ),
+      {
+        loaders: { articleLoader },
+        memoryCache: fetchOrSetOnlyCache,
+      },
+    );
+
+    expect(res304.status).toBe(304);
+    expect(Number(res304.headers.get('age'))).toBeGreaterThanOrEqual(89);
+    expect(Number(res304.headers.get('age'))).toBeLessThanOrEqual(91);
   });
 });

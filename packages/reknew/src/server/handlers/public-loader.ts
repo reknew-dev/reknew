@@ -1,4 +1,5 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
+import type { ServerCacheEntry } from '../../types';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import type { ServerLoader } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
@@ -20,6 +21,44 @@ function isControlEnvelope(value: unknown): boolean {
   }
   const envelopeType = (value as Record<string, unknown>).$type;
   return envelopeType === 'redirect' || envelopeType === 'notFound';
+}
+
+function resolveCachedEntryState(cached: ServerCacheEntry): {
+  data: unknown;
+  etag: string;
+  tags: string[];
+  jsonPayload: string;
+  isControl: boolean;
+  ageSeconds: number;
+} {
+  const now = Date.now();
+  const elapsedMs = Math.max(0, now - cached.createdAt);
+  const ageSeconds = Math.floor(elapsedMs / 1000);
+  const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - now);
+
+  let parsedData: unknown;
+  let adjustedPayload = cached.jsonPayload;
+  try {
+    const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
+    parsedData = parsed.data;
+    if (!isControlEnvelope(parsedData)) {
+      adjustedPayload = JSON.stringify({
+        ...parsed,
+        serverStaleTime: remainingTtlMs,
+      });
+    }
+  } catch {
+    parsedData = undefined;
+  }
+
+  return {
+    data: parsedData,
+    etag: cached.etag,
+    tags: cached.tags,
+    jsonPayload: adjustedPayload,
+    isControl: isControlEnvelope(parsedData),
+    ageSeconds,
+  };
 }
 
 export interface PublicLoaderHandlerOptions {
@@ -92,7 +131,7 @@ export async function handlePublicLoader(
   }
 
   const serverStaleTime = loader.options.serverStaleTime ?? 300_000;
-  const sMaxAge = Math.floor(serverStaleTime / 1000);
+  const sMaxAge = Math.max(0, Math.floor(serverStaleTime / 1000));
   const ifNoneMatch = request.headers.get('if-none-match');
   const rev = url.searchParams.get('rev');
 
@@ -135,31 +174,20 @@ export async function handlePublicLoader(
 
   const cacheKey = `${loader.id}:${canonicalJson(validatedArgs)}`;
 
-  if (!isBypassedByRev && options.memoryCache) {
+  if (!isBypassedByRev && serverStaleTime > 0 && options.memoryCache) {
     const cached = await options.memoryCache.get(cacheKey);
     if (cached) {
-      const now = Date.now();
-      const elapsedMs = Math.max(0, now - cached.createdAt);
-      const ageSeconds = Math.floor(elapsedMs / 1000);
-      const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - now);
+      const resolved = resolveCachedEntryState(cached);
 
-      if (matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
+      if (!resolved.isControl && matchesIfNoneMatch(ifNoneMatch, resolved.etag)) {
         return new Response(null, {
           status: 304,
-          headers: buildHeaders(cached.etag, ageSeconds),
+          headers: buildHeaders(resolved.etag, resolved.ageSeconds),
         });
       }
-      let responseBody = cached.jsonPayload;
-      try {
-        const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
-        responseBody = JSON.stringify({
-          ...parsed,
-          serverStaleTime: remainingTtlMs,
-        });
-      } catch {}
-      return new Response(responseBody, {
+      return new Response(resolved.jsonPayload, {
         status: 200,
-        headers: buildHeaders(cached.etag, ageSeconds),
+        headers: buildHeaders(resolved.etag, resolved.ageSeconds, resolved.isControl),
       });
     }
   }
@@ -199,9 +227,11 @@ export async function handlePublicLoader(
     isControl: boolean;
   };
 
+  let ageSeconds: number | undefined;
+
   if (isBypassedByRev) {
     entryData = await compute();
-  } else if (options.memoryCache) {
+  } else if (options.memoryCache && serverStaleTime > 0) {
     const memoryCache = options.memoryCache;
     try {
       const cachedEntry = await memoryCache.fetchOrSet(cacheKey, async () => {
@@ -217,13 +247,14 @@ export async function handlePublicLoader(
           ttlMs: serverStaleTime,
         };
       });
-      const parsedData = (JSON.parse(cachedEntry.jsonPayload) as { data: unknown }).data;
+      const resolved = resolveCachedEntryState(cachedEntry);
+      ageSeconds = resolved.ageSeconds;
       entryData = {
-        data: parsedData,
-        etag: cachedEntry.etag,
-        tags: cachedEntry.tags,
-        jsonPayload: cachedEntry.jsonPayload,
-        isControl: isControlEnvelope(parsedData),
+        data: resolved.data,
+        etag: resolved.etag,
+        tags: resolved.tags,
+        jsonPayload: resolved.jsonPayload,
+        isControl: resolved.isControl,
       };
     } catch (err) {
       if (err && typeof err === 'object' && CONTROL_ENVELOPE_SENTINEL in err) {
@@ -250,12 +281,12 @@ export async function handlePublicLoader(
   if (!isBypassedByRev && !entryData.isControl && matchesIfNoneMatch(ifNoneMatch, entryData.etag)) {
     return new Response(null, {
       status: 304,
-      headers: buildHeaders(entryData.etag),
+      headers: buildHeaders(entryData.etag, ageSeconds),
     });
   }
 
   return new Response(entryData.jsonPayload, {
     status: 200,
-    headers: buildHeaders(entryData.etag, undefined, entryData.isControl),
+    headers: buildHeaders(entryData.etag, ageSeconds, entryData.isControl),
   });
 }

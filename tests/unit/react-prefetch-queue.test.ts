@@ -86,4 +86,46 @@ describe('createPrefetchQueue', () => {
     expect(result).toBe('ok');
     expect(queue.getActiveCount()).toBe(0);
   });
+
+  it('releases key once a task resolves so subsequent enqueues with the same key run while in-flight duplicates still skip', async () => {
+    const queue = createPrefetchQueue({ concurrency: 2 });
+    let resolveFirst!: (v: string) => void;
+    const firstPromise = new Promise<string>((resolve) => {
+      resolveFirst = resolve;
+    });
+
+    const firstTask = vi.fn().mockImplementation(() => firstPromise);
+    const duplicateInFlightTask = vi.fn().mockResolvedValue('dup');
+    const retryAfterResolveTask = vi.fn().mockResolvedValue('refetched');
+
+    const p1 = queue.enqueue(firstTask, 'cart-hover');
+    expect(queue.isQueued('cart-hover')).toBe(true);
+
+    const pDup = queue.enqueue(duplicateInFlightTask, 'cart-hover');
+    expect(await pDup).toBeUndefined();
+    expect(duplicateInFlightTask).not.toHaveBeenCalled();
+
+    resolveFirst('initial');
+    expect(await p1).toBe('initial');
+    expect(queue.isQueued('cart-hover')).toBe(false);
+
+    const p2 = queue.enqueue(retryAfterResolveTask, 'cart-hover');
+    expect(await p2).toBe('refetched');
+    expect(retryAfterResolveTask).toHaveBeenCalledTimes(1);
+    expect(queue.isQueued('cart-hover')).toBe(false);
+  });
+
+  it('releases key when a task rejects so subsequent retries execute', async () => {
+    const queue = createPrefetchQueue({ concurrency: 1 });
+    const failingTask = vi.fn().mockRejectedValue(new Error('Transient failure'));
+    const recoveryTask = vi.fn().mockResolvedValue('recovered');
+
+    await expect(queue.enqueue(failingTask, 'retry-key')).rejects.toThrow('Transient failure');
+    expect(queue.isQueued('retry-key')).toBe(false);
+
+    const result = await queue.enqueue(recoveryTask, 'retry-key');
+    expect(result).toBe('recovered');
+    expect(recoveryTask).toHaveBeenCalledTimes(1);
+    expect(queue.isQueued('retry-key')).toBe(false);
+  });
 });

@@ -19,6 +19,7 @@ import React, {
 import { preload } from 'react-dom';
 import type {
   DebugLoaderLogEntry,
+  DebugLoaderStatus,
   ErrorEnvelope,
   HeadMetadata,
   NotFoundEnvelope,
@@ -27,7 +28,12 @@ import type {
 } from '../../types';
 import { resolveLoaderArgs } from '../route-args';
 import { isReloadRequired, setReloadRequired } from '../version-skew';
-import { createLoaderDebugEntry, emitClientDebugEvent, partitionChunks } from './client-telemetry';
+import {
+  createLoaderDebugEntry,
+  emitClientDebugEvent,
+  loadedChunks,
+  partitionChunks,
+} from './client-telemetry';
 import { DataCacheContext } from './context';
 import { createPrefetchQueue } from './prefetch-queue';
 
@@ -584,6 +590,7 @@ export function Link({
   const { navigate, manifest, pathname, searchParams } = useRouter();
   const cacheContext = useContext(DataCacheContext);
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
+  const preloadedOnViewportRef = useRef<string | null>(null);
 
   const targetPath = to.split('?')[0] || '/';
   const targetQuery = to.split('?')[1] ?? '';
@@ -618,11 +625,25 @@ export function Link({
       const prefetchableChunks = (matched.chunks ?? []).filter(
         (chunk) => !(activeLayoutChunks.has(chunk) && targetLayoutChunks.has(chunk)),
       );
-      const initialChunkGroups = partitionChunks(prefetchableChunks);
+      const chunksToPrefetch =
+        trigger === 'intent'
+          ? prefetchableChunks.filter((chunk) => !loadedChunks.has(chunk))
+          : prefetchableChunks;
+      const initialChunkGroups = partitionChunks(chunksToPrefetch);
       let chunkDuration = 0;
       const prefetchTasks: Promise<unknown>[] = [];
 
-      if (matched.preloadChunk) {
+      const allRouteChunksLoaded = prefetchableChunks.length > 0 && chunksToPrefetch.length === 0;
+      const alreadyPreloadedOnViewport =
+        prefetchableChunks.length === 0 && preloadedOnViewportRef.current === targetPath;
+      const shouldPreloadChunk =
+        Boolean(matched.preloadChunk) &&
+        !(trigger === 'intent' && (allRouteChunksLoaded || alreadyPreloadedOnViewport));
+
+      if (shouldPreloadChunk) {
+        if (trigger === 'viewport') {
+          preloadedOnViewportRef.current = targetPath;
+        }
         prefetchTasks.push(
           (async () => {
             const cStart = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -637,6 +658,8 @@ export function Link({
       const prefetchedLoaders: Array<{
         loader: unknown;
         resolvedArgs: unknown;
+        preStatus: DebugLoaderStatus;
+        durationMs: number;
       }> = [];
 
       if (cacheContext && matched.loaders) {
@@ -661,9 +684,34 @@ export function Link({
           }
 
           if (shouldPrefetch) {
-            prefetchedLoaders.push({ loader, resolvedArgs });
+            let preStatus: DebugLoaderStatus = 'MISS';
+            if (cacheContext.cache.getEntry) {
+              const existingEntry = cacheContext.cache.getEntry(loader, resolvedArgs);
+              if (existingEntry && existingEntry.status === 'resolved') {
+                const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                preStatus = now >= (existingEntry.staleAt ?? 0) ? 'SWR' : 'HIT';
+              }
+            }
+            const record = {
+              loader,
+              resolvedArgs,
+              preStatus,
+              durationMs: 0,
+            };
+            prefetchedLoaders.push(record);
+            const lStart = typeof performance !== 'undefined' ? performance.now() : 0;
             prefetchTasks.push(
-              Promise.resolve(cacheContext.cache.prefetch(loader, resolvedArgs)).catch(() => {}),
+              (async () => {
+                try {
+                  await cacheContext.cache.prefetch(loader, resolvedArgs);
+                } catch {}
+                record.durationMs =
+                  preStatus === 'HIT'
+                    ? 0.0
+                    : typeof performance !== 'undefined'
+                      ? performance.now() - lStart
+                      : 0;
+              })(),
             );
           }
         }
@@ -709,8 +757,8 @@ export function Link({
                 item.loader,
                 item.resolvedArgs,
                 cacheContext,
-                undefined,
-                totalDuration,
+                item.preStatus,
+                item.durationMs,
               ),
             );
           }

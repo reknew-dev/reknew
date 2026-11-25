@@ -1105,8 +1105,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     return getOrCreatePromise(loader, args, key, { isPrefetch: opts?.isPrefetch });
   }
 
-  function prefetch<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): void {
-    void fetch(loader, args, { isPrefetch: true }).catch(() => {});
+  function prefetch<TArgs, TData>(loader: Loader<TArgs, TData>, args: TArgs): Promise<void> {
+    return fetch(loader, args, { isPrefetch: true }).then(
+      () => undefined,
+      () => undefined,
+    );
   }
 
   function subscribe<TArgs>(
