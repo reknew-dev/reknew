@@ -726,6 +726,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     rev?: string,
     clearAllOverlays = true,
     removeOverlayIds?: ReadonlySet<string>,
+    invalidatedKeys?: string[],
   ): void {
     if (rev && invalidatedTags.length > 0) {
       addRevisionToken(rev, invalidatedTags);
@@ -807,25 +808,60 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
 
     if (invalidatedTags.length > 0) {
+      ephemeralControlEnvelopes.clear();
+    } else if (invalidatedKeys && invalidatedKeys.length > 0) {
+      for (const k of ephemeralControlEnvelopes.keys()) {
+        if (
+          invalidatedKeys.some(
+            (invKey) => invKey === k || (!invKey.includes(':') && k.startsWith(`${invKey}:`)),
+          )
+        ) {
+          ephemeralControlEnvelopes.delete(k);
+        }
+      }
+    }
+
+    const matchedEntryKeys = new Set<CacheKey>();
+    if (invalidatedTags.length > 0) {
       const tagSet = new Set(invalidatedTags);
       for (const [key, entry] of entries.entries()) {
         if (!updatedLoaders[key] && entry.tags.some((tag) => tagSet.has(tag))) {
-          skipInitialRevalidateKeys.delete(key);
-          entry.staleAt = 0;
-          if (clearAllOverlays) {
-            overlaysByKey.delete(key);
-          }
-          pendingOverlaySnapshots.delete(key);
-          pendingSuspendedEntries.delete(key);
-          entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
-          notifySubscribers(key);
-
-          const subs = subscribersByKey.get(key);
-          if (subs && subs.size > 0 && effectiveFetcher && !inFlightPromises.has(key)) {
-            const { loaderId, args: parsedArgs } = parseCacheKey(key);
-            void refetchEntryWithGuards(key, loaderId, parsedArgs, entry);
-          }
+          matchedEntryKeys.add(key);
         }
+      }
+    }
+    if (invalidatedKeys && invalidatedKeys.length > 0) {
+      for (const key of entries.keys()) {
+        if (
+          !updatedLoaders[key] &&
+          invalidatedKeys.some(
+            (invKey) => invKey === key || (!invKey.includes(':') && key.startsWith(`${invKey}:`)),
+          )
+        ) {
+          matchedEntryKeys.add(key);
+        }
+      }
+    }
+
+    for (const key of matchedEntryKeys) {
+      const entry = entries.get(key);
+      if (!entry) {
+        continue;
+      }
+      skipInitialRevalidateKeys.delete(key);
+      entry.staleAt = 0;
+      if (clearAllOverlays) {
+        overlaysByKey.delete(key);
+      }
+      pendingOverlaySnapshots.delete(key);
+      pendingSuspendedEntries.delete(key);
+      entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
+      notifySubscribers(key);
+
+      const subs = subscribersByKey.get(key);
+      if (subs && subs.size > 0 && effectiveFetcher && !inFlightPromises.has(key)) {
+        const { loaderId, args: parsedArgs } = parseCacheKey(key);
+        void refetchEntryWithGuards(key, loaderId, parsedArgs, entry);
       }
     }
   }
@@ -838,6 +874,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
     if (typeof target === 'string') {
       const tag = target;
+      ephemeralControlEnvelopes.clear();
       for (const [key, entry] of entries.entries()) {
         if (entry.tags.includes(tag)) {
           skipInitialRevalidateKeys.delete(key);
@@ -853,6 +890,15 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     } else {
       const loader = target;
       const key = getMemoizedKey(loader.id, args);
+      if (args !== undefined) {
+        ephemeralControlEnvelopes.delete(key);
+      } else {
+        for (const k of ephemeralControlEnvelopes.keys()) {
+          if (k.startsWith(`${loader.id}:`)) {
+            ephemeralControlEnvelopes.delete(k);
+          }
+        }
+      }
       const entry = entries.get(key);
       if (entry) {
         skipInitialRevalidateKeys.delete(key);

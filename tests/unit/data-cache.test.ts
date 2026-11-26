@@ -1145,9 +1145,8 @@ describe('DataCache core store', () => {
 
   it('clears ephemeralControlEnvelopes on invalidate() and applyActionSuccess()', async () => {
     let callCount = 0;
-    const itemLoader: Loader<{ id: string }, { id: string; title: string }> = {
+    const itemLoader: LoaderClientProxy<{ id: string }, { id: string; title: string }> = {
       id: 'ephemeralItemLoader',
-      scope: 'public',
       options: { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
       read: () => ({ id: '1', title: '' }),
     };
@@ -1193,8 +1192,8 @@ describe('DataCache core store', () => {
     let bothCalls = 0;
 
     const c = createDataCache({
-      fetcher: async (loader) => {
-        if (loader.id === 'noTagLoader') {
+      fetcher: async (loaderId) => {
+        if (loaderId === 'noTagLoader') {
           noTagCalls += 1;
           return { status: 200, data: { v: noTagCalls }, tags: [] };
         }

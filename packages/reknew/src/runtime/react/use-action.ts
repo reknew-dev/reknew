@@ -13,7 +13,13 @@ import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
 
 const MAX_ACTIVE_LOADERS = 10;
-const ACTION_META_KEYS = new Set(['userScope', 'updatedLoaders', 'invalidatedTags', 'rev']);
+const ACTION_META_KEYS = new Set([
+  'userScope',
+  'updatedLoaders',
+  'invalidatedTags',
+  'invalidatedKeys',
+  'rev',
+]);
 
 type ActionExecutor<TArgs, TResult> = (payload: {
   args: TArgs;
@@ -167,6 +173,7 @@ export function useAction<TArgs, TResult>(
             ('updatedLoaders' in response ||
               'actionResult' in response ||
               'invalidatedTags' in response ||
+              'invalidatedKeys' in response ||
               'rev' in response ||
               'userScope' in response)
           ) {
@@ -181,7 +188,10 @@ export function useAction<TArgs, TResult>(
                 .filter((id): id is string => typeof id === 'string'),
             );
             const appliedSuccess = Boolean(
-              payload.updatedLoaders || payload.invalidatedTags || payload.rev,
+              payload.updatedLoaders ||
+                payload.invalidatedTags ||
+                payload.invalidatedKeys ||
+                payload.rev,
             );
             if (appliedSuccess) {
               cache.applyActionSuccess(
@@ -190,6 +200,7 @@ export function useAction<TArgs, TResult>(
                 payload.rev,
                 false,
                 overlayIds,
+                payload.invalidatedKeys,
               );
             }
             for (let i = rollbacks.length - 1; i >= 0; i--) {
