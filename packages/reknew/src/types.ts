@@ -261,6 +261,7 @@ export interface DataCacheOptions {
     status: number;
   }>;
   suspendOnMissing?: boolean;
+  disableGc?: boolean;
   batchSchedulerOptions?: BatchSchedulerOptions;
 }
 

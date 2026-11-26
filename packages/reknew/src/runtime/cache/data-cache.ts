@@ -112,6 +112,7 @@ function isControlEnvelope(value: unknown): boolean {
 export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const maxInactiveEntries = options.maxInactiveEntries ?? 50;
   const defaultGcTimeMs = options.defaultGcTimeMs ?? 300_000;
+  const disableGc = options.disableGc ?? false;
   let currentUserScope = options.userScope;
   let externalScopeEpoch = 0;
   let currentSuspendOnMissing = options.suspendOnMissing ?? false;
@@ -316,6 +317,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   }
 
   function scheduleGc(key: CacheKey, gcTimeMs: number): void {
+    if (disableGc) {
+      return;
+    }
     const existing = gcTimers.get(key);
     if (existing) {
       clearTimeout(existing);
@@ -334,10 +338,16 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         notifySubscribers(key);
       }
     }, gcTimeMs);
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      (timer as { unref: () => void }).unref();
+    }
     gcTimers.set(key, timer);
   }
 
   function markInactive(key: CacheKey, gcTimeMs: number): void {
+    if (disableGc) {
+      return;
+    }
     const existingTimer = gcTimers.get(key);
     if (existingTimer) {
       clearTimeout(existingTimer);
