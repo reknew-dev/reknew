@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Suspense } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import { Link, RouterRoot, useRouter } from '../../packages/reknew/src/runtime/react/router';
@@ -262,5 +263,48 @@ describe('Real macrotask timing and concurrent Suspense navigation', () => {
 
     expect(screen.getByTestId('item-fast').textContent).toBe('Cached FAST');
     expect(screen.queryByTestId('route-loading')).toBeNull();
+  });
+
+  it('resumes uncommitted Suspense mount via React.use() without act() and without conditional-use warnings', async () => {
+    const cache = createDataCache({
+      fetcher: async (_loaderId, args) => {
+        await new Promise((r) => setTimeout(r, 20));
+        return {
+          status: 200,
+          data: { id: (args as { id: string }).id, name: 'Resumed Without Act' },
+        };
+      },
+    });
+
+    const prevActEnv = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = false;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      root.render(
+        <DataCacheProvider cache={cache}>
+          <Suspense fallback={<div data-testid="no-act-fallback">Loading...</div>}>
+            <DelayedItemView id="no-act" />
+          </Suspense>
+        </DataCacheProvider>,
+      );
+
+      await new Promise((r) => setTimeout(r, 450));
+      expect(cache.getSnapshot('delayed_item_loader:{"id":"no-act"}').status).toBe('resolved');
+      expect(errorSpy.mock.calls).toEqual([]);
+      expect(container.textContent).toContain('Resumed Without Act');
+      const conditionalUseCalls = errorSpy.mock.calls.filter((call) =>
+        call.some((arg) => String(arg).includes('use(') || String(arg).includes('Hooks')),
+      );
+      expect(conditionalUseCalls).toHaveLength(0);
+    } finally {
+      root.unmount();
+      container.remove();
+      errorSpy.mockRestore();
+      (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+    }
   });
 });

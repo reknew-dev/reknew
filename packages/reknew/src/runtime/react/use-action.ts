@@ -1,4 +1,4 @@
-import { useCallback, useContext, useState } from 'react';
+import { useCallback, useContext, useRef, useState } from 'react';
 import type {
   ActionClientProxy,
   ActionResponsePayload,
@@ -7,33 +7,13 @@ import type {
   UseActionOptions,
   UseActionResult,
 } from '../../types';
+import { parseCacheKey } from '../cache/canonical-json';
 import { checkReloadRequiredHeader, getClientBuildId } from '../version-skew';
 import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
 
 const MAX_ACTIVE_LOADERS = 10;
-
-function parseTargetKey(key: string): { loaderId: string; args: unknown } {
-  let searchFrom = 0;
-  while (searchFrom < key.length) {
-    const separatorIdx = key.indexOf(':', searchFrom);
-    if (separatorIdx === -1) {
-      break;
-    }
-    const candidateArgs = key.slice(separatorIdx + 1);
-    try {
-      const parsedArgs = JSON.parse(candidateArgs) as unknown;
-      return { loaderId: key.slice(0, separatorIdx), args: parsedArgs };
-    } catch {
-      searchFrom = separatorIdx + 1;
-    }
-  }
-  const fallbackIdx = key.indexOf(':');
-  return {
-    loaderId: fallbackIdx !== -1 ? key.slice(0, fallbackIdx) : key,
-    args: {},
-  };
-}
+const ACTION_META_KEYS = new Set(['userScope', 'updatedLoaders', 'invalidatedTags', 'rev']);
 
 type ActionExecutor<TArgs, TResult> = (payload: {
   args: TArgs;
@@ -104,19 +84,24 @@ export function useAction<TArgs, TResult>(
   const [isPending, setIsPending] = useState(false);
   const [data, setData] = useState<TResult | undefined>(undefined);
   const [error, setError] = useState<Error | undefined>(undefined);
+  const pendingCountRef = useRef(0);
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
 
   const execute = useCallback(
     async (
       ...callArgs: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]
     ): Promise<TResult> => {
       const args = callArgs[0] as TArgs;
+      pendingCountRef.current += 1;
       setIsPending(true);
       setError(undefined);
 
       const rollbacks: Array<() => void> = [];
       const optimisticTargets: Array<{ loaderId: string; args: unknown }> = [];
 
-      if (options.optimistic) {
+      const currentOptions = optionsRef.current;
+      if (currentOptions.optimistic) {
         const optimisticCache: CacheClient = {
           ...cache,
           setData<TLArgs, TLData>(
@@ -134,7 +119,7 @@ export function useAction<TArgs, TResult>(
             rollbacks.push(rollback);
           },
         };
-        options.optimistic(args, optimisticCache);
+        currentOptions.optimistic(args, optimisticCache);
       }
 
       const activeLoaders: Array<{ loaderId: string; args: unknown }> = [];
@@ -163,8 +148,8 @@ export function useAction<TArgs, TResult>(
         if (activeLoaders.length >= MAX_ACTIVE_LOADERS) {
           break;
         }
-        const { loaderId, args: parsedArgs } = parseTargetKey(key);
-        pushTarget(loaderId, parsedArgs);
+        const { loaderId, args: parsedArgs } = parseCacheKey(key);
+        pushTarget(loaderId, parsedArgs ?? {});
       }
 
       const executor = (action as unknown as { __executor?: ActionExecutor<TArgs, TResult> })
@@ -193,15 +178,23 @@ export function useAction<TArgs, TResult>(
                 payload.updatedLoaders ?? {},
                 payload.invalidatedTags ?? [],
                 payload.rev,
+                false,
               );
             }
             for (let i = rollbacks.length - 1; i >= 0; i--) {
               rollbacks[i]?.();
             }
-            result = (
-              payload.actionResult !== undefined ? payload.actionResult : payload
-            ) as TResult;
+            if ('actionResult' in payload) {
+              result = payload.actionResult as TResult;
+            } else if (Object.keys(payload).every((k) => ACTION_META_KEYS.has(k))) {
+              result = undefined as TResult;
+            } else {
+              result = payload as unknown as TResult;
+            }
           } else {
+            for (let i = rollbacks.length - 1; i >= 0; i--) {
+              rollbacks[i]?.();
+            }
             result = response as TResult;
           }
         } else {
@@ -209,8 +202,7 @@ export function useAction<TArgs, TResult>(
         }
 
         setData(result);
-        setIsPending(false);
-        options.onSuccess?.(result);
+        optionsRef.current.onSuccess?.(result);
         return result;
       } catch (err: unknown) {
         for (let i = rollbacks.length - 1; i >= 0; i--) {
@@ -218,12 +210,14 @@ export function useAction<TArgs, TResult>(
         }
         const errorObj = err instanceof Error ? err : new Error(String(err));
         setError(errorObj);
-        setIsPending(false);
-        options.onError?.(errorObj);
+        optionsRef.current.onError?.(errorObj);
         throw errorObj;
+      } finally {
+        pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
+        setIsPending(pendingCountRef.current > 0);
       }
     },
-    [action, cache, context, options],
+    [action, cache, context],
   );
 
   const reset = useCallback(() => {

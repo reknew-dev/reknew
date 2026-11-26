@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DataCache, LoaderClientProxy } from '../../types';
 import { createDataCache } from '../cache/data-cache';
 import { DataCacheContext, type DataCacheContextValue } from './context';
@@ -22,22 +22,22 @@ export interface DataCacheProviderProps {
 }
 
 export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Element {
-  const defaultCache = useMemo(() => {
-    const cache = props.cache ?? createDataCache();
-    if (props.initialData) {
-      for (const [key, entry] of Object.entries(props.initialData)) {
-        cache.setEntryData(key, entry.data, {
-          etag: entry.etag,
-          tags: entry.tags,
-          scope: entry.scope,
-          serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
-          staleTime: entry.staleTime,
-          hydrated: true,
-        });
-      }
+  const [fallbackCache] = useState(() => (props.cache ? undefined : createDataCache()));
+  const defaultCache = props.cache ?? (fallbackCache as DataCache);
+  const hydratedInitialRef = useRef(false);
+  if (!hydratedInitialRef.current && props.initialData) {
+    hydratedInitialRef.current = true;
+    for (const [key, entry] of Object.entries(props.initialData)) {
+      defaultCache.setEntryData(key, entry.data, {
+        etag: entry.etag,
+        tags: entry.tags,
+        scope: entry.scope,
+        serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
+        staleTime: entry.staleTime,
+        hydrated: true,
+      });
     }
-    return cache;
-  }, [props.cache, props.initialData]);
+  }
   const activeLoadersMap = useRef<
     Map<
       string,
@@ -46,6 +46,7 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
         args: unknown;
         key: string;
         loader?: LoaderClientProxy<unknown, unknown>;
+        count: number;
       }
     >
   >(new Map());
@@ -53,9 +54,24 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
   const registerActiveLoader = useCallback(
     (loaderId: string, args: unknown, loader?: LoaderClientProxy<unknown, unknown>) => {
       const key = defaultCache.getMemoizedKey(loaderId, args);
-      activeLoadersMap.current.set(key, { loaderId, args, key, loader });
+      const existing = activeLoadersMap.current.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (loader) {
+          existing.loader = loader;
+        }
+      } else {
+        activeLoadersMap.current.set(key, { loaderId, args, key, loader, count: 1 });
+      }
       return () => {
-        activeLoadersMap.current.delete(key);
+        const entry = activeLoadersMap.current.get(key);
+        if (!entry) {
+          return;
+        }
+        entry.count -= 1;
+        if (entry.count <= 0) {
+          activeLoadersMap.current.delete(key);
+        }
       };
     },
     [defaultCache],
@@ -134,7 +150,17 @@ export function DataCacheProvider(props: DataCacheProviderProps): React.JSX.Elem
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     function onVisibilityChange() {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      if (typeof document === 'undefined') {
+        return;
+      }
+      if (document.visibilityState === 'hidden') {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        return;
+      }
+      if (document.visibilityState === 'visible') {
         if (timer) {
           clearTimeout(timer);
         }

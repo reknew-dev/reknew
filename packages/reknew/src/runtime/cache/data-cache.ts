@@ -16,7 +16,17 @@ export type { DataCache } from '../../types';
 
 import { checkReloadRequiredHeader, getClientBuildId } from '../version-skew';
 import { createBatchScheduler } from './batch-scheduler';
-import { canonicalJson } from './canonical-json';
+import { canonicalJson, parseCacheKey } from './canonical-json';
+
+function createFulfilledThenable<T>(value: T): Promise<T> {
+  const promise = Promise.resolve(value) as Promise<T> & {
+    status: 'fulfilled';
+    value: T;
+  };
+  promise.status = 'fulfilled';
+  promise.value = value;
+  return promise;
+}
 
 const PENDING_SNAPSHOT: CacheSnapshot<undefined> = Object.freeze({
   status: 'pending',
@@ -111,6 +121,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const overlaysByKey = new Map<CacheKey, OptimisticOverlay<unknown>[]>();
   const pendingOverlaySnapshots = new Map<CacheKey, CacheSnapshot<unknown>>();
   const inFlightPromises = new Map<CacheKey, Promise<unknown>>();
+  const inFlightScopes = new Map<CacheKey, 'public' | 'private'>();
+  const ephemeralControlEnvelopes = new Map<
+    CacheKey,
+    { envelope: unknown; promise: Promise<unknown> }
+  >();
+  const baseWriteGen = new Map<CacheKey, number>();
   const memoizedKeys = new Map<string, { lastArgs: unknown; key: CacheKey }>();
   const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
   const inactiveKeys: CacheKey[] = [];
@@ -120,6 +136,14 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   const skipInitialRevalidateKeys = new Set<CacheKey>();
   const userScopeListeners = new Set<(newScope: string, prevScope?: string) => void>();
   let overlayIdCounter = 0;
+  let batchCounter = 0;
+  let lastScopeChangeBatchSeq = 0;
+
+  const bumpWriteGen = (key: CacheKey): number => {
+    const next = (baseWriteGen.get(key) ?? 0) + 1;
+    baseWriteGen.set(key, next);
+    return next;
+  };
 
   const defaultBatchScheduler = createBatchScheduler(async (items) => {
     const buildId = getClientBuildId();
@@ -130,6 +154,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     if (buildId) {
       headers['X-Build-Id'] = buildId;
     }
+    const batchSeq = ++batchCounter;
     const requestEpoch = externalScopeEpoch;
     const response = await globalThis.fetch('/_reknew/private-batch', {
       method: 'POST',
@@ -141,13 +166,14 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       throw new Error(`Private batch request failed: ${response.status}`);
     }
     const payload = (await response.json()) as BatchResponsePayload;
-    if (requestEpoch !== externalScopeEpoch) {
+    if (requestEpoch !== externalScopeEpoch || batchSeq < lastScopeChangeBatchSeq) {
       return { notModified: [], updated: {}, errors: {} };
     }
     if (typeof payload.userScope === 'string') {
       if (currentUserScope === undefined) {
         hydrateUserScope(payload.userScope);
       } else if (payload.userScope !== currentUserScope) {
+        lastScopeChangeBatchSeq = batchSeq;
         clearPrivateCacheInternal(payload.userScope, false);
       }
     }
@@ -201,11 +227,22 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         for (const overlay of overlays) {
           optimisticData = overlay.updater(optimisticData);
         }
+        if (optimisticData === undefined) {
+          return entry
+            ? {
+                status: 'pending',
+                data: undefined,
+                error: undefined,
+                revision: nextRev,
+              }
+            : (PENDING_SNAPSHOT as CacheSnapshot<TData>);
+        }
         return {
           status: 'resolved',
           data: optimisticData as TData,
           error: undefined,
           revision: nextRev,
+          resolvedThenable: createFulfilledThenable(optimisticData as TData),
         };
       }
       return {
@@ -238,6 +275,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       data: resolvedData as TData,
       error: undefined,
       revision: nextRev,
+      resolvedThenable: createFulfilledThenable(resolvedData as TData),
     };
   }
 
@@ -355,9 +393,16 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     return () => {
       listeners?.delete(listener);
       if (listeners && listeners.size === 0) {
-        const entry = entries.get(key);
-        const gcMs = entry?.gcTimeMs ?? defaultGcTimeMs;
-        markInactive(key, gcMs);
+        subscribersByKey.delete(key);
+        if (entries.has(key) || overlaysByKey.has(key)) {
+          const entry = entries.get(key);
+          if (entry?.status === 'error') {
+            entries.delete(key);
+          } else {
+            const gcMs = entry?.gcTimeMs ?? defaultGcTimeMs;
+            markInactive(key, gcMs);
+          }
+        }
       }
     };
   }
@@ -376,6 +421,8 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     },
   ): void {
     pendingOverlaySnapshots.delete(key);
+    ephemeralControlEnvelopes.delete(key);
+    bumpWriteGen(key);
     const inFlight = inFlightPromises.get(key) as
       | (Promise<unknown> & {
           status?: 'pending' | 'fulfilled' | 'rejected';
@@ -388,6 +435,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       inFlight.value = data;
       inFlight.__resolve?.(data);
       inFlightPromises.delete(key);
+      inFlightScopes.delete(key);
     }
 
     const existing = entries.get(key);
@@ -574,6 +622,62 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     return undefined;
   }
 
+  function refetchEntryWithGuards(
+    key: CacheKey,
+    loaderId: string,
+    args: unknown,
+    entry: CacheEntry<unknown>,
+  ): Promise<void> {
+    if (!effectiveFetcher) {
+      return Promise.resolve();
+    }
+    const reqGen = baseWriteGen.get(key) ?? 0;
+    const reqEpoch = externalScopeEpoch;
+    const revToken = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
+
+    return effectiveFetcher(loaderId, args, {
+      etag: entry.etag,
+      scope: entry.scope,
+      rev: revToken,
+    })
+      .then((res) => {
+        if (entry.scope === 'private' && reqEpoch !== externalScopeEpoch) {
+          return;
+        }
+        if ((baseWriteGen.get(key) ?? 0) !== reqGen) {
+          return;
+        }
+        if (res.status === 200 && res.data !== undefined) {
+          if (isControlEnvelope(res.data)) {
+            entries.delete(key);
+            notifySubscribers(key);
+            return;
+          }
+          setEntryData(key, res.data, {
+            etag: res.etag,
+            tags: res.tags ?? entry.tags,
+            serverRemainingTtlMs: res.serverRemainingTtlMs,
+            scope: entry.scope,
+            staleTime: entry.staleTimeMs,
+            gcTime: entry.gcTimeMs,
+          });
+        } else if (res.status === 304) {
+          touchEntry(key, res.serverRemainingTtlMs);
+        }
+      })
+      .catch((err: unknown) => {
+        if (entry.scope === 'private' && reqEpoch !== externalScopeEpoch) {
+          return;
+        }
+        if ((baseWriteGen.get(key) ?? 0) !== reqGen) {
+          return;
+        }
+        if (err instanceof Error) {
+          setEntryError(key, err);
+        }
+      });
+  }
+
   function applyActionSuccess(
     updatedLoaders: Record<
       CacheKey,
@@ -588,13 +692,17 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     >,
     invalidatedTags: string[],
     rev?: string,
+    clearAllOverlays = true,
   ): void {
     if (rev && invalidatedTags.length > 0) {
       addRevisionToken(rev, invalidatedTags);
     }
     for (const [key, update] of Object.entries(updatedLoaders)) {
       skipInitialRevalidateKeys.delete(key);
-      overlaysByKey.delete(key);
+      bumpWriteGen(key);
+      if (clearAllOverlays) {
+        overlaysByKey.delete(key);
+      }
       pendingOverlaySnapshots.delete(key);
       const inFlight = inFlightPromises.get(key) as
         | (Promise<unknown> & {
@@ -605,6 +713,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         | undefined;
       if (inFlight) {
         inFlightPromises.delete(key);
+        inFlightScopes.delete(key);
         if (inFlight.__resolve) {
           inFlight.status = 'fulfilled';
           inFlight.value = update.data;
@@ -659,7 +768,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         if (!updatedLoaders[key] && entry.tags.some((tag) => tagSet.has(tag))) {
           skipInitialRevalidateKeys.delete(key);
           entry.staleAt = 0;
-          overlaysByKey.delete(key);
+          if (clearAllOverlays) {
+            overlaysByKey.delete(key);
+          }
           pendingOverlaySnapshots.delete(key);
           entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
           notifySubscribers(key);
@@ -667,50 +778,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           const subs = subscribersByKey.get(key);
           if (subs && subs.size > 0 && effectiveFetcher && !inFlightPromises.has(key)) {
             const { loaderId, args: parsedArgs } = parseCacheKey(key);
-            const revToken =
-              entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
-            void effectiveFetcher(loaderId, parsedArgs, {
-              etag: entry.etag,
-              scope: entry.scope,
-              rev: revToken,
-            })
-              .then((res) => {
-                if (res.status === 200 && res.data !== undefined) {
-                  setEntryData(key, res.data, {
-                    etag: res.etag,
-                    tags: res.tags ?? entry.tags,
-                    serverRemainingTtlMs: res.serverRemainingTtlMs,
-                    scope: entry.scope,
-                    staleTime: entry.staleTimeMs,
-                    gcTime: entry.gcTimeMs,
-                  });
-                } else if (res.status === 304) {
-                  touchEntry(key, res.serverRemainingTtlMs);
-                }
-              })
-              .catch((err: unknown) => {
-                if (err instanceof Error) {
-                  setEntryError(key, err);
-                }
-              });
+            void refetchEntryWithGuards(key, loaderId, parsedArgs, entry);
           }
         }
       }
     }
-  }
-
-  function parseCacheKey(key: CacheKey): { loaderId: string; args: unknown } {
-    const separatorIdx = key.indexOf(':');
-    const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
-    let parsedArgs: unknown;
-    if (separatorIdx !== -1) {
-      try {
-        parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
-      } catch {
-        parsedArgs = undefined;
-      }
-    }
-    return { loaderId, args: parsedArgs };
   }
 
   async function invalidate(
@@ -729,32 +801,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           const subs = subscribersByKey.get(key);
           if (subs && subs.size > 0 && effectiveFetcher) {
             const { loaderId, args: parsedArgs } = parseCacheKey(key);
-            const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
-            const promise = effectiveFetcher(loaderId, parsedArgs, {
-              etag: entry.etag,
-              scope: entry.scope,
-              rev,
-            })
-              .then((res) => {
-                if (res.status === 200 && res.data !== undefined) {
-                  setEntryData(key, res.data, {
-                    etag: res.etag,
-                    tags: res.tags ?? entry.tags,
-                    serverRemainingTtlMs: res.serverRemainingTtlMs,
-                    scope: entry.scope,
-                    staleTime: entry.staleTimeMs,
-                    gcTime: entry.gcTimeMs,
-                  });
-                } else if (res.status === 304) {
-                  touchEntry(key, res.serverRemainingTtlMs);
-                }
-              })
-              .catch((err: unknown) => {
-                if (err instanceof Error) {
-                  setEntryError(key, err);
-                }
-              });
-            promises.push(promise);
+            promises.push(refetchEntryWithGuards(key, loaderId, parsedArgs, entry));
           }
         }
       }
@@ -768,32 +815,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
         const subs = subscribersByKey.get(key);
         if (subs && subs.size > 0 && effectiveFetcher) {
-          const rev = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
-          const promise = effectiveFetcher(loader.id, args, {
-            etag: entry.etag,
-            scope: entry.scope,
-            rev,
-          })
-            .then((res) => {
-              if (res.status === 200 && res.data !== undefined) {
-                setEntryData(key, res.data, {
-                  etag: res.etag,
-                  tags: res.tags ?? entry.tags,
-                  serverRemainingTtlMs: res.serverRemainingTtlMs,
-                  scope: entry.scope,
-                  staleTime: entry.staleTimeMs,
-                  gcTime: entry.gcTimeMs,
-                });
-              } else if (res.status === 304) {
-                touchEntry(key, res.serverRemainingTtlMs);
-              }
-            })
-            .catch((err: unknown) => {
-              if (err instanceof Error) {
-                setEntryError(key, err);
-              }
-            });
-          promises.push(promise);
+          promises.push(refetchEntryWithGuards(key, loader.id, args, entry));
         }
       }
     }
@@ -824,11 +846,15 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       externalScopeEpoch += 1;
     }
 
+    activeRevTokens.length = 0;
+
     for (const [key, entry] of entries.entries()) {
       if (entry.scope === 'private') {
+        bumpWriteGen(key);
         entries.delete(key);
         overlaysByKey.delete(key);
         pendingOverlaySnapshots.delete(key);
+        skipInitialRevalidateKeys.delete(key);
         const inactiveIdx = inactiveKeys.indexOf(key);
         if (inactiveIdx !== -1) {
           inactiveKeys.splice(inactiveIdx, 1);
@@ -842,8 +868,41 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       }
     }
 
+    if (bumpExternal) {
+      const staleScopeErr = new Error('Private cache cleared due to userScope change');
+      for (const [key, scope] of inFlightScopes.entries()) {
+        if (scope === 'private') {
+          const inFlight = inFlightPromises.get(key) as
+            | (Promise<unknown> & {
+                status?: 'pending' | 'fulfilled' | 'rejected';
+                reason?: unknown;
+                __reject?: (err: unknown) => void;
+              })
+            | undefined;
+          inFlightPromises.delete(key);
+          inFlightScopes.delete(key);
+          if (inFlight?.__reject) {
+            inFlight.status = 'rejected';
+            inFlight.reason = staleScopeErr;
+            inFlight.__reject(staleScopeErr);
+          }
+          notifySubscribers(key);
+        }
+      }
+    }
+
     if (newUserScope !== undefined && newUserScope !== prevScope) {
       notifyUserScopeChange(newUserScope, prevScope);
+    }
+  }
+
+  function clearErrorEntries(keyPrefix?: string): void {
+    for (const [key, entry] of entries.entries()) {
+      if (entry.status === 'error' && (!keyPrefix || key.startsWith(keyPrefix))) {
+        bumpWriteGen(key);
+        entries.delete(key);
+        notifySubscribers(key);
+      }
     }
   }
 
@@ -931,7 +990,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       return;
     }
     setEntryData(key, nextData as TData, {
-      scope: loader.options.scope,
+      scope: loader.options.scope ?? 'private',
       staleTime: loader.options.staleTime,
       gcTime: loader.options.gcTime,
     });
@@ -940,6 +999,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   function trackHoistedKeys(keys: Iterable<CacheKey>): void {
     trackedHoistedKeys.clear();
     unhoistedKeys.clear();
+    ephemeralControlEnvelopes.clear();
     for (const k of keys) {
       trackedHoistedKeys.add(k);
     }
@@ -995,6 +1055,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       unhoistedKeys.add(key);
     }
 
+    if (!options?.isPrefetch) {
+      const ephemeral = ephemeralControlEnvelopes.get(key);
+      if (ephemeral) {
+        return ephemeral.promise as Promise<TData>;
+      }
+    }
+
     const existing = inFlightPromises.get(key);
     if (existing) {
       return existing as Promise<TData>;
@@ -1017,6 +1084,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       pendingPromise.__resolve = resolveFn;
       pendingPromise.__reject = rejectFn;
       inFlightPromises.set(key, pendingPromise as Promise<unknown>);
+      inFlightScopes.set(key, loader.options.scope ?? 'private');
       return pendingPromise;
     }
 
@@ -1059,6 +1127,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     };
 
     const requestEpoch = externalScopeEpoch;
+    const reqGen = baseWriteGen.get(key) ?? 0;
     let rawFetchPromise: Promise<{
       status: number;
       data?: unknown;
@@ -1087,23 +1156,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
 
     const fetcherPromise = rawFetchPromise.then(
-      (res) => {
-        const keepControlEnvelopeInFlight =
-          res.status === 200 &&
-          res.data !== undefined &&
-          isControlEnvelope(res.data) &&
-          !options?.isPrefetch;
-        if (!keepControlEnvelopeInFlight) {
+      async (res) => {
+        if (inFlightPromises.get(key) === reactPromise) {
           inFlightPromises.delete(key);
-        } else {
-          setTimeout(() => {
-            if (inFlightPromises.get(key) === reactPromise) {
-              inFlightPromises.delete(key);
-            }
-          }, 0);
+          inFlightScopes.delete(key);
         }
         if (loaderScope === 'private' && requestEpoch !== externalScopeEpoch) {
-          inFlightPromises.delete(key);
           const staleScopeErr = new Error('Stale userScope response discarded');
           reactPromise.status = 'rejected';
           reactPromise.reason = staleScopeErr;
@@ -1113,7 +1171,19 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           const resolvedValue = res.data as TData;
           reactPromise.status = 'fulfilled';
           reactPromise.value = resolvedValue;
-          if (!isControlEnvelope(res.data)) {
+          if (isControlEnvelope(res.data)) {
+            if (!options?.isPrefetch) {
+              ephemeralControlEnvelopes.set(key, {
+                envelope: res.data,
+                promise: reactPromise,
+              });
+            }
+            if (currentEntry?.isRevalidating) {
+              currentEntry.isRevalidating = false;
+              entries.delete(key);
+              notifySubscribers(key);
+            }
+          } else if ((baseWriteGen.get(key) ?? 0) === reqGen) {
             setEntryData(key, res.data, {
               etag: res.etag,
               tags: res.tags,
@@ -1122,11 +1192,39 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
               staleTime: loader.options.staleTime ?? 0,
               gcTime: loader.options.gcTime,
             });
+          } else {
+            return (entries.get(key)?.baseData ?? resolvedValue) as TData;
           }
           return resolvedValue;
         }
         if (res.status === 304) {
-          const resolvedValue = currentEntry?.baseData as TData;
+          const latestEntry = entries.get(key);
+          if (latestEntry?.status !== 'resolved') {
+            const fallbackRes = await effectiveFetcher(loader.id, args, {
+              etag: undefined,
+              scope: loaderScope,
+              rev,
+            });
+            if (
+              fallbackRes.status === 200 &&
+              fallbackRes.data !== undefined &&
+              !isControlEnvelope(fallbackRes.data) &&
+              (baseWriteGen.get(key) ?? 0) === reqGen
+            ) {
+              setEntryData(key, fallbackRes.data, {
+                etag: fallbackRes.etag,
+                tags: fallbackRes.tags,
+                serverRemainingTtlMs: fallbackRes.serverRemainingTtlMs,
+                scope: loaderScope,
+                staleTime: loader.options.staleTime ?? 0,
+                gcTime: loader.options.gcTime,
+              });
+            }
+            reactPromise.status = 'fulfilled';
+            reactPromise.value = fallbackRes.data as TData;
+            return fallbackRes.data as TData;
+          }
+          const resolvedValue = latestEntry.baseData as TData;
           reactPromise.status = 'fulfilled';
           reactPromise.value = resolvedValue;
           touchEntry(key, res.serverRemainingTtlMs);
@@ -1135,16 +1233,30 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         const statusErr = new Error(`Fetcher returned status ${res.status}`);
         reactPromise.status = 'rejected';
         reactPromise.reason = statusErr;
-        setEntryError(key, statusErr);
+        if ((baseWriteGen.get(key) ?? 0) === reqGen) {
+          setEntryError(key, statusErr);
+        }
         throw statusErr;
       },
       (err: unknown) => {
-        inFlightPromises.delete(key);
+        if (inFlightPromises.get(key) === reactPromise) {
+          inFlightPromises.delete(key);
+          inFlightScopes.delete(key);
+        }
         const error = err instanceof Error ? err : new Error(String(err));
         reactPromise.status = 'rejected';
         reactPromise.reason = error;
-        if (!(loaderScope === 'private' && requestEpoch !== externalScopeEpoch)) {
-          setEntryError(key, error);
+        if (
+          !(loaderScope === 'private' && requestEpoch !== externalScopeEpoch) &&
+          (baseWriteGen.get(key) ?? 0) === reqGen
+        ) {
+          const latestEntry = entries.get(key);
+          if (latestEntry?.status === 'resolved') {
+            latestEntry.isRevalidating = false;
+            latestEntry.lastRevalidateErrorAt = performance.now();
+          } else {
+            setEntryError(key, error);
+          }
         }
         throw error;
       },
@@ -1158,6 +1270,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     reactPromise.status = 'pending';
 
     inFlightPromises.set(key, reactPromise);
+    inFlightScopes.set(key, loaderScope);
     return reactPromise;
   }
 
@@ -1180,6 +1293,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     if (entry.isRevalidating || inFlightPromises.has(key)) {
       return;
     }
+    if (entry.lastRevalidateErrorAt > 0 && performance.now() - entry.lastRevalidateErrorAt < 5000) {
+      return;
+    }
     if (performance.now() >= entry.staleAt) {
       entry.isRevalidating = true;
       void getOrCreatePromise(loader, args, key).catch(() => {});
@@ -1192,6 +1308,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     opts?: { force?: boolean; isPrefetch?: boolean },
   ): Promise<TData> {
     const key = getMemoizedKey(loader.id, args);
+    if (opts?.force) {
+      ephemeralControlEnvelopes.delete(key);
+    }
     const entry = entries.get(key);
     if (!opts?.force && entry && entry.status === 'resolved' && performance.now() < entry.staleAt) {
       return Promise.resolve(entry.snapshot.data as TData);
@@ -1240,6 +1359,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     touchEntry,
     setEntryData,
     setEntryError,
+    clearErrorEntries,
     clearPrivateCache,
     getUserScope,
     setUserScope,

@@ -46,8 +46,6 @@ export function useLoaderData<TArgs, TData>(
   const argsRef = useRef(args);
   argsRef.current = args;
 
-  const suspendedPromiseRef = useRef<{ key: string; promise: Promise<TData> } | null>(null);
-
   useIsomorphicLayoutEffect(() => {
     if (!cacheKey) {
       return;
@@ -72,15 +70,8 @@ export function useLoaderData<TArgs, TData>(
   }, [cache, loader, cacheKey]);
 
   if (snapshot.status === 'resolved') {
-    if (suspendedPromiseRef.current?.key === cacheKey) {
-      const activePromise = suspendedPromiseRef.current.promise as Promise<TData> & {
-        status?: string;
-        value?: TData;
-      };
-      suspendedPromiseRef.current = null;
-      if (activePromise.status === 'fulfilled') {
-        use(activePromise as Promise<TData>);
-      }
+    if (snapshot.resolvedThenable) {
+      use(snapshot.resolvedThenable);
     }
     if (isControlEnvelope(snapshot.data)) {
       throw snapshot.data;
@@ -89,17 +80,12 @@ export function useLoaderData<TArgs, TData>(
   }
 
   if (snapshot.status === 'error') {
-    if (suspendedPromiseRef.current?.key === cacheKey) {
-      suspendedPromiseRef.current = null;
-    }
     throw snapshot.error;
   }
 
   const promise = cache.getOrCreatePromise<TData>(loader, argsRef.current, cacheKey);
-  suspendedPromiseRef.current = { key: cacheKey, promise };
   const resolvedData = use(promise);
   if (isControlEnvelope(resolvedData)) {
-    suspendedPromiseRef.current = null;
     throw resolvedData;
   }
   return resolvedData;
