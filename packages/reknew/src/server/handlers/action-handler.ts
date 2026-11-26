@@ -35,6 +35,15 @@ export interface ActionHandlerOptions {
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
   secrets?: [string, ...string[]];
+  /** Maximum request body size in bytes before returning 413 Payload Too Large. Default: 1048576 (1MB). */
+  maxBodyBytes?: number;
+  /** Optional hook invoked after action execution to resolve updated userScope and contextInit for post-action refetches and revision tokens. */
+  resolvePostActionContext?: (
+    request: Request,
+    actionResult: unknown,
+  ) =>
+    | Promise<{ userScope?: string; contextInit?: RequestContextOptions }>
+    | { userScope?: string; contextInit?: RequestContextOptions };
 }
 
 export async function handleAction(
@@ -85,7 +94,19 @@ export async function handleAction(
   const isReloadRequired =
     options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
 
+  const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
+      return new Response('Payload Too Large', { status: 413 });
+    }
+  }
+
   const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).length > maxBodyBytes) {
+    return new Response('Payload Too Large', { status: 413 });
+  }
   let payload: {
     args?: unknown;
     activeLoaders?: Array<{ loaderId: string; args: unknown }>;
@@ -148,6 +169,12 @@ export async function handleAction(
     assertJsonSerializable(actionResult, 'actionResult');
   }
 
+  const postActionCtx = options.resolvePostActionContext
+    ? await options.resolvePostActionContext(request, actionResult)
+    : undefined;
+  const effectiveUserScope = postActionCtx?.userScope ?? options.userScope ?? 'guest';
+  const effectiveContextInit = postActionCtx?.contextInit ?? options.contextInit;
+
   const invalidatedTags = Array.from(ctx.invalidatedTags);
   const invalidatedKeys = Array.from(ctx.invalidatedKeys);
 
@@ -158,6 +185,8 @@ export async function handleAction(
     for (const key of invalidatedKeys) {
       if (key.includes(':')) {
         await options.memoryCache.delete(key);
+      } else {
+        await options.memoryCache.deleteByPrefix(`${key}:`);
       }
     }
   }
@@ -177,7 +206,7 @@ export async function handleAction(
 
   if ((invalidatedTags.length > 0 || invalidatedKeys.length > 0) && options.loaders) {
     const privateRefetchCtx = createRequestContext({
-      ...options.contextInit,
+      ...effectiveContextInit,
       currentScope: 'private',
     });
     const isControlEnvelope = (value: unknown): boolean => {
@@ -230,7 +259,7 @@ export async function handleAction(
       const loaderCtx =
         loaderScope === 'public'
           ? createRequestContext({
-              ...options.contextInit,
+              ...effectiveContextInit,
               currentScope: 'public',
             })
           : privateRefetchCtx;
@@ -395,17 +424,17 @@ export async function handleAction(
       rev = await createRevisionToken({
         secret: primarySecret,
         invalidatedTags,
-        userScope: options.userScope ?? 'guest',
+        userScope: effectiveUserScope,
       });
     }
   }
 
-  const userScope = options.userScope ?? 'guest';
   const responseBody = JSON.stringify({
-    userScope,
+    userScope: effectiveUserScope,
     actionResult,
     updatedLoaders,
     invalidatedTags,
+    ...(invalidatedKeys.length > 0 ? { invalidatedKeys } : {}),
     rev,
   });
 

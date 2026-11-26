@@ -201,6 +201,7 @@ export interface ActionResponsePayload<TResult = unknown> {
     }
   >;
   invalidatedTags?: string[];
+  invalidatedKeys?: string[];
   rev?: string;
 }
 
@@ -302,6 +303,7 @@ export interface DataCache extends CacheClient {
     rev?: string,
     clearAllOverlays?: boolean,
     removeOverlayIds?: ReadonlySet<string>,
+    invalidatedKeys?: string[],
   ): void;
   clearErrorEntries?(keyPrefix?: string): void;
   addRevisionToken(token: string, tags: string[], expireAt?: number): void;
