@@ -136,14 +136,20 @@ function normalizeRequestUrlPath(rawUrl: string | undefined): string {
   if (!rawUrl || rawUrl.length === 0) {
     return '/';
   }
-  if (rawUrl.startsWith('//')) {
-    return `/${rawUrl.replace(/^\/+/, '')}`;
+  if (/^https?:\/\//i.test(rawUrl)) {
+    try {
+      const parsed = new URL(rawUrl);
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    } catch {
+      return '/';
+    }
   }
-  return rawUrl;
+  const normalized = rawUrl.replace(/\\/g, '/').replace(/^\/+/, '/');
+  return normalized.startsWith('/') ? normalized : `/${normalized}`;
 }
 
 function extractDebugFlag(opt: ReknewPluginOptions['debug']): boolean | ReknewDebugOptions {
-  if (typeof opt === 'object' && opt !== null && 'print' in opt) {
+  if (typeof opt === 'object' && opt !== null && ('print' in opt || 'debug' in opt)) {
     return opt.debug ?? true;
   }
   return (opt as boolean | ReknewDebugOptions) ?? true;
@@ -212,17 +218,27 @@ function allowDevWsInCsp(headers: Headers): Headers {
   const nextHeaders = new Headers(headers);
   if (/connect-src\s+[^;]+/i.test(csp)) {
     const updated = csp.replace(/connect-src\s+([^;]+)/i, (_m, val: string) => {
-      const additions: string[] = [];
-      if (!/\bws:/i.test(val)) additions.push('ws:');
-      if (!/\bwss:/i.test(val)) additions.push('wss:');
-      return additions.length > 0
-        ? `connect-src ${val} ${additions.join(' ')}`
-        : `connect-src ${val}`;
+      const tokens = val
+        .trim()
+        .split(/\s+/)
+        .filter((t) => t.length > 0 && t.toLowerCase() !== "'none'");
+      const cleaned = tokens.join(' ');
+      if (!/(?:^|\s)ws:(?=\s|$)/i.test(cleaned)) tokens.push('ws:');
+      if (!/(?:^|\s)wss:(?=\s|$)/i.test(cleaned)) tokens.push('wss:');
+      return `connect-src ${tokens.join(' ')}`;
     });
     nextHeaders.set('content-security-policy', updated);
   } else {
+    const defaultMatch = csp.match(/default-src\s+([^;]+)/i);
+    const inheritedTokens = defaultMatch?.[1]
+      ? defaultMatch[1]
+          .trim()
+          .split(/\s+/)
+          .filter((t) => t.length > 0 && t.toLowerCase() !== "'none'")
+      : [];
+    const inherited = inheritedTokens.length > 0 ? inheritedTokens.join(' ') : "'self'";
     const trimmed = csp.trim().replace(/;$/, '');
-    nextHeaders.set('content-security-policy', `${trimmed}; connect-src 'self' ws: wss:;`);
+    nextHeaders.set('content-security-policy', `${trimmed}; connect-src ${inherited} ws: wss:;`);
   }
   return nextHeaders;
 }
@@ -253,7 +269,7 @@ async function sendStreamingDevHtmlResponse(
   webResponse: Response,
   devHeadScripts: string,
 ): Promise<void> {
-  const headers = allowDevWsInCsp(webResponse.headers);
+  const headers = new Headers(allowDevWsInCsp(webResponse.headers));
   if (devHeadScripts) {
     headers.delete('content-length');
   }
@@ -283,14 +299,15 @@ async function sendStreamingDevHtmlResponse(
   let totalLen = 0;
   const maxProbeBytes = 16_384;
   let injected = false;
-  const headNeedle = Buffer.from('<head>', 'ascii');
 
   function writeInjectedBuffer(rawBuf: Buffer): void {
-    const headByteIdx = rawBuf.indexOf(headNeedle);
-    if (headByteIdx !== -1) {
-      res.write(rawBuf.subarray(0, headByteIdx + headNeedle.length));
+    const headPrefix = rawBuf.subarray(0, Math.min(rawBuf.length, 4096)).toString('ascii');
+    const headMatch = headPrefix.match(/<head(?:\s[^>]*)?>/i);
+    if (headMatch && headMatch.index !== undefined) {
+      const headEndIdx = headMatch.index + headMatch[0].length;
+      res.write(rawBuf.subarray(0, headEndIdx));
       res.write(Buffer.from(devHeadScripts, 'utf8'));
-      res.write(rawBuf.subarray(headByteIdx + headNeedle.length));
+      res.write(rawBuf.subarray(headEndIdx));
       return;
     }
     const asciiPrefix = rawBuf.subarray(0, Math.min(rawBuf.length, 64)).toString('ascii');
@@ -321,7 +338,10 @@ async function sendStreamingDevHtmlResponse(
         pendingChunks.push(chunkBuf);
         totalLen += chunkBuf.length;
         const combined = Buffer.concat(pendingChunks);
-        if (combined.includes(headNeedle) || totalLen >= maxProbeBytes) {
+        const combinedPrefix = combined
+          .subarray(0, Math.min(combined.length, 4096))
+          .toString('ascii');
+        if (/<head(?:\s[^>]*)?>/i.test(combinedPrefix) || totalLen >= maxProbeBytes) {
           injected = true;
           writeInjectedBuffer(combined);
           pendingChunks.length = 0;
@@ -570,7 +590,11 @@ export function assertClientBoundary(
   }
 
   if (SERVER_MODULE_REGEX.test(cleanId)) {
-    if (isTransformableRpcModule(cleanId, importer, options.projectRoot, options.aliases)) {
+    const hasAssetOrRawQuery = /[?&](?:raw|url|inline|worker)(?:&|=|$)/i.test(id);
+    if (
+      !hasAssetOrRawQuery &&
+      isTransformableRpcModule(cleanId, importer, options.projectRoot, options.aliases)
+    ) {
       return;
     }
     throw new Error(
@@ -598,6 +622,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let resolvedPreventCrossSite = options.security?.preventPublicLoaderCrossSite;
   let resolvedRequireReknewRequest = options.security?.requireReknewRequest;
   let resolvedDebug = options.debug;
+  let resolvedDev = options.dev;
 
   let projectRoot = process.cwd();
   let appDir = resolve(projectRoot, 'app');
@@ -675,6 +700,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         resolvedRequireReknewRequest =
           options.security?.requireReknewRequest ?? fileConfig.security?.requireReknewRequest;
         resolvedDebug = options.debug ?? fileConfig.debug;
+        resolvedDev =
+          fileConfig.dev || options.dev ? { ...fileConfig.dev, ...options.dev } : undefined;
       }
     },
     buildStart() {
@@ -709,8 +736,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         rpcRoutesLoaded = false;
         void devMemoryCache?.clear();
         if (isUnderDir(targetPath, appDir) || isUnderDir(targetPath, srcDir)) {
-          syncManifestAndTypes();
-          invalidateVirtualManifestModules();
+          try {
+            syncManifestAndTypes();
+            invalidateVirtualManifestModules();
+          } catch {}
         } else if (!isChangeEvent && isUnderDir(targetPath, projectRoot)) {
           invalidateVirtualManifestModules();
         }
@@ -795,8 +824,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               rpcRoutesLoaded = true;
             }
             const webReq = await nodeRequestToWebRequest(req);
-            const devUserScope = options?.dev?.resolveUserScope
-              ? await options.dev.resolveUserScope(webReq)
+            const devUserScope = resolvedDev?.resolveUserScope
+              ? await resolvedDev.resolveUserScope(webReq)
+              : undefined;
+            const rpcSessionUser = resolvedDev?.getSessionUser
+              ? await resolvedDev.getSessionUser(webReq)
               : undefined;
             const rpcRes = await effectiveHandleRpc(webReq, {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
@@ -805,6 +837,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               contextInit: {
                 cookies: parseCookieHeader(webReq.headers.get('cookie')),
                 headers: webReq.headers,
+                sessionUser: rpcSessionUser,
               },
               userScope: devUserScope,
               secrets: resolvedSecrets ?? ['reknew-dev-secret'],
@@ -892,8 +925,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               serverMemoryCache: devMemoryCache,
               userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
               getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
-              getSessionUser: options?.dev?.getSessionUser,
-              resolveUserScope: options?.dev?.resolveUserScope,
+              getSessionUser: resolvedDev?.getSessionUser,
+              resolveUserScope: resolvedDev?.resolveUserScope,
               disableHtmlCache: true,
               debug: extractDebugFlag(resolvedDebug),
             });
@@ -1018,8 +1051,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             serverMemoryCache: devMemoryCache,
             userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
             getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
-            getSessionUser: options?.dev?.getSessionUser,
-            resolveUserScope: options?.dev?.resolveUserScope,
+            getSessionUser: resolvedDev?.getSessionUser,
+            resolveUserScope: resolvedDev?.resolveUserScope,
             debug: extractDebugFlag(resolvedDebug),
           });
 
@@ -1036,7 +1069,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           const nonce = extractCspNonce(ssrResponse.headers.get('content-security-policy'));
           const devHeadScripts = await extractDevHeadScripts(
             server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
-            req.url,
+            normalizeRequestUrlPath(req.url),
             nonce,
           );
           await sendStreamingDevHtmlResponse(res, ssrResponse, devHeadScripts);
@@ -1316,6 +1349,11 @@ export default {
       );
 
       if (id.includes('node_modules')) {
+        return null;
+      }
+
+      const cleanId = stripQueryAndHash(id);
+      if (!/\.[cm]?[jt]sx?$/i.test(cleanId)) {
         return null;
       }
 
