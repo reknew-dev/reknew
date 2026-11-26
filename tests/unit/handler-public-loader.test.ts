@@ -775,7 +775,7 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
 
   it('emits Cache-Tag on cacheable 200/304 responses and omits it on rev bypass or control envelopes', async () => {
     const cache = createServerMemoryCache();
-    const secrets = ['cache-tag-secret-key'];
+    const secrets: [string, ...string[]] = ['cache-tag-secret-key'];
     const taggedLoader = serverLoader(
       async ({ id }: { id: string }) => {
         if (id === 'missing') {
@@ -811,8 +811,8 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(res304.headers.get('Cache-Tag')).toBe('post:p1');
 
     const revToken = await createRevisionToken({
-      tags: ['post:p1'],
-      secrets,
+      invalidatedTags: ['post:p1'],
+      secret: secrets[0] as string,
     });
     const revRes = await handlePublicLoader(
       new Request(
