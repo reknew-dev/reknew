@@ -448,4 +448,114 @@ export function run(v: string) {
       parse(result.code, { sourceType: 'module', plugins: ['typescript'] }),
     ).not.toThrow();
   });
+
+  it('throws on remaining reknew/server client references and strips unused reknew/server imports', () => {
+    const leaked = `
+import { getRequestContext, serverLoader } from 'reknew/server';
+
+export const l = serverLoader(async () => ({ ok: true }), { scope: 'public' });
+export function ClientLeak() {
+  return getRequestContext();
+}
+`;
+    expect(() => transformServerCode(leaked, { id: '/src/app/leak.tsx', ssr: false })).toThrow(
+      /reknew\/server/,
+    );
+
+    const safeUnused = `
+import { getRequestContext, serverLoader } from 'reknew/server';
+import './init-db.server';
+
+export const l = serverLoader(async () => {
+  return getRequestContext();
+}, { scope: 'public' });
+`;
+    const safeRes = transformServerCode(safeUnused, {
+      id: '/src/entities/model.server.ts',
+      ssr: false,
+    });
+    expect(safeRes.code).not.toContain("from 'reknew/server'");
+    expect(safeRes.code).not.toContain('./init-db.server');
+  });
+
+  it('handles multi-declarator DCE cleanly without dangling commas', () => {
+    const input = `
+import { serverLoader } from 'reknew';
+
+const a = 1, b = 2, c = 3;
+export const l = serverLoader(async () => a + c, { scope: 'public' });
+export const kept = b;
+`;
+    const result = transformServerCode(input, { id: '/src/entities/multi.ts', ssr: false });
+    expect(result.code).not.toContain('a = 1');
+    expect(result.code).not.toContain('c = 3');
+    expect(result.code).toContain('b = 2');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript'] }),
+    ).not.toThrow();
+  });
+
+  it('resolves TS-wrapped and local variable options identically across SSR and client', () => {
+    const input = `
+import { serverLoader } from 'reknew';
+
+const opts = { scope: 'public', staleTime: 5000 } as const;
+export const varLoader = serverLoader(async () => ({ ok: true }), opts);
+export const wrappedLoader = serverLoader(async () => ({ ok: true }), { scope: 'public' } satisfies { scope: 'public' });
+`;
+    const clientRes = transformServerCode(input, { id: '/src/entities/opts.ts', ssr: false });
+    const ssrRes = transformServerCode(input, { id: '/src/entities/opts.ts', ssr: true });
+
+    expect(clientRes.code).toContain('"scope":"public"');
+    expect(clientRes.code).toContain('"staleTime":5000');
+    const varId = clientRes.code.match(
+      /__createLoaderProxy\("([^"]+)",\s*\{"scope":"public","staleTime":5000/,
+    )?.[1];
+    expect(varId).toBeDefined();
+    expect(ssrRes.code).toContain(`id: "${varId}"`);
+    expect(ssrRes.code).toContain('...opts');
+  });
+
+  it('ignores unimported local serverLoader and transforms namespace import rk.serverLoader', () => {
+    const unimported = `
+function serverLoader(fn: () => unknown) { return fn(); }
+export const x = serverLoader(() => 42);
+`;
+    const unimportedRes = transformServerCode(unimported, {
+      id: '/src/entities/local.ts',
+      ssr: false,
+    });
+    expect(unimportedRes.code).not.toContain('__createLoaderProxy');
+
+    const nsInput = `
+import * as rk from 'reknew';
+export const nsLoader = rk.serverLoader(async () => ({ ok: true }), { scope: 'public' });
+`;
+    const nsRes = transformServerCode(nsInput, { id: '/src/entities/ns.ts', ssr: false });
+    expect(nsRes.code).toContain('__createLoaderProxy(');
+    expect(nsRes.code).toContain('"scope":"public"');
+  });
+
+  it('preserves TSEnumMember initializers and tracks ForOfStatement shadowing during DCE', () => {
+    const input = `
+import { serverLoader } from 'reknew';
+
+const ENUM_BASE = 100;
+const item = { value: 'shadowed-unused' };
+export enum Status {
+  Active = ENUM_BASE + 1,
+}
+export function listNames(arr: Array<{ name: string }>) {
+  const out: string[] = [];
+  for (const item of arr) {
+    out.push(item.name);
+  }
+  return out;
+}
+export const l = serverLoader(async () => item.value, { scope: 'public' });
+`;
+    const res = transformServerCode(input, { id: '/src/entities/enum-for.ts', ssr: false });
+    expect(res.code).toContain('ENUM_BASE = 100');
+    expect(res.code).not.toContain('shadowed-unused');
+  });
 });

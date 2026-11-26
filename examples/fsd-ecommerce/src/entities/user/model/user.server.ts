@@ -22,18 +22,24 @@ export const userProfileLoader = serverLoader(
   },
   {
     scope: 'private',
+    schema: { parse: (val: unknown) => (val && typeof val === 'object' ? val : {}) },
     cacheTag: () => [UserTag()],
     staleTime: 5_000,
   },
 );
 
-export const logoutAction = serverAction(async () => {
-  currentUser = {
-    id: 'guest',
-    name: 'Guest',
-    email: '',
-    isLoggedIn: false,
-  };
-  await invalidate(UserTag());
-  return { ok: true, userScope: 'guest' };
-});
+export const logoutAction = serverAction(
+  async () => {
+    currentUser = {
+      id: 'guest',
+      name: 'Guest',
+      email: '',
+      isLoggedIn: false,
+    };
+    await invalidate(UserTag());
+    return { ok: true, userScope: 'guest' };
+  },
+  {
+    schema: { parse: (val: unknown) => (val && typeof val === 'object' ? val : {}) },
+  },
+);

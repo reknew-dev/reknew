@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { parse } from '@babel/parser';
 import { canonicalJson } from '../runtime/cache/canonical-json';
 import { xxHash64 } from '../server/etag';
+import { parseModuleAst } from './ast-transform';
 
 export interface RouteRecord {
   id: string;
@@ -144,6 +144,7 @@ export function scanRouteTree(appDir: string, projectRoot: string): RouteRecord[
 
       const childDir = join(currentDir, entry.name);
       const groupMatch = entry.name.match(/^\((.+)\)$/);
+      const optionalCatchAllMatch = entry.name.match(/^\[\[\.\.\.(.+)\]\]$/);
       const catchAllMatch = entry.name.match(/^\[\.\.\.(.+)\]$/);
       const dynamicMatch = entry.name.match(/^\[(.+)\]$/);
 
@@ -152,6 +153,15 @@ export function scanRouteTree(appDir: string, projectRoot: string): RouteRecord[
       const childParamNames = [...paramNames];
 
       if (groupMatch) {
+      } else if (optionalCatchAllMatch?.[1]) {
+        const paramName = optionalCatchAllMatch[1];
+        childUrlPath =
+          currentUrlPath === '/' ? `/*${paramName}?` : `${currentUrlPath}/*${paramName}?`;
+        childSegmentId =
+          currentSegmentId === 'root'
+            ? `[[...${paramName}]]`
+            : `${currentSegmentId}_[[...${paramName}]]`;
+        childParamNames.push(paramName);
       } else if (catchAllMatch?.[1]) {
         const paramName = catchAllMatch[1];
         childUrlPath =
@@ -206,16 +216,31 @@ export function generateRoutesDeclaration(routes: RouteRecord[]): string {
       pathTypes.push(`  | '${route.path}'`);
       paramsEntries.push(`  '${route.path}': Record<string, never>;`);
     } else {
-      let pattern = route.path;
-      for (const param of route.paramNames) {
-        pattern = pattern
-          .replace(`/:${param}`, `/${stringPlaceholder}`)
-          .replace(`/*${param}`, `/${stringPlaceholder}`);
-      }
+      const segments = route.path.split('/');
+      const mappedSegments = segments.map((seg) => {
+        if (seg.startsWith(':')) {
+          const name = seg.slice(1);
+          if (route.paramNames.includes(name)) {
+            return stringPlaceholder;
+          }
+        }
+        if (seg.startsWith('*')) {
+          const isOpt = seg.endsWith('?');
+          const name = isOpt ? seg.slice(1, -1) : seg.slice(1);
+          if (route.paramNames.includes(name)) {
+            return stringPlaceholder;
+          }
+        }
+        return seg;
+      });
+      const pattern = mappedSegments.join('/');
       pathTypes.push(`  | \`${pattern}\``);
 
-      const paramsShape = route.paramNames.map((p) => `${p}: string`).join('; ');
-      paramsEntries.push(`  '${route.path}': { ${paramsShape} };`);
+      const cleanRoutePath = route.path.replace(/\/\*([^/?]+)\?/g, '/*$1');
+      const paramsShape = route.paramNames
+        .map((p) => (route.path.includes(`*${p}?`) ? `${p}?: string` : `${p}: string`))
+        .join('; ');
+      paramsEntries.push(`  '${cleanRoutePath}': { ${paramsShape} };`);
     }
   }
 
@@ -394,10 +419,7 @@ export function resolveExportedLoaderMetadata(
   // biome-ignore lint/suspicious/noExplicitAny: Babel AST program
   let ast: any;
   try {
-    ast = parse(code, {
-      sourceType: 'module',
-      plugins: ['typescript', 'jsx'],
-    });
+    ast = parseModuleAst(code, targetFile);
   } catch {
     return null;
   }
@@ -510,8 +532,12 @@ function walkAst(node: any, visitor: (node: any) => void): void {
   }
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: AST argument node inspection
-function parseHoistableArgsNode(argsNode: any, loaderName: string): HoistedLoaderAnalysis | null {
+function parseHoistableArgsNode(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST expression
+  argsNode: any,
+  loaderName: string,
+  destructuredParams?: Map<string, string>,
+): HoistedLoaderAnalysis | null {
   if (!argsNode) {
     return {
       loaderName,
@@ -584,6 +610,10 @@ function parseHoistableArgsNode(argsNode: any, loaderName: string): HoistedLoade
           allParams = false;
           allSearchParams = false;
         }
+      } else if (val.type === 'Identifier' && destructuredParams?.has(val.name)) {
+        allLiteral = false;
+        paramMap[keyName] = destructuredParams.get(val.name) as string;
+        allSearchParams = false;
       } else {
         allLiteral = false;
         allParams = false;
@@ -713,15 +743,13 @@ export function analyzeRouteModule(
   projectRoot?: string,
 ): RouteModuleAnalysis {
   let hasHead = false;
-  const hoistedLoaders: HoistedLoaderAnalysis[] = [];
+  let hoistedLoaders: HoistedLoaderAnalysis[] = [];
   const relativeImports: string[] = [];
   const seenLoaders = new Set<string>();
   const importBindings = new Map<string, { source: string; importedName: string }>();
+  const destructuredParams = new Map<string, string>();
 
-  const ast = parse(code, {
-    sourceType: 'module',
-    plugins: ['typescript', 'jsx'],
-  });
+  const ast = parseModuleAst(code, filePath);
 
   walkAst(ast, (node) => {
     if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
@@ -740,13 +768,48 @@ export function analyzeRouteModule(
       if ((src.startsWith('.') || src.startsWith('@/')) && !/\.server(?:\.|$)/.test(src)) {
         relativeImports.push(src);
       }
+    } else if (
+      (node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') &&
+      typeof node.source?.value === 'string'
+    ) {
+      const src: string = node.source.value;
+      if ((src.startsWith('.') || src.startsWith('@/')) && !/\.server(?:\.|$)/.test(src)) {
+        relativeImports.push(src);
+      }
+    } else if (
+      node.type === 'VariableDeclarator' &&
+      node.id?.type === 'ObjectPattern' &&
+      node.init?.type === 'CallExpression' &&
+      node.init.callee?.type === 'Identifier' &&
+      node.init.callee.name === 'useParams'
+    ) {
+      for (const prop of node.id.properties) {
+        if (
+          prop.type === 'ObjectProperty' &&
+          prop.key?.type === 'Identifier' &&
+          prop.value?.type === 'Identifier'
+        ) {
+          destructuredParams.set(prop.value.name, prop.key.name);
+        }
+      }
     }
 
     if (node.type === 'CallExpression') {
       const callee = node.callee;
       if (callee.type === 'Identifier' && callee.name === 'createHead') {
         hasHead = true;
-        if (node.arguments.length === 3 && node.arguments[0]?.type === 'Identifier') {
+        if (node.arguments.length === 2 && node.arguments[0]?.type === 'Identifier') {
+          const headLoaderName: string = node.arguments[0].name;
+          const parsed: HoistedLoaderAnalysis = {
+            loaderName: headLoaderName,
+            argsSource: 'none',
+          };
+          const sig = hoistedLoaderSignature(parsed);
+          if (!seenLoaders.has(sig)) {
+            seenLoaders.add(sig);
+            hoistedLoaders.push(parsed);
+          }
+        } else if (node.arguments.length === 3 && node.arguments[0]?.type === 'Identifier') {
           const headLoaderName: string = node.arguments[0].name;
           const getArgsFn = node.arguments[1];
           // biome-ignore lint/suspicious/noExplicitAny: AST expression node
@@ -773,7 +836,11 @@ export function analyzeRouteModule(
               }
             }
           }
-          const parsed = parseHoistableArgsNode(extractedArgsNode, headLoaderName);
+          const parsed = parseHoistableArgsNode(
+            extractedArgsNode,
+            headLoaderName,
+            destructuredParams,
+          );
           if (parsed) {
             const sig = hoistedLoaderSignature(parsed);
             if (!seenLoaders.has(sig)) {
@@ -785,7 +852,15 @@ export function analyzeRouteModule(
       }
 
       let loaderName: string | null = null;
+      let loaderArgsNode = node.arguments[0];
       if (
+        callee.type === 'Identifier' &&
+        callee.name === 'useCache' &&
+        node.arguments[0]?.type === 'Identifier'
+      ) {
+        loaderName = node.arguments[0].name;
+        loaderArgsNode = node.arguments[1];
+      } else if (
         callee.type === 'MemberExpression' &&
         callee.property.type === 'Identifier' &&
         callee.property.name === 'read' &&
@@ -797,7 +872,7 @@ export function analyzeRouteModule(
       }
 
       if (loaderName) {
-        const parsed = parseHoistableArgsNode(node.arguments[0], loaderName);
+        const parsed = parseHoistableArgsNode(loaderArgsNode, loaderName, destructuredParams);
         if (parsed) {
           const sig = hoistedLoaderSignature(parsed);
           if (!seenLoaders.has(sig)) {
@@ -811,19 +886,41 @@ export function analyzeRouteModule(
 
   if (projectRoot) {
     const absFilePath = resolve(projectRoot, filePath);
+    const verifiedLoaders: HoistedLoaderAnalysis[] = [];
     for (const l of hoistedLoaders) {
       const binding = importBindings.get(l.loaderName);
-      const meta = binding
-        ? resolveExportedLoaderMetadata(projectRoot, filePath, binding.source, binding.importedName)
-        : findLocalServerLoaderMeta(ast, l.loaderName, absFilePath);
-      if (meta) {
-        l.loaderId = meta.loaderId;
-        l.scope = meta.scope;
-        l.staleTime = meta.staleTime;
-        l.gcTime = meta.gcTime;
-        l.revalidateOnFocus = meta.revalidateOnFocus;
+      if (binding) {
+        const targetFile = resolveModuleFilePath(projectRoot, filePath, binding.source);
+        if (targetFile) {
+          const meta = resolveExportedLoaderMetadata(
+            projectRoot,
+            filePath,
+            binding.source,
+            binding.importedName,
+          );
+          if (!meta) {
+            continue;
+          }
+          l.loaderId = meta.loaderId;
+          l.scope = meta.scope;
+          l.staleTime = meta.staleTime;
+          l.gcTime = meta.gcTime;
+          l.revalidateOnFocus = meta.revalidateOnFocus;
+        }
+        verifiedLoaders.push(l);
+      } else {
+        const meta = findLocalServerLoaderMeta(ast, l.loaderName, absFilePath);
+        if (meta) {
+          l.loaderId = meta.loaderId;
+          l.scope = meta.scope;
+          l.staleTime = meta.staleTime;
+          l.gcTime = meta.gcTime;
+          l.revalidateOnFocus = meta.revalidateOnFocus;
+          verifiedLoaders.push(l);
+        }
       }
     }
+    hoistedLoaders = verifiedLoaders;
   }
 
   const componentName = resolveComponentName(ast, filePath);
@@ -839,21 +936,23 @@ export function analyzeRouteModule(
 /**
  * Extracts a lightweight meta chunk containing only the exported head definition and its dependencies.
  */
-export function extractHeadModule(code: string): string {
-  const ast = parse(code, {
-    sourceType: 'module',
-    plugins: ['typescript', 'jsx'],
-  });
+export function extractHeadModule(code: string, filePath = 'head.tsx'): string {
+  const ast = parseModuleAst(code, filePath);
 
   // biome-ignore lint/suspicious/noExplicitAny: AST node
   let headExportNode: any = null;
   // biome-ignore lint/suspicious/noExplicitAny: AST node
   const importNodes: any[] = [];
+  // biome-ignore lint/suspicious/noExplicitAny: AST node
+  const topDecls: Array<{ node: any; names: Set<string>; included: boolean }> = [];
 
   for (const stmt of ast.program.body) {
     if (stmt.type === 'ImportDeclaration') {
       importNodes.push(stmt);
-    } else if (
+      continue;
+    }
+
+    if (
       stmt.type === 'ExportNamedDeclaration' &&
       stmt.declaration?.type === 'VariableDeclaration'
     ) {
@@ -862,6 +961,38 @@ export function extractHeadModule(code: string): string {
           headExportNode = stmt;
         }
       }
+    } else if (
+      stmt.type === 'ExportNamedDeclaration' &&
+      !stmt.declaration &&
+      Array.isArray(stmt.specifiers)
+    ) {
+      const hasHeadSpec = stmt.specifiers.some(
+        // biome-ignore lint/suspicious/noExplicitAny: AST specifier
+        (sp: any) =>
+          sp.type === 'ExportSpecifier' &&
+          ((sp.exported?.type === 'Identifier' && sp.exported.name === 'head') ||
+            sp.exported?.value === 'head'),
+      );
+      if (hasHeadSpec) {
+        headExportNode = stmt;
+      }
+    }
+
+    if (stmt.type === 'VariableDeclaration') {
+      const names = new Set<string>();
+      for (const decl of stmt.declarations) {
+        if (decl.id?.type === 'Identifier') {
+          names.add(decl.id.name);
+        }
+      }
+      if (names.size > 0) {
+        topDecls.push({ node: stmt, names, included: false });
+      }
+    } else if (
+      (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') &&
+      stmt.id?.type === 'Identifier'
+    ) {
+      topDecls.push({ node: stmt, names: new Set([stmt.id.name]), included: false });
     }
   }
 
@@ -870,11 +1001,30 @@ export function extractHeadModule(code: string): string {
   }
 
   const usedIdentifiers = new Set<string>();
-  walkAst(headExportNode, (node) => {
-    if (node.type === 'Identifier' && node.name !== 'head') {
-      usedIdentifiers.add(node.name);
+  const collectIds = (rootNode: unknown): void => {
+    walkAst(rootNode, (node) => {
+      if (node.type === 'Identifier') {
+        usedIdentifiers.add(node.name);
+      }
+    });
+  };
+  collectIds(headExportNode);
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const decl of topDecls) {
+      if (decl.included) continue;
+      for (const name of decl.names) {
+        if (usedIdentifiers.has(name)) {
+          decl.included = true;
+          collectIds(decl.node);
+          changed = true;
+          break;
+        }
+      }
     }
-  });
+  }
 
   const retainedImports: string[] = [];
   for (const imp of importNodes) {
@@ -887,12 +1037,23 @@ export function extractHeadModule(code: string): string {
     }
   }
 
+  const retainedDecls: string[] = [];
+  for (const decl of topDecls) {
+    if (decl.included && typeof decl.node.start === 'number' && typeof decl.node.end === 'number') {
+      retainedDecls.push(code.slice(decl.node.start, decl.node.end));
+    }
+  }
+
   const headDeclCode =
     typeof headExportNode.start === 'number' && typeof headExportNode.end === 'number'
       ? code.slice(headExportNode.start, headExportNode.end)
       : 'export const head = undefined;';
 
-  return `${retainedImports.join('\n')}\n\n${headDeclCode}\n`;
+  const parts = [retainedImports.join('\n'), retainedDecls.join('\n'), headDeclCode].filter(
+    Boolean,
+  );
+
+  return `${parts.join('\n\n')}\n`;
 }
 
 export interface ManifestRouteEntry extends RouteRecord {
@@ -925,17 +1086,27 @@ function pathToRegex(path: string, paramNames: string[]): string {
   }
 
   const segments = path.split('/').filter(Boolean);
-  const regexSegments = segments.map((segment) => {
-    if (segment.startsWith('*') && paramNames.includes(segment.slice(1))) {
-      return '(.+?)';
+  let regexBody = '';
+  for (const segment of segments) {
+    if (
+      segment.startsWith('*') &&
+      segment.endsWith('?') &&
+      paramNames.includes(segment.slice(1, -1))
+    ) {
+      regexBody += '(?:/(.+?))?';
+    } else if (segment.startsWith('*') && paramNames.includes(segment.slice(1))) {
+      regexBody += '/(.+?)';
+    } else if (segment.startsWith(':') && paramNames.includes(segment.slice(1))) {
+      regexBody += '/([^/]+)';
+    } else {
+      regexBody += `/${escapeRegexSegment(segment)}`;
     }
-    if (segment.startsWith(':') && paramNames.includes(segment.slice(1))) {
-      return '([^/]+)';
-    }
-    return escapeRegexSegment(segment);
-  });
+  }
 
-  return `^/${regexSegments.join('/')}/?$`;
+  if (!regexBody.startsWith('/')) {
+    return `^/?${regexBody}/?$`;
+  }
+  return `^${regexBody}/?$`;
 }
 
 const RESOLVE_CANDIDATE_EXTS = [
@@ -1038,8 +1209,16 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
   }
 
   const manifestRoutes: ManifestRouteEntry[] = [];
+  const seenRoutePaths = new Map<string, string>();
 
   for (const route of routes) {
+    const existingPage = seenRoutePaths.get(route.path);
+    if (existingPage) {
+      throw new Error(
+        `[reknew] Duplicate route path "${route.path}" defined by "${existingPage}" and "${route.pageFile}".`,
+      );
+    }
+    seenRoutePaths.set(route.path, route.pageFile);
     const pattern = pathToRegex(route.path, route.paramNames);
     const pageAnalysis = analyzeImportTree(route.pageFile);
 
@@ -1102,6 +1281,14 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
   };
 }
 
+function tryDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /**
  * Matches a URL pathname against a compiled RouteManifest.
  */
@@ -1117,7 +1304,7 @@ export function matchRoute(manifest: RouteManifest, pathname: string): RouteMatc
         const paramName = route.paramNames[i];
         const captured = match[i + 1];
         if (paramName && captured !== undefined) {
-          params[paramName] = captured;
+          params[paramName] = tryDecodeURIComponent(captured);
         }
       }
       return {

@@ -118,4 +118,63 @@ export default function PostPage() {
     expect(headChunkCode).not.toContain('HeavyChart');
     expect(headChunkCode).not.toContain('PostPage');
   });
+
+  it('hoists useCache with destructured useParams and 2-arg createHead, and follows re-exports', () => {
+    const code = `
+import { useCache, useParams, createHead } from 'reknew';
+import { postLoader } from '../entities/post.server';
+import { staticMetaLoader } from '../entities/meta.server';
+export { SharedWidget } from '../widgets/SharedWidget';
+export * from '../features/extra';
+
+export const head = createHead(staticMetaLoader, ({ data }) => ({ title: data.title }));
+
+export default function PostPage() {
+  const { postId } = useParams();
+  const data = useCache(postLoader, { postId });
+  return <div>{data.title}</div>;
+}
+`;
+    const result = analyzeRouteModule(code, 'app/posts/[postId]/page.tsx');
+    expect(result.hasHead).toBe(true);
+    expect(result.relativeImports).toContain('../widgets/SharedWidget');
+    expect(result.relativeImports).toContain('../features/extra');
+    expect(result.hoistedLoaders).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          loaderName: 'postLoader',
+          argsSource: 'params',
+          paramKeyMap: { postId: 'postId' },
+        }),
+        expect.objectContaining({
+          loaderName: 'staticMetaLoader',
+          argsSource: 'none',
+        }),
+      ]),
+    );
+  });
+
+  it('extracts head module with local constants/helpers, export { head }, and TS angle-bracket casts in .ts', () => {
+    const code = `
+import { createHead } from 'reknew';
+import { siteLoader } from '../entities/site.server';
+
+const PREFIX = 'Reknew';
+function formatTitle(t: string) {
+  return PREFIX + ': ' + t;
+}
+const head = createHead(siteLoader, ({ data }) => ({ title: formatTitle(data.title) }));
+export { head };
+`;
+    const headChunkCode = extractHeadModule(code);
+    expect(headChunkCode).toContain('const PREFIX');
+    expect(headChunkCode).toContain('function formatTitle');
+    expect(headChunkCode).toContain('export { head }');
+
+    const tsCode = `
+import { useCache } from 'reknew';
+export const helper = (v: unknown) => <string>v;
+`;
+    expect(() => analyzeRouteModule(tsCode, 'src/shared/helper.ts')).not.toThrow();
+  });
 });

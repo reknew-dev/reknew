@@ -121,4 +121,51 @@ describe('Environment boundary guard', () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('strips query/hash before boundary checks, blocks reknew/server & reknew/vite, resolves aliases, and uses AST check', () => {
+    const tempDir = join(tmpdir(), `reknew-boundary-adv-${Date.now()}`);
+    mkdirSync(join(tempDir, 'src/entities'), { recursive: true });
+
+    writeFileSync(
+      join(tempDir, 'src/entities/comment-only.server.ts'),
+      '// serverLoader\nexport const secret = 1;',
+    );
+    writeFileSync(
+      join(tempDir, 'src/entities/rpc.server.ts'),
+      'import { serverLoader } from "reknew"; export const l = serverLoader(async () => 1);',
+    );
+
+    const importerPath = join(tempDir, 'src/page.tsx');
+
+    try {
+      expect(() => assertClientBoundary('node:fs?raw', importerPath, { ssr: false })).toThrow(
+        /Node\.js built-in module/,
+      );
+      expect(() =>
+        assertClientBoundary('marked?v=1#hash', importerPath, {
+          ssr: false,
+          serverOnlyPackages: ['marked'],
+        }),
+      ).toThrow(/Server-only package/);
+      expect(() => assertClientBoundary('reknew/server', importerPath, { ssr: false })).toThrow(
+        /Server-only package/,
+      );
+      expect(() => assertClientBoundary('reknew/vite', importerPath, { ssr: false })).toThrow(
+        /Server-only package/,
+      );
+      expect(() =>
+        assertClientBoundary('./entities/comment-only.server', importerPath, { ssr: false }),
+      ).toThrow(/Server-only module/);
+
+      expect(() =>
+        assertClientBoundary('@/entities/rpc.server', importerPath, {
+          ssr: false,
+          projectRoot: tempDir,
+          aliases: { '@': join(tempDir, 'src') },
+        }),
+      ).not.toThrow();
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
