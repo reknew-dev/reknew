@@ -32,6 +32,30 @@ describe('Vite dev server SSR integration for example projects', () => {
       const htmlHome = await resHome.text();
       expect(htmlHome).toContain('Latest Posts');
       expect(htmlHome).toContain('__REKNEW_CACHE__');
+      const csp = resHome.headers.get('content-security-policy') ?? '';
+      const nonceMatch = csp.match(/'nonce-([^']+)'/);
+      if (nonceMatch?.[1]) {
+        const scriptTags = (htmlHome.match(/<script\b[^>]*>/gi) ?? []).filter(
+          (tag) => !/type=["']application\/json["']/i.test(tag),
+        );
+        for (const tag of scriptTags) {
+          expect(tag).toContain(`nonce="${nonceMatch[1]}"`);
+        }
+      }
+
+      const resHero = await fetch('http://localhost:5210/hero.jpg');
+      expect(resHero.status).toBe(200);
+
+      const res404 = await fetch('http://localhost:5210/does-not-exist', {
+        headers: { accept: 'text/html' },
+      });
+      expect(res404.status).toBe(404);
+
+      const resClientEntry = await fetch(
+        'http://localhost:5210/@id/__x00__virtual:reknew/client-entry',
+      );
+      expect(resClientEntry.status).toBe(200);
+      expect(await resClientEntry.text()).toContain('hydrateClient');
 
       const resPost = await fetch('http://localhost:5210/posts/1', {
         headers: { accept: 'text/html' },
@@ -62,6 +86,14 @@ describe('Vite dev server SSR integration for example projects', () => {
       const htmlHome = await resHome.text();
       expect(htmlHome).toContain('Reknew Shop');
       expect(htmlHome).toContain('Featured Products');
+      const cacheIdx = htmlHome.indexOf('id="__REKNEW_CACHE__"');
+      const rootIdx = htmlHome.indexOf('<div id="root">');
+      expect(cacheIdx).toBeGreaterThan(-1);
+      expect(rootIdx).toBeGreaterThan(-1);
+      expect(cacheIdx).toBeLessThan(rootIdx);
+
+      const resKeyboard = await fetch('http://localhost:5211/keyboard.jpg');
+      expect(resKeyboard.status).toBe(200);
 
       const resCart = await fetch('http://localhost:5211/cart', {
         headers: { accept: 'text/html' },
