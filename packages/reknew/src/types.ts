@@ -49,6 +49,7 @@ export interface ServerCacheStoreAdapter {
   get(key: CacheKey): Promise<ServerCacheEntry | null>;
   set(key: CacheKey, entry: ServerCacheEntry): Promise<void>;
   delete(key: CacheKey): Promise<void>;
+  deleteByPrefix?(prefix: string): Promise<void>;
   invalidateTags(tags: string[]): Promise<void>;
 }
 
