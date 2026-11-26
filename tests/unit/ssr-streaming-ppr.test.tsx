@@ -1005,6 +1005,35 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       setTimeoutSpy.mockRestore();
     }
   }, 1500);
+
+  it('streams HYBRID PPR private schema-defaulted loader under rawArgs key', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/ppr-raw-schema-priv') {
+          return {
+            id: 'ppr-raw-schema-priv',
+            pattern: '^/ppr-raw-schema-priv$',
+            params: {},
+            component: PprRawSchemaMixedPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [pprRawSchemaPublicLoader, pprRawSchemaPrivateLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/ppr-raw-schema-priv'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+    const html = await res.text();
+    expect(html).toContain('window.__REKNEW_PUSH__("pprRawSchemaPrivateLoader:{}"');
+    expect(html).not.toContain('pprRawSchemaPrivateLoader:{"limit":10}');
+  });
 });
 
 const pprTimeoutPublicLoader = serverLoader(async () => ({ val: 'pub-ok' }), {
@@ -1025,6 +1054,43 @@ function TopLevelPrivateMixedPage() {
     <div>
       <span>Public: {pub.val}</span>
       <span>Private: {priv.val}</span>
+    </div>
+  );
+}
+
+const pprRawSchemaPublicLoader = serverLoader(async () => ({ title: 'PPR Raw' }), {
+  id: 'pprRawSchemaPublicLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+const pprRawSchemaPrivateLoader = Object.assign(
+  serverLoader(async (args: { limit?: number }) => ({ limit: args.limit ?? 10 }), {
+    id: 'pprRawSchemaPrivateLoader',
+    scope: 'private',
+    schema: {
+      parse: (raw: unknown) => {
+        const obj = (raw ?? {}) as { limit?: number };
+        return { limit: obj.limit ?? 10 };
+      },
+    },
+  }),
+  { argsSource: 'none' as const },
+);
+
+function PprRawSchemaPrivateChild() {
+  const data = pprRawSchemaPrivateLoader.read({} as { limit: number });
+  return <span>Limit: {data.limit}</span>;
+}
+
+function PprRawSchemaMixedPage() {
+  const pub = pprRawSchemaPublicLoader.read({});
+  return (
+    <div>
+      <h1>{pub.title}</h1>
+      <Suspense fallback={<span>Loading...</span>}>
+        <PprRawSchemaPrivateChild />
+      </Suspense>
     </div>
   );
 }
