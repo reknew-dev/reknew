@@ -1,5 +1,6 @@
 import type React from 'react';
-import { describe, expect, it } from 'vitest';
+import { Suspense } from 'react';
+import { describe, expect, it, vi } from 'vitest';
 import { createHead } from '../../packages/reknew/src/index';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
 import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
@@ -323,7 +324,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     });
     expect(res1.status).toBe(200);
     expect(privateCallCount).toBe(1);
-    expect(res1.headers.get('Cache-Control')).toBe('no-cache, no-transform');
+    expect(res1.headers.get('Cache-Control')).toBe('private, no-store, no-cache, no-transform');
 
     const entry = await memoryCache.get('html:/account');
     expect(entry).toBeNull();
@@ -510,4 +511,86 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     const html2 = await res2.text();
     expect(html2).toContain('Docs mention __REKNEW_NONCE__ literal');
   });
+
+  it('does not rewrite attacker-injected nonce="__REKNEW_NONCE__..." attributes on cached HTML replay and skips caching on Suspense render error', async () => {
+    const memoryCache = createServerMemoryCache();
+
+    const attackerManifest: RouteManifest = {
+      routes: [
+        {
+          id: 'attackerNonceRoute',
+          pattern: '/attacker-nonce',
+          component: AttackerNoncePage as React.ComponentType<Record<string, unknown>>,
+        },
+        {
+          id: 'suspenseErrRoute',
+          pattern: '/suspense-err',
+          component: SuspenseErrorPage as React.ComponentType<Record<string, unknown>>,
+        },
+      ],
+      match(pathname: string) {
+        const route = this.routes.find((r) => r.pattern === pathname);
+        return route ? { ...route, params: {} } : null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/attacker-nonce'), {
+      manifest: attackerManifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res1.status).toBe(200);
+    await res1.text();
+
+    const res2 = await handleSsr(new Request('https://example.com/attacker-nonce'), {
+      manifest: attackerManifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res2.status).toBe(200);
+    const csp2 = res2.headers.get('Content-Security-Policy') ?? '';
+    const nonce2 = csp2.match(/'nonce-([^']+)'/)?.[1] ?? '';
+    const html2 = await res2.text();
+    expect(nonce2.length).toBeGreaterThan(0);
+    expect(html2).toContain('nonce="__REKNEW_NONCE__"');
+    expect(html2).toContain('nonce="__REKNEW_NONCE__00000000000000000000000000000000__"');
+    expect(html2).not.toContain(`<script nonce="${nonce2}">alert(1)</script>`);
+    expect(html2).not.toContain(`<script nonce="${nonce2}">alert(2)</script>`);
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const errRes = await handleSsr(new Request('https://example.com/suspense-err'), {
+        manifest: attackerManifest,
+        serverMemoryCache: memoryCache,
+      });
+      expect(errRes.status).toBe(200);
+      await errRes.text();
+      expect(errRes.headers.get('Cache-Control')).toContain('no-store');
+      expect(await memoryCache.get('html:/suspense-err')).toBeNull();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });
+
+function AttackerNoncePage() {
+  return (
+    <div
+      // biome-ignore lint/security/noDangerouslySetInnerHtml: testing HTML injection defense
+      dangerouslySetInnerHTML={{
+        __html:
+          '<script nonce="__REKNEW_NONCE__">alert(1)</script><script nonce="__REKNEW_NONCE__00000000000000000000000000000000__">alert(2)</script>',
+      }}
+    />
+  );
+}
+
+function ThrowingBoundaryChild(): React.ReactNode {
+  throw new Error('Suspense child boom');
+}
+
+function SuspenseErrorPage() {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <ThrowingBoundaryChild />
+    </Suspense>
+  );
+}

@@ -893,4 +893,38 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     });
     expect(await memoryCache.get('errEnvPubLoader:{}')).toBeNull();
   });
+
+  it('cancels locked reactStream reader cleanly without TypeError when client cancels streaming SSR body', async () => {
+    const slowPrivLoader = serverLoader(
+      async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        return { ok: true };
+      },
+      { id: 'slowCancelPrivLoader', scope: 'private' },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/slow-cancel') {
+          return {
+            id: 'slow-cancel',
+            pattern: '^/slow-cancel$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [slowPrivLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/slow-cancel'), { manifest });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store, no-cache, no-transform');
+    const reader = res.body?.getReader();
+    expect(reader).toBeDefined();
+    await reader?.read();
+    await expect(reader?.cancel('client-abort')).resolves.toBeUndefined();
+  });
 });
