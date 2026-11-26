@@ -148,7 +148,7 @@ export default function PostPage() {
         }),
         expect.objectContaining({
           loaderName: 'staticMetaLoader',
-          argsSource: 'none',
+          argsSource: 'params',
         }),
       ]),
     );
