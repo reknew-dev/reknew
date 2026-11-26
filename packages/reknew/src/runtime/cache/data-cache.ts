@@ -137,7 +137,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     { envelope: unknown; promise: Promise<unknown> }
   >();
   const baseWriteGen = new Map<CacheKey, number>();
-  const memoizedKeys = new Map<string, { lastArgs: unknown; key: CacheKey }>();
+  const memoizedObjectKeys = new WeakMap<object, Map<string, CacheKey>>();
   const gcTimers = new Map<CacheKey, ReturnType<typeof setTimeout>>();
   const inactiveKeys: CacheKey[] = [];
   const activeRevTokens: Array<{ token: string; expireAt: number; tags: string[] }> = [];
@@ -217,14 +217,21 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       : undefined);
 
   function getMemoizedKey(loaderId: string, args: unknown): CacheKey {
-    const memo = memoizedKeys.get(loaderId);
-    if (memo && memo.lastArgs === args) {
-      return memo.key;
+    if (args !== null && typeof args === 'object') {
+      let byLoader = memoizedObjectKeys.get(args);
+      if (!byLoader) {
+        byLoader = new Map<string, CacheKey>();
+        memoizedObjectKeys.set(args, byLoader);
+      }
+      const cached = byLoader.get(loaderId);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const key = `${loaderId}:${canonicalJson(args)}`;
+      byLoader.set(loaderId, key);
+      return key;
     }
-    const serialized = canonicalJson(args);
-    const key = `${loaderId}:${serialized}`;
-    memoizedKeys.set(loaderId, { lastArgs: args, key });
-    return key;
+    return `${loaderId}:${canonicalJson(args)}`;
   }
 
   function computeSnapshot<TData>(
@@ -456,11 +463,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         })
       | undefined;
     if (inFlight) {
-      inFlight.status = 'fulfilled';
-      inFlight.value = data;
-      inFlight.__resolve?.(data);
       inFlightPromises.delete(key);
       inFlightScopes.delete(key);
+      if (inFlight.__resolve) {
+        inFlight.status = 'fulfilled';
+        inFlight.value = data;
+        inFlight.__resolve(data);
+      }
     }
 
     const existing = entries.get(key);
@@ -526,11 +535,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         })
       | undefined;
     if (inFlight) {
-      inFlight.status = 'rejected';
-      inFlight.reason = error;
-      inFlight.__reject?.(error);
       inFlightPromises.delete(key);
       inFlightScopes.delete(key);
+      if (inFlight.__reject) {
+        inFlight.status = 'rejected';
+        inFlight.reason = error;
+        inFlight.__reject(error);
+      }
     }
 
     const existing = entries.get(key);
@@ -1412,7 +1423,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           reactPromise.status = 'rejected';
           reactPromise.reason = statusErr;
           if ((baseWriteGen.get(key) ?? 0) === reqGen) {
-            setEntryError(key, statusErr);
+            const latestEntry = entries.get(key);
+            if (latestEntry?.status === 'resolved') {
+              latestEntry.isRevalidating = false;
+              latestEntry.lastRevalidateErrorAt = performance.now();
+            } else {
+              setEntryError(key, statusErr);
+            }
           }
           throw statusErr;
         } finally {
