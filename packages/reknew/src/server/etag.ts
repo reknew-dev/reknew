@@ -10,10 +10,8 @@ function rotl(x: bigint, r: bigint): bigint {
 }
 
 function mergeRound(acc: bigint, v: bigint): bigint {
-  return (
-    (acc ^ (((rotl((v * PRIME64_2) & MASK64, 31n) * PRIME64_1) & MASK64) * PRIME64_1 + PRIME64_4)) &
-    MASK64
-  );
+  const roundVal = (rotl((v * PRIME64_2) & MASK64, 31n) * PRIME64_1) & MASK64;
+  return ((acc ^ roundVal) * PRIME64_1 + PRIME64_4) & MASK64;
 }
 
 export function xxHash64(input: string, seed = 0n): string {

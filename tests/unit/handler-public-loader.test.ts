@@ -712,4 +712,64 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(execCount).toBe(1);
     expect(await res2.json()).toMatchObject({ data: { v: 1 } });
   });
+
+  it('enforces GET/HEAD, returns 400 on malformed URI, 404 on prototype keys, and clamps negative serverStaleTime', async () => {
+    const negStaleLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'negStalePubLoader',
+      scope: 'public',
+      serverStaleTime: -5000,
+    });
+
+    const postRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/negStalePubLoader', { method: 'POST' }),
+      { loaders: { negStalePubLoader: negStaleLoader } },
+    );
+    expect(postRes.status).toBe(405);
+
+    const malformedRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/%E0%A4%A'),
+      { loaders: { negStalePubLoader: negStaleLoader } },
+    );
+    expect(malformedRes.status).toBe(400);
+
+    const protoRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/toString'),
+      { loaders: { negStalePubLoader: negStaleLoader } },
+    );
+    expect(protoRes.status).toBe(404);
+
+    const headRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/negStalePubLoader', { method: 'HEAD' }),
+      { loaders: { negStalePubLoader: negStaleLoader } },
+    );
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get('Cache-Control')).toBe('public, max-age=0, s-maxage=0');
+    expect(await headRes.text()).toBe('');
+  });
+
+  it('treats thrown control envelopes as non-cacheable control responses', async () => {
+    const cache = createServerMemoryCache();
+    const thrownRedirectLoader = serverLoader(
+      async () => {
+        throw { $type: 'redirect', location: '/moved', status: 302 };
+      },
+      {
+        id: 'thrownRedirectPubLoader',
+        scope: 'public',
+        serverStaleTime: 60_000,
+      },
+    );
+
+    const res = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/thrownRedirectPubLoader?args={}'),
+      { loaders: { thrownRedirectPubLoader: thrownRedirectLoader }, memoryCache: cache },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await res.json()).toMatchObject({
+      data: { $type: 'redirect', location: '/moved', status: 302 },
+      serverStaleTime: 0,
+    });
+    expect(await cache.get('thrownRedirectPubLoader:{}')).toBeNull();
+  });
 });

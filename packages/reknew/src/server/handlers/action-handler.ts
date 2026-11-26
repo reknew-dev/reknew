@@ -1,4 +1,8 @@
-import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
+import {
+  assertJsonSerializable,
+  canonicalJson,
+  normalizeLoaderData,
+} from '../../runtime/cache/canonical-json';
 import type {
   DebugActionLogEvent,
   DebugLoaderLogEntry,
@@ -63,13 +67,18 @@ export async function handleAction(
   }
 
   const url = new URL(request.url);
-  const match = url.pathname.match(/\/action\/([^/?#]+)/);
+  const match = url.pathname.match(/\/action\/([^/?#]+)$/);
   if (!match?.[1]) {
     return new Response('Not Found', { status: 404 });
   }
 
-  const actionId = match[1];
-  const action = options.actions[actionId];
+  let actionId: string;
+  try {
+    actionId = decodeURIComponent(match[1]);
+  } catch {
+    return new Response('Invalid URI encoding', { status: 400 });
+  }
+  const action = Object.hasOwn(options.actions, actionId) ? options.actions[actionId] : undefined;
   if (!action) {
     return new Response('Action not found', { status: 404 });
   }
@@ -103,6 +112,20 @@ export async function handleAction(
     });
   }
 
+  if (payload.activeLoaders) {
+    for (const active of payload.activeLoaders) {
+      if (
+        !active ||
+        typeof active !== 'object' ||
+        Array.isArray(active) ||
+        typeof active.loaderId !== 'string' ||
+        active.loaderId.length === 0
+      ) {
+        return new Response('Invalid activeLoaders item', { status: 400 });
+      }
+    }
+  }
+
   let validatedActionArgs = payload.args;
   if (action.schema) {
     try {
@@ -123,6 +146,9 @@ export async function handleAction(
   const actionStartTime = performance.now();
   const actionResult = await runWithRequestContext(ctx, () => action(validatedActionArgs));
   const actionDurationMs = performance.now() - actionStartTime;
+  if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
+    assertJsonSerializable(actionResult, 'actionResult');
+  }
 
   const invalidatedTags = Array.from(ctx.invalidatedTags);
 
@@ -164,11 +190,16 @@ export async function handleAction(
       tags: string[];
     }> = [];
 
-    const scheduleTask = (loader: AnyServerLoader, loaderArgs: unknown, tags: string[]): void => {
+    const scheduleTask = (
+      loader: AnyServerLoader,
+      loaderArgs: unknown,
+      tags: string[],
+      rawArgs: unknown = loaderArgs,
+    ): void => {
       if (matchedTasks.length >= 10) {
         return;
       }
-      const key = `${loader.id}:${canonicalJson(loaderArgs)}`;
+      const key = `${loader.id}:${canonicalJson(rawArgs)}`;
       if (scheduledKeys.has(key)) {
         return;
       }
@@ -249,7 +280,9 @@ export async function handleAction(
 
     if (payload.activeLoaders && payload.activeLoaders.length > 0) {
       for (const active of payload.activeLoaders) {
-        const loader: AnyServerLoader | undefined = options.loaders[active.loaderId];
+        const loader: AnyServerLoader | undefined = Object.hasOwn(options.loaders, active.loaderId)
+          ? options.loaders[active.loaderId]
+          : undefined;
         if (!loader) {
           continue;
         }
@@ -273,7 +306,7 @@ export async function handleAction(
         }
 
         if (tags.some((tag: string) => tagSet.has(tag))) {
-          scheduleTask(loader, loaderArgs, tags);
+          scheduleTask(loader, loaderArgs, tags, active.args);
         }
       }
     }

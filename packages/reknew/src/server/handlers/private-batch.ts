@@ -100,7 +100,9 @@ export async function handlePrivateBatch(
       }
 
       const responseKey = `${item.loaderId}:${canonicalJson(item.args)}`;
-      const loader = options.loaders[item.loaderId];
+      const loader = Object.hasOwn(options.loaders, item.loaderId)
+        ? options.loaders[item.loaderId]
+        : undefined;
       if (!loader) {
         return;
       }
@@ -135,12 +137,20 @@ export async function handlePrivateBatch(
         const etag = generateWeakEtag(canonicalJson(data));
         const tags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
 
-        if (item.etag && matchesIfNoneMatch(item.etag, etag)) {
+        if (
+          typeof item.etag === 'string' &&
+          item.etag.length > 0 &&
+          matchesIfNoneMatch(item.etag, etag)
+        ) {
           notModified.push(responseKey);
         } else {
           updated[responseKey] = { data, etag, tags };
         }
       } catch (err) {
+        if (isControlEnvelope(err)) {
+          updated[responseKey] = { data: normalizeLoaderData(err), etag: '', tags: [] };
+          return;
+        }
         errors[responseKey] = {
           message: err instanceof Error ? err.message : String(err),
         };

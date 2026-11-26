@@ -37,6 +37,10 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   const entries = new Map<CacheKey, InternalEntry>();
   const tagToKeys = new Map<string, Set<CacheKey>>();
   const inFlightMap = new Map<CacheKey, Promise<ServerCacheEntry>>();
+  const deletedKeySeq = new Map<CacheKey, number>();
+  const invalidatedTagSeq = new Map<string, number>();
+  let mutationSeq = 0;
+  let clearSeq = 0;
   let totalBytes = 0;
 
   function removeKeyFromTags(key: CacheKey, tags: string[]): void {
@@ -81,9 +85,19 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   function setMemoryEntry(key: CacheKey, entry: ServerCacheEntry): void {
-    deleteMemoryEntry(key);
+    const now = Date.now();
+    if (entry.ttlMs <= 0 || now >= entry.createdAt + entry.ttlMs) {
+      deleteMemoryEntry(key);
+      return;
+    }
 
     const byteSize = estimateByteSize(entry);
+    if (byteSize > maxBytes) {
+      deleteMemoryEntry(key);
+      return;
+    }
+
+    deleteMemoryEntry(key);
 
     while (entries.size > 0 && totalBytes + byteSize > maxBytes) {
       evictOldest();
@@ -111,13 +125,20 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     }
 
     if (storeAdapter) {
+      const startSeq = mutationSeq;
+      const startClearSeq = clearSeq;
+      const startDelSeq = deletedKeySeq.get(key) ?? 0;
       const adapterEntry = await storeAdapter.get(key);
       if (adapterEntry) {
         if (now < adapterEntry.createdAt + adapterEntry.ttlMs) {
-          if (useLocalCache) {
+          const isStaleByMutation =
+            clearSeq !== startClearSeq ||
+            (deletedKeySeq.get(key) ?? 0) > startDelSeq ||
+            adapterEntry.tags.some((t) => (invalidatedTagSeq.get(t) ?? 0) > startSeq);
+          if (useLocalCache && !isStaleByMutation) {
             setMemoryEntry(key, adapterEntry);
           }
-          return adapterEntry;
+          return isStaleByMutation ? null : adapterEntry;
         }
       }
     }
@@ -126,6 +147,7 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   async function set(key: CacheKey, entry: ServerCacheEntry): Promise<void> {
+    mutationSeq += 1;
     if (useLocalCache) {
       setMemoryEntry(key, entry);
     }
@@ -135,6 +157,9 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   async function remove(key: CacheKey): Promise<void> {
+    mutationSeq += 1;
+    deletedKeySeq.set(key, mutationSeq);
+    inFlightMap.delete(key);
     if (useLocalCache) {
       deleteMemoryEntry(key);
     }
@@ -144,6 +169,14 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   async function invalidateTags(tags: string[]): Promise<void> {
+    mutationSeq += 1;
+    for (const tag of tags) {
+      invalidatedTagSeq.set(tag, mutationSeq);
+    }
+    if (tags.length > 0) {
+      inFlightMap.clear();
+    }
+
     if (useLocalCache) {
       const keysToDelete = new Set<CacheKey>();
       for (const tag of tags) {
@@ -174,6 +207,10 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
       return inFlight;
     }
 
+    const startSeq = mutationSeq;
+    const startClearSeq = clearSeq;
+    const startDelSeq = deletedKeySeq.get(key) ?? 0;
+
     let promise!: Promise<ServerCacheEntry>;
     promise = (async () => {
       try {
@@ -182,7 +219,13 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
           return cached;
         }
         const result = await compute();
-        await set(key, result);
+        const isStale =
+          clearSeq !== startClearSeq ||
+          (deletedKeySeq.get(key) ?? 0) > startDelSeq ||
+          result.tags.some((t) => (invalidatedTagSeq.get(t) ?? 0) > startSeq);
+        if (!isStale) {
+          await set(key, result);
+        }
         return result;
       } finally {
         if (inFlightMap.get(key) === promise) {
@@ -204,6 +247,8 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   async function clear(): Promise<void> {
+    mutationSeq += 1;
+    clearSeq += 1;
     entries.clear();
     tagToKeys.clear();
     inFlightMap.clear();

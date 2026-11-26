@@ -227,4 +227,17 @@ describe('serverLoader, serverAction, and server control helpers', () => {
     expect(getServerLoaderById('regLoader')).toBe(loader);
     expect(getServerActionById('regAction')).toBe(action);
   });
+
+  it('records loader id and canonicalized args when invalidate is called with a ServerLoader', async () => {
+    const ctx = createRequestContext({ currentScope: 'private' });
+    const targetLoader = serverLoader(async (args: { id: string }) => args.id, {
+      id: 'invalidateTargetLoader',
+      scope: 'public',
+    });
+
+    await runWithRequestContext(ctx, async () => {
+      invalidate(targetLoader, { id: '42' });
+      expect(ctx.invalidatedTags.has('invalidateTargetLoader:{"id":"42"}')).toBe(true);
+    });
+  });
 });

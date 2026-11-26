@@ -1,5 +1,14 @@
 import { safeJsonSerialize } from '../../runtime/cache/canonical-json';
 
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 /**
  * Generates a cryptographically secure 16-byte random base64 string for CSP.
  */
@@ -37,8 +46,9 @@ export interface EarlyHeadOptions {
  * Generates initial HTML chunk up to the root container.
  */
 export function generateEarlyHeadHtml(options: EarlyHeadOptions): string {
-  const lang = options.lang ?? 'en';
-  const rootId = options.rootId ?? 'root';
+  const lang = escapeHtmlAttr(options.lang ?? 'en');
+  const rootId = escapeHtmlAttr(options.rootId ?? 'root');
+  const nonce = escapeHtmlAttr(options.nonce);
   const head = options.headHtml ? `\n  ${options.headHtml}` : '';
 
   return `<!DOCTYPE html>
@@ -46,7 +56,7 @@ export function generateEarlyHeadHtml(options: EarlyHeadOptions): string {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <script nonce="${options.nonce}">
+  <script nonce="${nonce}">
     window.__REKNEW_Q__ = [];
     window.__REKNEW_PUSH__ = function(k, v) { window.__REKNEW_Q__.push([k, v]); };
   </script>${head}
@@ -73,5 +83,5 @@ export function generateClosingHtml(options: ClosingHtmlOptions): string {
  * Generates a streaming push script chunk for runtime DataCache updates.
  */
 export function generatePushScript(nonce: string, key: string, data: unknown): string {
-  return `<script nonce="${nonce}">window.__REKNEW_PUSH__(${safeJsonSerialize(key)}, ${safeJsonSerialize(data)});</script>`;
+  return `<script nonce="${escapeHtmlAttr(nonce)}">window.__REKNEW_PUSH__(${safeJsonSerialize(key)}, ${safeJsonSerialize(data)});</script>`;
 }

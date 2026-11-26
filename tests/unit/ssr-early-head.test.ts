@@ -78,4 +78,17 @@ describe('Early head generation and CSP nonce', () => {
     expect(script).toContain('\\u003c/script\\u003e');
     expect(script).toContain('window.__REKNEW_PUSH__(');
   });
+
+  it('escapes HTML attribute characters in lang, rootId, and nonce', () => {
+    const html = generateEarlyHeadHtml({
+      nonce: 'n"><script>alert(1)</script>',
+      lang: 'en" onload="alert(1)',
+      rootId: 'app"><img src=x onerror=alert(1)>',
+    });
+
+    expect(html).not.toContain('onload="alert(1)"');
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(html).not.toContain('<img src=x');
+    expect(html).toContain('&quot;');
+  });
 });

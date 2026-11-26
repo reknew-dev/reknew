@@ -88,15 +88,19 @@ export function invalidate(target: unknown, args?: unknown): void {
 
   if (typeof target === 'string') {
     ctx.invalidatedTags.add(target);
+  } else if (
+    (typeof target === 'object' || typeof target === 'function') &&
+    target !== null &&
+    'id' in target
+  ) {
+    const loader = target as { id: string };
+    const key = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
+    ctx.invalidatedTags.add(key);
   } else if (typeof target === 'function') {
     const tag = (target as (a?: unknown) => unknown)(args);
     if (typeof tag === 'string') {
       ctx.invalidatedTags.add(tag);
     }
-  } else if (target && typeof target === 'object' && 'id' in target) {
-    const loader = target as { id: string };
-    const key = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-    ctx.invalidatedTags.add(key);
   }
 }
 
@@ -170,15 +174,16 @@ export function serverLoader<TArgs, TData>(
     enumerable: true,
   });
 
+  const clientProxy = __createLoaderProxy<TArgs, TData>(id, {
+    scope,
+    staleTime: options.staleTime ?? 0,
+    gcTime: options.gcTime ?? 300000,
+    revalidateOnFocus: options.revalidateOnFocus ?? true,
+  });
+
   Object.defineProperty(loaderFn, 'read', {
     value: (args: TArgs): TData => {
-      const proxy = __createLoaderProxy<TArgs, TData>(id, {
-        scope,
-        staleTime: options.staleTime ?? 0,
-        gcTime: options.gcTime ?? 300000,
-        revalidateOnFocus: options.revalidateOnFocus ?? true,
-      });
-      return proxy.read(args);
+      return clientProxy.read(args);
     },
     writable: false,
     enumerable: true,

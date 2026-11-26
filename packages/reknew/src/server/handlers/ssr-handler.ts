@@ -33,6 +33,23 @@ import {
   generatePushScript,
 } from './early-head';
 
+function createNonceSentinel(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if (byte !== undefined) {
+      hex += byte.toString(16).padStart(2, '0');
+    }
+  }
+  return `__REKNEW_NONCE__${hex}__`;
+}
+
+function replaceNonceSentinelAttributes(html: string, nonce: string): string {
+  return html.replace(/nonce="__REKNEW_NONCE__(?:[0-9a-f]{32}__)?"/g, `nonce="${nonce}"`);
+}
+
 export interface SsrHandlerOptions {
   manifest: RouteManifest;
   buildId?: string;
@@ -340,7 +357,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const reqNonce = generateCspNonce();
       const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
-      const html = cached.jsonPayload.replaceAll('__REKNEW_NONCE__', reqNonce);
+      const html = replaceNonceSentinelAttributes(cached.jsonPayload, reqNonce);
 
       const headers = new Headers();
       headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -558,7 +575,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         });
       }
 
-      const placeholderNonce = '__REKNEW_NONCE__';
+      const placeholderNonce = createNonceSentinel();
       const shellAppTree = React.createElement(
         DataCacheProvider,
         { cache: shellDataCache },
@@ -621,7 +638,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
     const reqNonce = generateCspNonce();
     const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
-    const instantiatedShell = shellTemplate.replaceAll('__REKNEW_NONCE__', reqNonce);
+    const instantiatedShell = replaceNonceSentinelAttributes(shellTemplate, reqNonce);
 
     const bodyCloseIndex = instantiatedShell.lastIndexOf('</body>');
     const shellPrefix =
@@ -1066,32 +1083,44 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         reactHtml += decoder.decode();
 
         const fullHtml = earlyHeadHtml + reactHtml + closingHtml;
-        const htmlTemplate = fullHtml.replaceAll(nonce, '__REKNEW_NONCE__');
-        const etag = generateWeakEtag(htmlTemplate);
-
-        await options.serverMemoryCache.set(cacheKey, {
-          jsonPayload: htmlTemplate,
-          etag,
-          tags: combinedTags,
-          createdAt: Date.now(),
-          ttlMs: minServerStaleTime,
-        });
+        const executedDuringRender = requestContext.getExecutedLoaders?.() ?? [];
+        const hasUnhoistedNonPublicOrUntracked = executedDuringRender.some(
+          (item) => item.isUnhoisted && (item.scope === 'private' || item.scope === 'public'),
+        );
+        const effectiveIsPurePublic = isPurePublic && !hasUnhoistedNonPublicOrUntracked;
 
         const headers = new Headers();
         headers.set('Content-Type', 'text/html; charset=utf-8');
         headers.set('Content-Security-Policy', csp);
-        headers.set('ETag', etag);
-        headers.set(
-          'Cache-Control',
-          `public, max-age=0, s-maxage=${Math.max(0, Math.round(minServerStaleTime / 1000))}, stale-while-revalidate=60`,
-        );
-        if (combinedTags.length > 0) {
-          headers.set('Cache-Tag', combinedTags.join(', '));
-        }
 
-        const ifNoneMatch = request.headers.get('if-none-match');
-        if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
-          return new Response(null, { status: 304, headers });
+        if (effectiveIsPurePublic) {
+          const nonceSentinel = createNonceSentinel();
+          const htmlTemplate = fullHtml.replaceAll(`nonce="${nonce}"`, `nonce="${nonceSentinel}"`);
+          const etag = generateWeakEtag(htmlTemplate);
+
+          await options.serverMemoryCache.set(cacheKey, {
+            jsonPayload: htmlTemplate,
+            etag,
+            tags: combinedTags,
+            createdAt: Date.now(),
+            ttlMs: minServerStaleTime,
+          });
+
+          headers.set('ETag', etag);
+          headers.set(
+            'Cache-Control',
+            `public, max-age=0, s-maxage=${Math.max(0, Math.round(minServerStaleTime / 1000))}, stale-while-revalidate=60`,
+          );
+          if (combinedTags.length > 0) {
+            headers.set('Cache-Tag', combinedTags.join(', '));
+          }
+
+          const ifNoneMatch = request.headers.get('if-none-match');
+          if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
+            return new Response(null, { status: 304, headers });
+          }
+        } else {
+          headers.set('Cache-Control', 'private, no-store, no-cache');
         }
 
         if (request.method === 'HEAD') {
@@ -1120,11 +1149,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         const totalDurationMs = performance.now() - ssrStartTime;
         emitDebugLog({
           kind: 'ssr',
-          mode: 'STATIC',
+          mode: effectiveIsPurePublic ? 'STATIC' : 'DYNAMIC',
           path: url.pathname,
-          status: 'MISS',
+          status: effectiveIsPurePublic ? 'MISS' : undefined,
           durationMs: totalDurationMs,
-          ttlSeconds: Math.max(0, Math.round(minServerStaleTime / 1000)),
+          ttlSeconds: effectiveIsPurePublic
+            ? Math.max(0, Math.round(minServerStaleTime / 1000))
+            : undefined,
           loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
         });
 

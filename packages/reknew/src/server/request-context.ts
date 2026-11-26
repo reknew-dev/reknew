@@ -230,14 +230,22 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
       return existing as Promise<T>;
     }
     const start = performance.now();
-    const promise = executor().then((val) => {
-      const dur = performance.now() - start;
-      const rec = executedLoaders.get(key);
-      if (rec) {
-        rec.durationMs = dur;
-      }
-      return val;
-    });
+    const promise = executor().then(
+      (val) => {
+        const dur = performance.now() - start;
+        const rec = executedLoaders.get(key);
+        if (rec) {
+          rec.durationMs = dur;
+        }
+        return val;
+      },
+      (err) => {
+        if (loaderCache.get(key) === promise) {
+          loaderCache.delete(key);
+        }
+        throw err;
+      },
+    );
     loaderCache.set(key, promise);
     return promise;
   }

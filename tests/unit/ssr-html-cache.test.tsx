@@ -8,6 +8,20 @@ import type { RouteManifest } from '../../packages/reknew/src/types';
 
 const ArticleTag = createTag((id: string) => `article:${id}`);
 
+const secretUserUnhoistedLoader = serverLoader(async () => ({ email: 'secret@example.com' }), {
+  id: 'privUserUnhoistedTest',
+  scope: 'private',
+});
+
+function PageWithUnhoistedPrivateLoader() {
+  const secret = secretUserUnhoistedLoader.read({});
+  return <div>User: {secret.email}</div>;
+}
+
+function LiteralNoncePage() {
+  return <div>Docs mention __REKNEW_NONCE__ literal</div>;
+}
+
 function PublicArticlePage({ id }: { id: string }) {
   return (
     <div>
@@ -417,5 +431,83 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(res2.status).toBe(200);
     const html2 = await res2.text();
     expect(html2).toContain('About Reknew');
+  });
+
+  it('does not cache HTML or emit public Cache-Control when an unhoisted private loader executes', async () => {
+    const memoryCache = createServerMemoryCache();
+    const publicInfoLoader = serverLoader(async () => ({ title: 'Public Info' }), {
+      id: 'pubInfoUnhoistedTest',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'mixedUnhoistedRoute',
+          pattern: '/mixed-unhoisted',
+          loaders: [publicInfoLoader],
+          component: PageWithUnhoistedPrivateLoader as React.ComponentType<Record<string, unknown>>,
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/mixed-unhoisted') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/mixed-unhoisted'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('secret@example.com');
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store, no-cache');
+    expect(await memoryCache.get('html:/mixed-unhoisted')).toBeNull();
+  });
+
+  it('preserves literal __REKNEW_NONCE__ text in rendered HTML content when caching and replaying', async () => {
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'literalNonceRoute',
+          pattern: '/literal-nonce',
+          component: LiteralNoncePage as React.ComponentType<Record<string, unknown>>,
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/literal-nonce') {
+          const route = this.routes[0];
+          if (route) {
+            return { ...route, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/literal-nonce'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res1.status).toBe(200);
+    const html1 = await res1.text();
+    expect(html1).toContain('Docs mention __REKNEW_NONCE__ literal');
+
+    const res2 = await handleSsr(new Request('https://example.com/literal-nonce'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res2.status).toBe(200);
+    const html2 = await res2.text();
+    expect(html2).toContain('Docs mention __REKNEW_NONCE__ literal');
   });
 });

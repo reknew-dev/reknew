@@ -20,7 +20,7 @@ function isControlEnvelope(value: unknown): boolean {
     return false;
   }
   const envelopeType = (value as Record<string, unknown>).$type;
-  return envelopeType === 'redirect' || envelopeType === 'notFound';
+  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
 }
 
 function resolveCachedEntryState(cached: ServerCacheEntry): {
@@ -39,15 +39,18 @@ function resolveCachedEntryState(cached: ServerCacheEntry): {
   let parsedData: unknown;
   let adjustedPayload = cached.jsonPayload;
   try {
-    const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
-    parsedData = parsed.data;
-    if (!isControlEnvelope(parsedData)) {
-      adjustedPayload = JSON.stringify({
-        ...parsed,
-        etag: typeof parsed.etag === 'string' ? parsed.etag : cached.etag,
-        tags: Array.isArray(parsed.tags) ? parsed.tags : cached.tags,
-        serverStaleTime: remainingTtlMs,
-      });
+    const parsedRaw = JSON.parse(cached.jsonPayload);
+    if (typeof parsedRaw === 'object' && parsedRaw !== null && !Array.isArray(parsedRaw)) {
+      const parsed = parsedRaw as Record<string, unknown>;
+      parsedData = parsed.data;
+      if (!isControlEnvelope(parsedData)) {
+        adjustedPayload = JSON.stringify({
+          ...parsed,
+          etag: typeof parsed.etag === 'string' ? parsed.etag : cached.etag,
+          tags: Array.isArray(parsed.tags) ? parsed.tags : cached.tags,
+          serverStaleTime: remainingTtlMs,
+        });
+      }
     }
   } catch {
     parsedData = undefined;
@@ -77,13 +80,22 @@ export async function handlePublicLoader(
   request: Request,
   options: PublicLoaderHandlerOptions,
 ): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', { status: 405 });
+  }
+
   const url = new URL(request.url);
-  const match = url.pathname.match(/\/loader\/([^/?#]+)/);
+  const match = url.pathname.match(/\/loader\/([^/?#]+)$/);
   if (!match?.[1]) {
     return new Response('Not Found', { status: 404 });
   }
 
-  const loaderId = match[1];
+  let loaderId: string;
+  try {
+    loaderId = decodeURIComponent(match[1]);
+  } catch {
+    return new Response('Invalid URI encoding', { status: 400 });
+  }
 
   if (options.preventCrossSite && request.headers.get('sec-fetch-site') === 'cross-site') {
     return new Response('Forbidden: cross-site request', { status: 403 });
@@ -111,7 +123,7 @@ export async function handlePublicLoader(
     }
   }
 
-  const loader = options.loaders[loaderId];
+  const loader = Object.hasOwn(options.loaders, loaderId) ? options.loaders[loaderId] : undefined;
   if (!loader) {
     return new Response('Loader not found', { status: 404 });
   }
@@ -132,8 +144,8 @@ export async function handlePublicLoader(
     }
   }
 
-  const serverStaleTime = loader.options.serverStaleTime ?? 300_000;
-  const sMaxAge = Math.max(0, Math.floor(serverStaleTime / 1000));
+  const serverStaleTime = Math.max(0, loader.options.serverStaleTime ?? 300_000);
+  const sMaxAge = Math.floor(serverStaleTime / 1000);
   const ifNoneMatch = request.headers.get('if-none-match');
   const rev = url.searchParams.get('rev');
 
@@ -187,7 +199,7 @@ export async function handlePublicLoader(
           headers: buildHeaders(resolved.etag, resolved.ageSeconds),
         });
       }
-      return new Response(resolved.jsonPayload, {
+      return new Response(request.method === 'HEAD' ? null : resolved.jsonPayload, {
         status: 200,
         headers: buildHeaders(resolved.etag, resolved.ageSeconds, resolved.isControl),
       });
@@ -200,7 +212,16 @@ export async function handlePublicLoader(
   });
 
   const compute = async () => {
-    const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
+    let rawData: unknown;
+    try {
+      rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
+    } catch (err) {
+      if (isControlEnvelope(err)) {
+        rawData = err;
+      } else {
+        throw err;
+      }
+    }
     const data = normalizeLoaderData(rawData);
     const isControl = isControlEnvelope(data);
     const evaluatedTags = loader.options.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
@@ -287,7 +308,7 @@ export async function handlePublicLoader(
     });
   }
 
-  return new Response(entryData.jsonPayload, {
+  return new Response(request.method === 'HEAD' ? null : entryData.jsonPayload, {
     status: 200,
     headers: buildHeaders(entryData.etag, ageSeconds, entryData.isControl),
   });

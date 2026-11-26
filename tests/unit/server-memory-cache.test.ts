@@ -337,4 +337,75 @@ describe('ServerMemoryCache and stampede coalescing', () => {
     expect(newB.etag).toBe('W/"new"');
     expect(newCompute).toHaveBeenCalledTimes(1);
   });
+
+  it('guards in-flight fetchOrSet against delete and invalidateTags races and rejects invalid/oversized entries', async () => {
+    const cache = createServerMemoryCache({ maxMemoryBytes: 120 });
+
+    let resolveStale: ((entry: ServerCacheEntry) => void) | undefined;
+    const stalePromise = cache.fetchOrSet(
+      'race:delete',
+      () =>
+        new Promise<ServerCacheEntry>((resolve) => {
+          resolveStale = resolve;
+        }),
+    );
+
+    await cache.delete('race:delete');
+    resolveStale?.({
+      jsonPayload: JSON.stringify({ v: 'stale' }),
+      etag: 'W/"stale"',
+      tags: ['tag:a'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await stalePromise;
+    expect(await cache.get('race:delete')).toBeNull();
+
+    let resolveTagStale: ((entry: ServerCacheEntry) => void) | undefined;
+    const tagPromise = cache.fetchOrSet(
+      'race:tag',
+      () =>
+        new Promise<ServerCacheEntry>((resolve) => {
+          resolveTagStale = resolve;
+        }),
+    );
+
+    await cache.invalidateTags(['tag:b']);
+    resolveTagStale?.({
+      jsonPayload: JSON.stringify({ v: 'tag-stale' }),
+      etag: 'W/"tag-stale"',
+      tags: ['tag:b'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await tagPromise;
+    expect(await cache.get('race:tag')).toBeNull();
+
+    await cache.set('valid:small', {
+      jsonPayload: '{"ok":true}',
+      etag: 'W/"1"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    await cache.set('invalid:ttl', {
+      jsonPayload: '{"ok":false}',
+      etag: 'W/"2"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 0,
+    });
+    await cache.set('oversized:entry', {
+      jsonPayload: JSON.stringify({ data: 'x'.repeat(300) }),
+      etag: 'W/"big"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    expect(await cache.get('invalid:ttl')).toBeNull();
+    expect(await cache.get('oversized:entry')).toBeNull();
+    expect(await cache.get('valid:small')).not.toBeNull();
+  });
 });
