@@ -1359,7 +1359,7 @@ export default {
 
       if (isSsr) {
         if (code.includes('serverLoader') || code.includes('serverAction')) {
-          const result = transformServerCode(code, { id, ssr: true });
+          const result = transformServerCode(code, { id, ssr: true, projectRoot });
           if (result.code === code) {
             return null;
           }
@@ -1372,7 +1372,7 @@ export default {
       }
 
       if (code.includes('serverLoader') || code.includes('serverAction')) {
-        const result = transformServerCode(code, { id, ssr: false });
+        const result = transformServerCode(code, { id, ssr: false, projectRoot });
         return {
           code: result.code,
           map: result.map,

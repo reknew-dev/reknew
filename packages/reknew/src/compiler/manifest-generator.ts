@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { canonicalJson } from '../runtime/cache/canonical-json';
 import { xxHash64 } from '../server/etag';
-import { parseModuleAst } from './ast-transform';
+import { normalizeHashFileId, parseModuleAst } from './ast-transform';
 import { collectTopLevelConsts, extractLoaderMeta } from './loader-meta-ast';
 
 export interface RouteRecord {
@@ -340,6 +340,7 @@ function findLocalServerLoaderMeta(
   ast: any,
   localVarName: string,
   targetFile: string,
+  projectRoot?: string,
 ): ResolvedLoaderMetadata | null {
   const topLevelConsts = collectTopLevelConsts(ast);
   const serverLoaderNames = new Set<string>(['serverLoader']);
@@ -389,8 +390,8 @@ function findLocalServerLoaderMeta(
           if (isServerLoaderCall) {
             const secondArg = init.arguments[1];
             const extracted = extractLoaderMeta(secondArg, topLevelConsts);
-            const cleanPath = (targetFile.split('?')[0] ?? targetFile).replace(/\\/g, '/');
-            const deterministicHash = xxHash64(`${cleanPath}:${localVarName}`).slice(0, 8);
+            const hashFileId = normalizeHashFileId(targetFile, projectRoot);
+            const deterministicHash = xxHash64(`${hashFileId}:${localVarName}`).slice(0, 8);
             const loaderId = extracted.id ?? `loader_${localVarName}_${deterministicHash}`;
 
             return {
@@ -441,7 +442,7 @@ export function resolveExportedLoaderMetadata(
   for (const stmt of ast.program.body) {
     if (stmt.type === 'ExportNamedDeclaration') {
       if (stmt.declaration?.type === 'VariableDeclaration') {
-        const directMeta = findLocalServerLoaderMeta(ast, exportName, targetFile);
+        const directMeta = findLocalServerLoaderMeta(ast, exportName, targetFile, projectRoot);
         if (directMeta) {
           return directMeta;
         }
@@ -452,7 +453,12 @@ export function resolveExportedLoaderMetadata(
           const expName =
             spec.exported.type === 'Identifier' ? spec.exported.name : spec.exported.value;
           if (expName === exportName && spec.local?.type === 'Identifier') {
-            const localMeta = findLocalServerLoaderMeta(ast, spec.local.name, targetFile);
+            const localMeta = findLocalServerLoaderMeta(
+              ast,
+              spec.local.name,
+              targetFile,
+              projectRoot,
+            );
             if (localMeta) {
               return localMeta;
             }
@@ -921,7 +927,7 @@ export function analyzeRouteModule(
         }
         verifiedLoaders.push(l);
       } else {
-        const meta = findLocalServerLoaderMeta(ast, l.loaderName, absFilePath);
+        const meta = findLocalServerLoaderMeta(ast, l.loaderName, absFilePath, projectRoot);
         if (meta) {
           l.loaderId = meta.loaderId;
           l.scope = meta.scope;

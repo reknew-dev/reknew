@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { transformServerCode } from '../../packages/reknew/src/compiler/ast-transform';
 import {
   generateRouteManifest,
   generateRoutesDeclaration,
@@ -407,5 +408,43 @@ export default function DocsPage() {
     expect(reqIdx).toBeGreaterThan(-1);
     expect(optIdx).toBeGreaterThan(-1);
     expect(reqIdx).toBeLessThan(optIdx);
+  });
+
+  it('produces hoistedLoader loaderId matching transformServerCode relative to projectRoot', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'posts'), { recursive: true });
+    const pageFile = join(appDir, 'posts', 'page.tsx');
+    const pageCode = [
+      "import { serverLoader } from 'reknew';",
+      "const postLoader = serverLoader(async () => ({ title: 'Hello' }), { scope: 'public' });",
+      'export default function PostsPage() {',
+      '  const post = postLoader.read({});',
+      '  return <h1>{post.title}</h1>;',
+      '}',
+    ].join('\n');
+    writeFileSync(pageFile, pageCode);
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const route = manifest.routes.find((r) => r.path === '/posts');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders).toHaveLength(1);
+
+    const transformed = transformServerCode(pageCode, {
+      id: pageFile,
+      ssr: false,
+      projectRoot: tempDir,
+    });
+    const match = transformed.code.match(/__createLoaderProxy\("(loader_postLoader_[0-9a-f]+)"/);
+    expect(match?.[1]).toBeTruthy();
+    expect(route?.hoistedLoaders[0]?.loaderId).toBe(match?.[1]);
+
+    const relTransformed = transformServerCode(pageCode, {
+      id: 'app/posts/page.tsx',
+      ssr: false,
+    });
+    const relMatch = relTransformed.code.match(
+      /__createLoaderProxy\("(loader_postLoader_[0-9a-f]+)"/,
+    );
+    expect(route?.hoistedLoaders[0]?.loaderId).toBe(relMatch?.[1]);
   });
 });

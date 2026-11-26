@@ -13,6 +13,7 @@ import {
 export interface TransformServerCodeOptions {
   id: string;
   ssr?: boolean;
+  projectRoot?: string;
 }
 
 export interface SourceMapLike {
@@ -658,6 +659,23 @@ function collectCandidateReferences(
   }
 }
 
+export function normalizeHashFileId(filePath: string, projectRoot?: string): string {
+  const cleanPosix = (filePath.split('?')[0] ?? filePath)
+    .replace(/\\/g, '/')
+    .replace(/^([A-Z]):\//, (_m, d: string) => `${d.toLowerCase()}:/`);
+  if (!projectRoot) {
+    return cleanPosix;
+  }
+  const rootPosix = projectRoot
+    .replace(/\\/g, '/')
+    .replace(/^([A-Z]):\//, (_m, d: string) => `${d.toLowerCase()}:/`)
+    .replace(/\/+$/, '');
+  if (rootPosix.length > 0 && cleanPosix.startsWith(`${rootPosix}/`)) {
+    return cleanPosix.slice(rootPosix.length + 1);
+  }
+  return cleanPosix;
+}
+
 /**
  * Transforms server module code for client builds by replacing serverLoader and serverAction with client proxies.
  */
@@ -667,6 +685,7 @@ export function transformServerCode(
 ): TransformResult {
   const isSsr = Boolean(options.ssr);
   const cleanId = (options.id.split('?')[0] ?? options.id).replace(/\\/g, '/');
+  const hashFileId = normalizeHashFileId(options.id, options.projectRoot);
   const ast = parseModuleAst(code, cleanId);
   const topLevelConsts = collectTopLevelConsts(ast);
   const { directBindings, namespaceBindings } = collectReknewBindings(ast);
@@ -686,7 +705,7 @@ export function transformServerCode(
           const deterministicId = allocateDeterministicId(
             isLoader ? 'loader' : 'action',
             varName,
-            cleanId,
+            hashFileId,
             usedIds,
           );
 
@@ -828,7 +847,7 @@ export function transformServerCode(
         );
         const extracted = extractLoaderMeta(secondArg, topLevelConsts);
         const varName = extractCallVarName(node, parent, 'loader');
-        const deterministicId = allocateDeterministicId('loader', varName, cleanId, usedIds);
+        const deterministicId = allocateDeterministicId('loader', varName, hashFileId, usedIds);
         const id = extracted.id ?? deterministicId;
         const replacement = `__createLoaderProxy(${JSON.stringify(id)}, ${JSON.stringify(extracted.meta)})`;
         s.overwrite(node.start, node.end, replacement);
@@ -846,7 +865,7 @@ export function transformServerCode(
         const props = extractObjectProperties(secondArg, topLevelConsts);
         const explicitId = typeof props.id === 'string' ? props.id : undefined;
         const varName = extractCallVarName(node, parent, 'action');
-        const deterministicId = allocateDeterministicId('action', varName, cleanId, usedIds);
+        const deterministicId = allocateDeterministicId('action', varName, hashFileId, usedIds);
         const id = explicitId ?? deterministicId;
         const replacement = `__createActionProxy(${JSON.stringify(id)})`;
         s.overwrite(node.start, node.end, replacement);
