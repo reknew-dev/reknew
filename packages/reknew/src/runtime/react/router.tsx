@@ -111,6 +111,7 @@ interface RouteErrorBoundaryProps {
   onRedirect: (location: string) => void;
   onNotFound: () => void;
   onError?: (error: unknown) => void;
+  onReset?: () => void;
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
   children: ReactNode;
@@ -156,6 +157,7 @@ class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteE
   }
 
   reset = () => {
+    this.props.onReset?.();
     this.setState({ hasError: false, error: null });
   };
 
@@ -517,6 +519,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundTriggered(true)}
           onError={() => setIsNavigating(false)}
+          onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
@@ -540,6 +543,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => {}}
           onError={() => setIsNavigating(false)}
+          onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
@@ -567,6 +571,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundTriggered(true)}
           onError={() => setIsNavigating(false)}
+          onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >

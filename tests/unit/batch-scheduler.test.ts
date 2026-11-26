@@ -107,4 +107,29 @@ describe('BatchScheduler', () => {
     expect(await p1).toEqual({ a: 1 });
     await p2Expectation;
   });
+
+  it('splits batches before serialized JSON payload exceeds 64KB', async () => {
+    vi.useFakeTimers();
+    const fetcher = vi
+      .fn()
+      .mockImplementation(async (items: Array<{ loaderId: string; args: unknown }>) => {
+        const updated: Record<string, { data: unknown }> = {};
+        for (const item of items) {
+          updated[`${item.loaderId}:${JSON.stringify(item.args)}`] = { data: { ok: true } };
+        }
+        return { updated, notModified: [], errors: {} };
+      });
+
+    const scheduler = createBatchScheduler(fetcher, { delayMs: 4, maxBatchSize: 25 });
+    const bigPayload = 'x'.repeat(25_000);
+
+    const p1 = scheduler.schedule({ loaderId: 'bigA', args: { pad: bigPayload } });
+    const p2 = scheduler.schedule({ loaderId: 'bigB', args: { pad: bigPayload } });
+    const p3 = scheduler.schedule({ loaderId: 'bigC', args: { pad: bigPayload } });
+
+    vi.advanceTimersByTime(4);
+    await Promise.all([p1, p2, p3]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
 });

@@ -17,6 +17,7 @@ export interface CacheSnapshot<TData = unknown> {
   readonly data: TData | undefined;
   readonly error: Error | undefined;
   readonly revision: number;
+  readonly resolvedThenable?: Promise<TData>;
 }
 
 export interface CacheEntry<TData = unknown> {
@@ -297,7 +298,9 @@ export interface DataCache extends CacheClient {
     >,
     invalidatedTags: string[],
     rev?: string,
+    clearAllOverlays?: boolean,
   ): void;
+  clearErrorEntries?(keyPrefix?: string): void;
   addRevisionToken(token: string, tags: string[], expireAt?: number): void;
   getRevisionTokenForTags(tags: string[]): string | undefined;
   touchEntry(key: CacheKey, serverRemainingTtlMs?: number): void;

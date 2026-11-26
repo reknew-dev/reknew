@@ -39,8 +39,26 @@ export function createBatchScheduler(
     queue = [];
 
     const chunks: QueuedItem[][] = [];
-    for (let i = 0; i < currentQueue.length; i += maxBatchSize) {
-      chunks.push(currentQueue.slice(i, i + maxBatchSize));
+    const maxBatchBytes = 65_536;
+    const encoder = new TextEncoder();
+    let currentChunk: QueuedItem[] = [];
+    let currentBytes = 16;
+
+    for (const entry of currentQueue) {
+      const itemBytes = encoder.encode(JSON.stringify(entry.item)).length + 2;
+      if (
+        currentChunk.length > 0 &&
+        (currentChunk.length >= maxBatchSize || currentBytes + itemBytes > maxBatchBytes)
+      ) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentBytes = 16;
+      }
+      currentChunk.push(entry);
+      currentBytes += itemBytes;
+    }
+    if (currentChunk.length > 0) {
+      chunks.push(currentChunk);
     }
 
     await Promise.all(

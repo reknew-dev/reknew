@@ -738,4 +738,160 @@ describe('DataCache core store', () => {
     expect(subListener).not.toHaveBeenCalled();
     expect(cache.getSnapshot('privCart:{}').status).toBe('resolved');
   });
+
+  it('clears private inFlightPromises and activeRevTokens on clearPrivateCache, and discards out-of-order private-batch responses', async () => {
+    vi.useRealTimers();
+    const cache = createDataCache({
+      fetcher: () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve({ status: 200, data: { stale: true } }), 40);
+        }),
+    });
+    cache.setUserScope('user_a');
+    cache.addRevisionToken('rev_secret', ['tag:1'], Date.now() + 10_000);
+
+    const loader: LoaderClientProxy<Record<string, never>, { stale: boolean }> = {
+      id: 'privInflightLogoutLoader',
+      options: { scope: 'private', staleTime: 0, gcTime: 60_000 },
+      read: () => ({ stale: false }),
+    };
+
+    const p = cache.getOrCreatePromise(loader, {}, 'privInflightLogoutLoader:{}');
+    cache.clearPrivateCache('guest');
+    await expect(p).rejects.toThrow();
+    expect(cache.getRevisionTokenForTags(['tag:1'])).toBeUndefined();
+
+    const originalFetch = globalThis.fetch;
+    let callIdx = 0;
+    let resolveFirst: ((res: Response) => void) | undefined;
+    globalThis.fetch = vi.fn(() => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            userScope: 'user_b',
+            notModified: [],
+            updated: { 'bLoader:{}': { data: { b: 2 }, etag: 'W/"b"', tags: [] } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      const batchCache = createDataCache();
+      batchCache.setUserScope('user_a');
+      const scheduler = batchCache.getBatchScheduler?.();
+      expect(scheduler).toBeDefined();
+      if (!scheduler) {
+        throw new Error('Expected batch scheduler');
+      }
+      const firstBatch = scheduler.scheduleDetailed({ loaderId: 'aLoader', args: {} });
+      void scheduler.flush();
+
+      const secondBatch = scheduler.scheduleDetailed({ loaderId: 'bLoader', args: {} });
+      await scheduler.flush();
+      expect(await secondBatch).toMatchObject({ status: 200, data: { b: 2 } });
+
+      resolveFirst?.(
+        new Response(
+          JSON.stringify({
+            userScope: 'user_a',
+            notModified: [],
+            updated: { 'aLoader:{}': { data: { a: 1 }, etag: 'W/"a"', tags: [] } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      const firstResult = await firstBatch;
+      expect(firstResult.status).toBe(404);
+      expect(batchCache.getUserScope()).toBe('user_b');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('protects newer applyActionSuccess from delayed GET, refetches unconditionally on 304 after eviction, handles colon loaderIds, defaults setData to private, and keeps pending when applyOptimistic returns undefined', async () => {
+    let resolveDelayedGet: ((val: { status: number; data?: unknown }) => void) | undefined;
+    let fetchCalls = 0;
+    const cache = createDataCache({
+      fetcher: async (loaderId, _args, opts) => {
+        fetchCalls += 1;
+        if (loaderId === 'raceLoader') {
+          return new Promise((resolve) => {
+            resolveDelayedGet = resolve;
+          });
+        }
+        if (loaderId === 'evict304Loader') {
+          if (opts.etag) {
+            return { status: 304 };
+          }
+          return { status: 200, data: { recovered: true }, etag: 'W/"rec"' };
+        }
+        return { status: 200, data: { id: loaderId, refreshed: true } };
+      },
+    });
+
+    const raceLoader: LoaderClientProxy<Record<string, never>, { v: string }> = {
+      id: 'raceLoader',
+      options: { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
+      read: () => ({ v: '' }),
+    };
+
+    const getPromise = cache.getOrCreatePromise(raceLoader, {}, 'raceLoader:{}');
+    cache.applyActionSuccess(
+      { 'raceLoader:{}': { data: { v: 'action-fresh' }, scope: 'public' } },
+      [],
+    );
+    resolveDelayedGet?.({ status: 200, data: { v: 'delayed-stale' } });
+    await getPromise;
+    expect(cache.getData(raceLoader, {})).toEqual({ v: 'action-fresh' });
+
+    const evictLoader: LoaderClientProxy<Record<string, never>, { recovered: boolean }> = {
+      id: 'evict304Loader',
+      options: { scope: 'public', staleTime: 0, gcTime: 60_000 },
+      read: () => ({ recovered: false }),
+    };
+    cache.setEntryData(
+      'evict304Loader:{}',
+      { recovered: false },
+      { etag: 'W/"old"', scope: 'public' },
+    );
+    const p304 = cache.getOrCreatePromise(evictLoader, {}, 'evict304Loader:{}');
+    cache.clearPrivateCache();
+    const unsubEvict = cache.subscribeKey('evict304Loader:{}', () => {});
+    unsubEvict();
+    await p304;
+    expect(fetchCalls).toBeGreaterThanOrEqual(2);
+
+    const colonTag = 'colon-tag' as unknown as import('../../packages/reknew/src/types').CacheTag;
+    cache.setEntryData('ns:item:{"id":"1"}', { old: true }, { tags: [colonTag], scope: 'public' });
+    const unsubColon = cache.subscribeKey('ns:item:{"id":"1"}', () => {});
+    await cache.invalidate(colonTag);
+    expect(cache.getSnapshot('ns:item:{"id":"1"}').data).toEqual({
+      id: 'ns:item',
+      refreshed: true,
+    });
+    unsubColon();
+
+    const defaultScopeLoader: LoaderClientProxy<Record<string, never>, { priv: boolean }> = {
+      id: 'defaultScopeSetDataLoader',
+      options: { staleTime: 0, gcTime: 60_000 } as LoaderClientProxy<
+        Record<string, never>,
+        { priv: boolean }
+      >['options'],
+      read: () => ({ priv: true }),
+    };
+    cache.setData(defaultScopeLoader, {}, { priv: true });
+    cache.clearPrivateCache('guest');
+    expect(cache.getSnapshot('defaultScopeSetDataLoader:{}').status).toBe('pending');
+
+    cache.applyOptimistic('optUndefined:{}', () => undefined as unknown);
+    expect(cache.getSnapshot('optUndefined:{}').status).toBe('pending');
+  });
 });

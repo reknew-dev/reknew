@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React, { type ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
@@ -1134,7 +1134,81 @@ describe('RouterRoot & hooks', () => {
     );
     expect(getByTestId('initial-query-probe').textContent).toBe('/search:hello');
   });
+
+  it('clears DataCache error entries on error.tsx reset() so retry recovers cleanly', async () => {
+    let shouldFail = true;
+    const errorRecoveryLoader = __createLoaderProxy<Record<string, never>, { status: string }>(
+      'errorRecoveryLoader',
+      { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
+    );
+    const cache = createDataCache({
+      fetcher: async () => {
+        if (shouldFail) {
+          return { status: 500 };
+        }
+        return { status: 200, data: { status: 'recovered' } };
+      },
+    });
+
+    const recoveryManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/recover') {
+          return {
+            id: 'recover-route',
+            pattern: '^/recover$',
+            params: {},
+            component: () => <ErrorRecoveryPage loader={errorRecoveryLoader} />,
+          };
+        }
+        return null;
+      },
+    };
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await act(async () => {
+        render(
+          <DataCacheProvider cache={cache}>
+            <RouterRoot
+              manifest={recoveryManifest}
+              initialPath="/recover"
+              errorComponent={({ reset }) => (
+                <button type="button" data-testid="retry-reset-btn" onClick={reset}>
+                  Retry
+                </button>
+              )}
+            />
+          </DataCacheProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('retry-reset-btn')).toBeDefined();
+      });
+
+      shouldFail = false;
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('retry-reset-btn'));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('recovered-value').textContent).toBe('recovered');
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
+
+function ErrorRecoveryPage({
+  loader,
+}: {
+  loader: ReturnType<typeof __createLoaderProxy<Record<string, never>, { status: string }>>;
+}) {
+  const data = loader.read({});
+  return <div data-testid="recovered-value">{data.status}</div>;
+}
 
 function InitialQueryProbe() {
   const { pathname, searchParams } = useRouter();

@@ -132,3 +132,25 @@ export function normalizeLoaderData<T>(raw: T): T {
   }
   return JSON.parse(JSON.stringify(raw)) as T;
 }
+
+export function parseCacheKey(key: string): { loaderId: string; args: unknown } {
+  let searchFrom = 0;
+  while (searchFrom < key.length) {
+    const separatorIdx = key.indexOf(':', searchFrom);
+    if (separatorIdx === -1) {
+      break;
+    }
+    const candidateArgs = key.slice(separatorIdx + 1);
+    try {
+      const parsedArgs = JSON.parse(candidateArgs) as unknown;
+      return { loaderId: key.slice(0, separatorIdx), args: parsedArgs };
+    } catch {
+      searchFrom = separatorIdx + 1;
+    }
+  }
+  const fallbackIdx = key.indexOf(':');
+  return {
+    loaderId: fallbackIdx !== -1 ? key.slice(0, fallbackIdx) : key,
+    args: undefined,
+  };
+}

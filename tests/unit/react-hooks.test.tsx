@@ -1,8 +1,17 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { Component, type ErrorInfo, type ReactNode, StrictMode, Suspense } from 'react';
+import {
+  Component,
+  type ErrorInfo,
+  type ReactNode,
+  StrictMode,
+  Suspense,
+  useContext,
+  useState,
+} from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
+import { DataCacheContext } from '../../packages/reknew/src/runtime/react/context';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
 import {
   isReloadRequired,
@@ -1606,7 +1615,176 @@ describe('React runtime hooks & DataCacheProvider', () => {
     expect(screen.getByTestId('note-text').textContent).toBe('Original');
     expect(cache.getData(notesLoader, {})).toEqual({ text: 'Original' });
   });
+
+  it('tracks concurrent useAction pending count, preserves peer optimistic overlays, returns undefined for void actions, and ref-counts shared activeLoaders', async () => {
+    const sharedLoader = __createLoaderProxy<Record<string, never>, { count: number }>(
+      'sharedConcurrentLoader',
+      { scope: 'private', staleTime: 60_000, gcTime: 60_000 },
+    );
+    const cache = createDataCache();
+    cache.setEntryData('sharedConcurrentLoader:{}', { count: 0 }, { scope: 'private' });
+    cache.setEntryData('peerOverlayA:{}', { v: 'baseA' }, { scope: 'private' });
+    cache.setEntryData('peerOverlayB:{}', { v: 'baseB' }, { scope: 'private' });
+
+    const loaderA = __createLoaderProxy<Record<string, never>, { v: string }>('peerOverlayA', {
+      scope: 'private',
+      staleTime: 60_000,
+      gcTime: 60_000,
+    });
+    const loaderB = __createLoaderProxy<Record<string, never>, { v: string }>('peerOverlayB', {
+      scope: 'private',
+      staleTime: 60_000,
+      gcTime: 60_000,
+    });
+
+    let resolveAction1:
+      | ((v: import('../../packages/reknew/src/types').ActionResponsePayload<void>) => void)
+      | undefined;
+    let resolveAction2:
+      | ((v: import('../../packages/reknew/src/types').ActionResponsePayload<void>) => void)
+      | undefined;
+    const action1 = __createActionProxy<{ ok: boolean }, void>('concurrentAction1', () => {
+      return new Promise((resolve) => {
+        resolveAction1 = resolve;
+      });
+    });
+    const action2 = __createActionProxy<{ ok: boolean }, void>('concurrentAction2', () => {
+      return new Promise((resolve) => {
+        resolveAction2 = resolve;
+      });
+    });
+
+    const controls: {
+      exec1?: (a: { ok: boolean }) => Promise<void>;
+      exec2?: (a: { ok: boolean }) => Promise<void>;
+      toggleChild?: () => void;
+    } = {};
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <ConcurrentActionHarness
+          sharedLoader={sharedLoader}
+          loaderA={loaderA}
+          loaderB={loaderB}
+          action1={action1}
+          action2={action2}
+          controls={controls}
+        />
+      </DataCacheProvider>,
+    );
+
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    await act(async () => {
+      p1 = controls.exec1?.({ ok: true }) as Promise<void>;
+      p2 = controls.exec2?.({ ok: true }) as Promise<void>;
+    });
+
+    expect(screen.getByTestId('pending-1').textContent).toBe('true');
+    expect(screen.getByTestId('val-a').textContent).toBe('optA');
+    expect(screen.getByTestId('val-b').textContent).toBe('optB');
+
+    let res1: unknown;
+    await act(async () => {
+      resolveAction1?.({
+        userScope: 'guest',
+        updatedLoaders: {
+          'peerOverlayA:{}': { data: { v: 'serverA' }, scope: 'private' },
+        },
+        invalidatedTags: [],
+      });
+      res1 = await p1;
+    });
+
+    expect(res1).toBeUndefined();
+    expect(screen.getByTestId('val-a').textContent).toBe('serverA');
+    expect(screen.getByTestId('val-b').textContent).toBe('optB');
+
+    await act(async () => {
+      resolveAction2?.({
+        userScope: 'guest',
+        updatedLoaders: {
+          'peerOverlayB:{}': { data: { v: 'serverB' }, scope: 'private' },
+        },
+        invalidatedTags: [],
+      });
+      await p2;
+    });
+
+    expect(screen.getByTestId('val-b').textContent).toBe('serverB');
+
+    expect(screen.getByTestId('active-count').textContent).toBe('1');
+    await act(async () => {
+      controls.toggleChild?.();
+    });
+    expect(screen.getByTestId('active-count').textContent).toBe('1');
+  });
 });
+
+function SharedLoaderChild({
+  loader,
+}: {
+  loader: LoaderClientProxy<Record<string, never>, { count: number }>;
+}) {
+  const data = loader.read({});
+  return <span data-testid="child-count">{data.count}</span>;
+}
+
+function ConcurrentActionHarness({
+  sharedLoader,
+  loaderA,
+  loaderB,
+  action1,
+  action2,
+  controls,
+}: {
+  sharedLoader: LoaderClientProxy<Record<string, never>, { count: number }>;
+  loaderA: LoaderClientProxy<Record<string, never>, { v: string }>;
+  loaderB: LoaderClientProxy<Record<string, never>, { v: string }>;
+  action1: ActionClientProxy<{ ok: boolean }, void>;
+  action2: ActionClientProxy<{ ok: boolean }, void>;
+  controls: {
+    exec1?: (a: { ok: boolean }) => Promise<void>;
+    exec2?: (a: { ok: boolean }) => Promise<void>;
+    toggleChild?: () => void;
+  };
+}) {
+  const shared = sharedLoader.read({});
+  const a = loaderA.read({});
+  const b = loaderB.read({});
+  const ctx = useContext(DataCacheContext);
+  const [showChild, setShowChild] = useState(true);
+
+  const act1 = useAction(action1, {
+    optimistic: (_args, c) => {
+      c.setData(loaderA, {}, { v: 'optA' });
+    },
+  });
+  const act2 = useAction(action2, {
+    optimistic: (_args, c) => {
+      c.setData(loaderB, {}, { v: 'optB' });
+    },
+  });
+
+  controls.exec1 = act1.execute;
+  controls.exec2 = act2.execute;
+  controls.toggleChild = () => setShowChild((prev) => !prev);
+
+  const matchingActive = (ctx?.getActiveLoaders() ?? []).filter(
+    (item) => item.loaderId === 'sharedConcurrentLoader',
+  );
+
+  return (
+    <div>
+      <span data-testid="shared-count">{shared.count}</span>
+      <span data-testid="val-a">{a.v}</span>
+      <span data-testid="val-b">{b.v}</span>
+      <span data-testid="pending-1">{String(act1.isPending)}</span>
+      <span data-testid="active-count">{matchingActive.length}</span>
+      {showChild ? <SharedLoaderChild loader={sharedLoader} /> : null}
+    </div>
+  );
+}
 
 function StaticLogoutTrigger({
   action,
