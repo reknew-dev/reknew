@@ -212,7 +212,7 @@ export interface RouterRootProps {
 }
 
 export function RouterRoot({
-  initialPath = '/',
+  initialPath,
   manifest,
   loadingComponent,
   notFoundComponent,
@@ -222,20 +222,19 @@ export function RouterRoot({
   const cacheContext = useContext(DataCacheContext);
 
   const [pathname, setPathname] = useState(() => {
-    if (initialPath && initialPath !== '/') {
-      return initialPath;
+    if (initialPath !== undefined) {
+      return new URL(initialPath, 'http://reknew.local').pathname;
     }
-    if (
-      typeof window !== 'undefined' &&
-      window.location?.pathname &&
-      window.location.pathname !== '/'
-    ) {
+    if (typeof window !== 'undefined' && window.location?.pathname) {
       return window.location.pathname;
     }
-    return initialPath;
+    return '/';
   });
 
   const [searchParams, setSearchParams] = useState(() => {
+    if (initialPath !== undefined) {
+      return new URLSearchParams(new URL(initialPath, 'http://reknew.local').search);
+    }
     if (typeof window !== 'undefined' && window.location?.search) {
       return new URLSearchParams(window.location.search);
     }

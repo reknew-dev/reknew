@@ -212,4 +212,36 @@ describe('client-entry hydration and streaming queue', () => {
     expect(scopeListener).not.toHaveBeenCalled();
     expect(cache.getSnapshot('privCart:{}').status).toBe('resolved');
   });
+
+  it('defers #__REKNEW_CACHE__ ingestion until DOMContentLoaded when document is still loading', () => {
+    const cache = createDataCache();
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'readyState');
+    Object.defineProperty(document, 'readyState', {
+      configurable: true,
+      get: () => 'loading',
+    });
+
+    try {
+      ingestInitialCache(cache, document, window);
+      expect(cache.getSnapshot('deferredKey:{}').status).toBe('pending');
+
+      const script = document.createElement('script');
+      script.id = '__REKNEW_CACHE__';
+      script.type = 'application/json';
+      script.textContent = JSON.stringify({
+        'deferredKey:{}': { data: { loaded: true }, scope: 'public' },
+      });
+      document.body.appendChild(script);
+
+      document.dispatchEvent(new Event('DOMContentLoaded'));
+      expect(cache.getSnapshot('deferredKey:{}').status).toBe('resolved');
+      expect(cache.getSnapshot('deferredKey:{}').data).toEqual({ loaded: true });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'readyState', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'readyState');
+      }
+    }
+  });
 });
