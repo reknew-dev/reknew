@@ -19,6 +19,7 @@ import React, {
 } from 'react';
 import { preload } from 'react-dom';
 import type {
+  DataCache,
   DebugLoaderLogEntry,
   DebugLoaderStatus,
   ErrorEnvelope,
@@ -62,7 +63,47 @@ export const ParamsContext = createContext<Record<string, string>>({});
 export { isReloadRequired, setReloadRequired };
 
 const ZERO_STALE_PREFETCH_COOLDOWN_MS = 2_000;
-const zeroStalePrefetchHistory = new Map<string, { at: number; revision: number }>();
+const zeroStalePrefetchHistory = new WeakMap<
+  DataCache,
+  Map<string, { at: number; revision: number }>
+>();
+
+function getZeroStalePrefetchMap(cache: DataCache): Map<string, { at: number; revision: number }> {
+  let map = zeroStalePrefetchHistory.get(cache);
+  if (!map) {
+    map = new Map();
+    zeroStalePrefetchHistory.set(cache, map);
+  }
+  return map;
+}
+
+function parseNavigationUrl(
+  to: string,
+  currentRoutePath?: string,
+): {
+  url: URL;
+  isExternal: boolean;
+  isNonHttp: boolean;
+} {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://reknew.local';
+  const base =
+    currentRoutePath !== undefined
+      ? new URL(currentRoutePath, origin).href
+      : typeof window !== 'undefined' && window.location?.href
+        ? window.location.href
+        : 'http://reknew.local';
+  const url = new URL(to, base);
+  const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+  const isExternal =
+    typeof window !== 'undefined' &&
+    Boolean(window.location?.origin) &&
+    isHttp &&
+    url.origin !== window.location.origin;
+  return { url, isExternal, isNonHttp: !isHttp };
+}
 
 export const defaultPrefetchQueue = createPrefetchQueue({ concurrency: 2 });
 
@@ -245,6 +286,7 @@ export function RouterRoot({
 
   const [isNavigating, setIsNavigating] = useState(false);
   const [notFoundTriggered, setNotFoundTriggered] = useState(false);
+  const [resolvedVersion, setResolvedVersion] = useState(0);
   const navStartTimeRef = useRef<number | null>(null);
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
@@ -273,6 +315,7 @@ export function RouterRoot({
 
   const handleRouteResolved = useCallback(() => {
     setIsNavigating(false);
+    setResolvedVersion((v) => v + 1);
     if (
       navStartTimeRef.current !== null &&
       typeof import.meta !== 'undefined' &&
@@ -398,7 +441,15 @@ export function RouterRoot({
     };
 
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    const unsubScope = cacheContext?.cache?.subscribeUserScope?.(() => {
+      if (cacheContext?.cache) {
+        zeroStalePrefetchHistory.delete(cacheContext.cache);
+      }
+    });
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      unsubScope?.();
+    };
   }, [cacheContext, manifest, syncHoistedKeysForRoute]);
 
   const navigate = useCallback(
@@ -410,32 +461,46 @@ export function RouterRoot({
         return;
       }
 
+      const currentQueryStr = searchParams.toString();
+      const currentRouteBase = `${pathname}${currentQueryStr ? `?${currentQueryStr}` : ''}`;
+      let parsed: { url: URL; isExternal: boolean; isNonHttp: boolean };
+      try {
+        parsed = parseNavigationUrl(to, currentRouteBase);
+      } catch {
+        window.location.assign(to);
+        return;
+      }
+
+      if (parsed.isNonHttp || parsed.isExternal) {
+        if (options?.replace) {
+          window.location.replace(parsed.url.href);
+        } else {
+          window.location.assign(parsed.url.href);
+        }
+        return;
+      }
+
+      const internalTarget = `${parsed.url.pathname}${parsed.url.search}${parsed.url.hash}`;
+
       cacheContext?.cache.clearInitialRevalidateSkips();
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
       if (manifest) {
         prevLayoutChunksRef.current = new Set(manifest.match(pathname)?.layoutChunks ?? []);
       }
       setNotFoundTriggered(false);
-      setIsNavigating(true);
+      setIsNavigating(Boolean(manifest));
 
       if (options?.replace) {
-        window.history.replaceState(null, '', to);
+        window.history.replaceState(null, '', internalTarget);
       } else {
-        window.history.pushState(null, '', to);
+        window.history.pushState(null, '', internalTarget);
       }
 
-      try {
-        const url = new URL(to, window.location.origin);
-        syncHoistedKeysForRoute(url.pathname, url.searchParams);
-        setPathname(url.pathname);
-        setSearchParams(url.searchParams);
-      } catch {
-        syncHoistedKeysForRoute(to, new URLSearchParams());
-        setPathname(to);
-        setSearchParams(new URLSearchParams());
-      }
+      syncHoistedKeysForRoute(parsed.url.pathname, parsed.url.searchParams);
+      setPathname(parsed.url.pathname);
+      setSearchParams(parsed.url.searchParams);
     },
-    [cacheContext, manifest, pathname, syncHoistedKeysForRoute],
+    [cacheContext, manifest, pathname, searchParams, syncHoistedKeysForRoute],
   );
 
   const matched = useMemo(() => (manifest ? manifest.match(pathname) : null), [manifest, pathname]);
@@ -443,7 +508,7 @@ export function RouterRoot({
   const searchParamsKey = searchParams.toString();
 
   useEffect(() => {
-    if (typeof document === 'undefined' || !matched?.head) {
+    if (resolvedVersion < 0 || typeof document === 'undefined' || !matched?.head) {
       return;
     }
     let cancelled = false;
@@ -504,7 +569,7 @@ export function RouterRoot({
       cancelled = true;
       unsubscribe?.();
     };
-  }, [matched, currentParams, searchParamsKey, cacheContext]);
+  }, [matched, currentParams, searchParamsKey, cacheContext, resolvedVersion]);
 
   const EffectiveNotFound = matched?.notFound ?? notFoundComponent ?? DefaultNotFound;
   const EffectiveError = matched?.error ?? errorComponent;
@@ -581,13 +646,16 @@ export function RouterRoot({
     }
   }
 
-  const routerValue: RouterContextValue = {
-    pathname,
-    searchParams,
-    navigate,
-    isNavigating,
-    manifest,
-  };
+  const routerValue: RouterContextValue = useMemo(
+    () => ({
+      pathname,
+      searchParams,
+      navigate,
+      isNavigating,
+      manifest,
+    }),
+    [pathname, searchParams, navigate, isNavigating, manifest],
+  );
 
   return (
     <RouterContext value={routerValue}>
@@ -615,27 +683,54 @@ export function Link({
   const cacheContext = useContext(DataCacheContext);
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
   const preloadedOnViewportRef = useRef<string | null>(null);
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
 
-  const targetPath = to.split('?')[0] || '/';
-  const targetQuery = to.split('?')[1] ?? '';
   const currentQuery = searchParams ? searchParams.toString() : '';
-  const isCurrentRoute = targetPath === pathname && targetQuery === currentQuery;
+  const currentRouteBase = `${pathname}${currentQuery ? `?${currentQuery}` : ''}`;
+  let parsedNav: { url: URL; isExternal: boolean; isNonHttp: boolean } | null = null;
+  try {
+    parsedNav = parseNavigationUrl(to, currentRouteBase);
+  } catch {
+    parsedNav = null;
+  }
+
+  const targetPath = parsedNav ? parsedNav.url.pathname : to.split('?')[0] || '/';
+  const targetQuery = parsedNav ? parsedNav.url.searchParams.toString() : (to.split('?')[1] ?? '');
+  const targetHash = parsedNav ? parsedNav.url.hash : '';
+  const isExternal = parsedNav ? parsedNav.isExternal : false;
+  const isNonHttp = parsedNav ? parsedNav.isNonHttp : false;
+  const isSamePathAndQuery =
+    !isExternal && !isNonHttp && targetPath === pathname && targetQuery === currentQuery;
+  const isCurrentRoute = isSamePathAndQuery && !targetHash;
 
   const mergedRef: RefCallback<HTMLAnchorElement> = useCallback(
     (node: HTMLAnchorElement | null) => {
       anchorRef.current = node;
+      let refCleanup: (() => void) | undefined;
       if (typeof ref === 'function') {
-        ref(node);
+        const result = ref(node);
+        if (typeof result === 'function') {
+          refCleanup = result;
+        }
       } else if (ref && 'current' in ref) {
         (ref as React.MutableRefObject<HTMLAnchorElement | null>).current = node;
       }
+      return () => {
+        anchorRef.current = null;
+        if (typeof refCleanup === 'function') {
+          refCleanup();
+        } else if (ref && 'current' in ref) {
+          (ref as React.MutableRefObject<HTMLAnchorElement | null>).current = null;
+        }
+      };
     },
     [ref],
   );
 
   const executePrefetch = useCallback(
     async (trigger: 'viewport' | 'intent') => {
-      if (!manifest || isCurrentRoute) {
+      if (!manifest || isCurrentRoute || isExternal || isNonHttp) {
         return;
       }
       const matched = manifest.match(targetPath);
@@ -644,13 +739,15 @@ export function Link({
       }
 
       const prefetchStartTime = typeof performance !== 'undefined' ? performance.now() : 0;
-      const activeLayoutChunks = new Set(manifest.match(pathname)?.layoutChunks ?? []);
+      const activeLayoutChunks = new Set(manifest.match(pathnameRef.current)?.layoutChunks ?? []);
       const targetLayoutChunks = new Set(matched.layoutChunks ?? []);
       const prefetchableChunks = (matched.chunks ?? []).filter(
         (chunk) => !(activeLayoutChunks.has(chunk) && targetLayoutChunks.has(chunk)),
       );
       const chunksToPrefetch = prefetchableChunks.filter((chunk) => !loadedChunks.has(chunk));
-      const initialChunkGroups = partitionChunks(chunksToPrefetch);
+      const initialChunkGroups = partitionChunks(chunksToPrefetch, undefined, {
+        recordLoaded: false,
+      });
       let chunkDuration = 0;
       const prefetchTasks: Promise<unknown>[] = [];
 
@@ -660,22 +757,22 @@ export function Link({
       const shouldPreloadChunk =
         Boolean(matched.preloadChunk) && !(allRouteChunksLoaded || alreadyPreloadedOnViewport);
 
+      let preloadChunkTask: Promise<void> | undefined;
       if (shouldPreloadChunk) {
-        prefetchTasks.push(
-          (async () => {
-            const cStart = typeof performance !== 'undefined' ? performance.now() : 0;
-            try {
-              await matched.preloadChunk?.();
-              for (const chunk of chunksToPrefetch) {
-                loadedChunks.add(chunk);
-              }
-              if (prefetchableChunks.length === 0) {
-                preloadedOnViewportRef.current = targetPath;
-              }
-            } catch {}
-            chunkDuration = typeof performance !== 'undefined' ? performance.now() - cStart : 0;
-          })(),
-        );
+        preloadChunkTask = (async () => {
+          const cStart = typeof performance !== 'undefined' ? performance.now() : 0;
+          try {
+            await matched.preloadChunk?.();
+            for (const chunk of chunksToPrefetch) {
+              loadedChunks.add(chunk);
+            }
+            if (prefetchableChunks.length === 0) {
+              preloadedOnViewportRef.current = targetPath;
+            }
+          } catch {}
+          chunkDuration = typeof performance !== 'undefined' ? performance.now() - cStart : 0;
+        })();
+        prefetchTasks.push(preloadChunkTask);
       }
 
       const prefetchedLoaders: Array<{
@@ -685,12 +782,14 @@ export function Link({
         durationMs: number;
       }> = [];
 
+      const zeroStaleMap = cacheContext ? getZeroStalePrefetchMap(cacheContext.cache) : undefined;
+      const loaderTasks: Promise<void>[] = [];
+
       if (cacheContext && matched.loaders) {
-        const queryPart = to.split('?')[1] ?? '';
-        const searchParams = new URLSearchParams(queryPart);
+        const targetSearchParams = new URLSearchParams(targetQuery);
         for (const loader of matched.loaders) {
           const scope = loader.scope ?? (loader.options as { scope?: string })?.scope ?? 'private';
-          const resolvedArgs = resolveLoaderArgs(loader, matched.params, searchParams);
+          const resolvedArgs = resolveLoaderArgs(loader, matched.params, targetSearchParams);
           let shouldPrefetch = false;
           if (trigger === 'viewport') {
             if (prefetch === 'all' || (prefetch === 'public' && scope === 'public')) {
@@ -719,12 +818,13 @@ export function Link({
                 preStatus = now >= (existingEntry.staleAt ?? 0) ? 'SWR' : 'HIT';
               }
             }
-            if (staleTime <= 0 && existingRevision > 0) {
-              const recorded = zeroStalePrefetchHistory.get(loaderKey);
+            const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            if (staleTime <= 0 && existingRevision > 0 && zeroStaleMap) {
+              const recorded = zeroStaleMap.get(loaderKey);
               if (
                 recorded &&
                 recorded.revision === existingRevision &&
-                Date.now() - recorded.at < ZERO_STALE_PREFETCH_COOLDOWN_MS
+                nowMs - recorded.at < ZERO_STALE_PREFETCH_COOLDOWN_MS
               ) {
                 continue;
               }
@@ -737,41 +837,61 @@ export function Link({
             };
             prefetchedLoaders.push(record);
             const lStart = typeof performance !== 'undefined' ? performance.now() : 0;
-            prefetchTasks.push(
-              (async () => {
-                try {
-                  await cacheContext.cache.prefetch(loader, resolvedArgs);
-                  if (staleTime <= 0) {
-                    const updatedEntry = cacheContext.cache.getEntry?.(loader, resolvedArgs);
-                    if (updatedEntry && updatedEntry.status === 'resolved') {
-                      zeroStalePrefetchHistory.set(loaderKey, {
-                        at: Date.now(),
-                        revision: updatedEntry.snapshot.revision,
-                      });
-                    }
+            const lTask = (async () => {
+              try {
+                await cacheContext.cache.prefetch(loader, resolvedArgs);
+                if (staleTime <= 0 && zeroStaleMap) {
+                  const updatedEntry = cacheContext.cache.getEntry?.(loader, resolvedArgs);
+                  if (updatedEntry && updatedEntry.status === 'resolved') {
+                    zeroStaleMap.set(loaderKey, {
+                      at: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+                      revision: updatedEntry.snapshot.revision,
+                    });
                   }
-                } catch {}
-                record.durationMs =
-                  preStatus === 'HIT'
-                    ? 0.0
-                    : typeof performance !== 'undefined'
-                      ? performance.now() - lStart
-                      : 0;
-              })(),
-            );
+                }
+              } catch {}
+              record.durationMs =
+                preStatus === 'HIT'
+                  ? 0.0
+                  : typeof performance !== 'undefined'
+                    ? performance.now() - lStart
+                    : 0;
+            })();
+            loaderTasks.push(lTask);
+            prefetchTasks.push(lTask);
           }
         }
       }
 
-      const head = matched.head;
-      if ((trigger === 'intent' || prefetch === 'all') && head) {
+      if (trigger === 'intent' || prefetch === 'all') {
         prefetchTasks.push(
           (async () => {
+            if (preloadChunkTask) {
+              await preloadChunkTask;
+            }
+            if (loaderTasks.length > 0) {
+              await Promise.allSettled(loaderTasks);
+            }
+            const head = matched.head;
+            if (!head) {
+              return;
+            }
             try {
+              const targetSearchParams = new URLSearchParams(targetQuery);
+              let headData: unknown;
+              if (head.loader && cacheContext) {
+                const headArgs = head.getArgs
+                  ? head.getArgs({ params: matched.params, searchParams: targetSearchParams })
+                  : matched.params;
+                headData = cacheContext.cache.getData(head.loader, headArgs);
+                if (headData === undefined) {
+                  return;
+                }
+              }
               const meta = await head.resolve({
-                data: undefined,
+                data: headData,
                 params: matched.params,
-                searchParams: new URLSearchParams(to.split('?')[1] ?? ''),
+                searchParams: targetSearchParams,
               });
               if (meta?.preloadImages) {
                 for (const imgUrl of meta.preloadImages) {
@@ -826,7 +946,17 @@ export function Link({
         }
       }
     },
-    [manifest, cacheContext, to, prefetch, isCurrentRoute, targetPath, pathname],
+    [
+      manifest,
+      cacheContext,
+      to,
+      prefetch,
+      isCurrentRoute,
+      isExternal,
+      isNonHttp,
+      targetPath,
+      targetQuery,
+    ],
   );
 
   useEffect(() => {
@@ -878,7 +1008,10 @@ export function Link({
       event.altKey ||
       event.ctrlKey ||
       event.shiftKey ||
-      target === '_blank'
+      target === '_blank' ||
+      isNonHttp ||
+      isExternal ||
+      (isSamePathAndQuery && Boolean(targetHash))
     ) {
       return;
     }

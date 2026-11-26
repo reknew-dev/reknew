@@ -851,4 +851,133 @@ describe('<Link> component', () => {
       expect(fetchCount).toBe(2);
     });
   });
+
+  it('does not pollute loadedChunks on failed preloadChunk, isolates zero-stale cooldown per DataCache, and calls React 19 ref cleanup', async () => {
+    loadedChunks.clear();
+    defaultPrefetchQueue.clear();
+    let preloadCalls = 0;
+    let shouldFail = true;
+
+    const retryManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/retry-chunk') {
+          return {
+            id: 'retry-chunk',
+            pattern: '^/retry-chunk$',
+            params: {},
+            chunks: ['retry-chunk.js'],
+            component: () => <div>Retry</div>,
+            preloadChunk: async () => {
+              preloadCalls += 1;
+              if (shouldFail) {
+                throw new Error('Network glitch');
+              }
+            },
+          };
+        }
+        return null;
+      },
+    };
+
+    const refCleanup = vi.fn();
+    const refSpy = vi.fn(() => refCleanup);
+
+    const { container, unmount } = render(
+      <DataCacheProvider>
+        <RouterRoot manifest={retryManifest} initialPath="/">
+          <Link to="/retry-chunk" ref={refSpy}>
+            Retry Chunk
+          </Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    expect(anchor).not.toBeNull();
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(preloadCalls).toBe(1);
+    expect(loadedChunks.has('retry-chunk.js')).toBe(false);
+
+    shouldFail = false;
+    defaultPrefetchQueue.clear();
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+    await vi.waitFor(() => {
+      expect(preloadCalls).toBe(2);
+      expect(loadedChunks.has('retry-chunk.js')).toBe(true);
+    });
+
+    unmount();
+    expect(refCleanup).toHaveBeenCalledTimes(1);
+
+    let isoFetchCount = 0;
+    const zeroLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'isolatedCooldownZeroLoader',
+      scope: 'public',
+      staleTime: 0,
+    });
+    const makeCache = () =>
+      createDataCache({
+        fetcher: async () => {
+          isoFetchCount += 1;
+          return { status: 200, data: { ok: true } };
+        },
+      });
+    const cache1 = makeCache();
+    const cache2 = makeCache();
+
+    const isoManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/iso-zero') {
+          return {
+            id: 'iso-zero',
+            pattern: '^/iso-zero$',
+            params: {},
+            component: () => <div>Iso</div>,
+            loaders: [zeroLoader as unknown as AnyServerLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const r1 = render(
+      <DataCacheProvider cache={cache1}>
+        <RouterRoot manifest={isoManifest} initialPath="/">
+          <Link to="/iso-zero" prefetch="intent">
+            Iso 1
+          </Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+    const a1 = r1.container.querySelector('a');
+    if (a1) {
+      fireEvent.mouseEnter(a1);
+    }
+    await vi.waitFor(() => expect(isoFetchCount).toBe(1));
+    r1.unmount();
+    defaultPrefetchQueue.clear();
+
+    const r2 = render(
+      <DataCacheProvider cache={cache2}>
+        <RouterRoot manifest={isoManifest} initialPath="/">
+          <Link to="/iso-zero" prefetch="intent">
+            Iso 2
+          </Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+    const a2 = r2.container.querySelector('a');
+    if (a2) {
+      fireEvent.mouseEnter(a2);
+    }
+    await vi.waitFor(() => expect(isoFetchCount).toBe(2));
+    r2.unmount();
+  });
 });

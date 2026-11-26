@@ -163,4 +163,30 @@ describe('Client debug telemetry and Vite dev server bridge', () => {
     expect(entry.ttlSeconds).toBeGreaterThanOrEqual(59);
     expect(entry.ttlSeconds).toBeLessThanOrEqual(60);
   });
+
+  it('supports recordLoaded: false in partitionChunks and sets ttlSeconds: 0 when staleAt is 0', async () => {
+    const { loadedChunks, partitionChunks } = await import(
+      '../../packages/reknew/src/runtime/react/client-telemetry'
+    );
+    loadedChunks.clear();
+
+    const groups = partitionChunks(['unloaded-a.js'], 12, { recordLoaded: false });
+    expect(groups).toEqual([{ status: 'MISS', names: ['unloaded-a.js'], durationMs: 12 }]);
+    expect(loadedChunks.has('unloaded-a.js')).toBe(false);
+
+    const cache = createDataCache();
+    const loader = {
+      id: 'zeroTtlLoader',
+      options: { scope: 'public' as const, staleTime: 0, gcTime: 60_000 },
+      read: () => ({ v: 1 }),
+    };
+    cache.setEntryData(cache.getMemoizedKey(loader.id, {}), { v: 1 }, { staleTime: 0 });
+    const entry = cache.getEntry(loader, {});
+    if (entry) {
+      entry.staleAt = 0;
+    }
+    const debugEntry = createLoaderDebugEntry(loader, {}, { cache });
+    expect(debugEntry.status).toBe('SWR');
+    expect(debugEntry.ttlSeconds).toBe(0);
+  });
 });

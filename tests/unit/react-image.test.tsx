@@ -227,4 +227,37 @@ describe('<Image> component', () => {
       alreadyCachedContainer.remove();
     }
   });
+
+  it('ignores cross-origin resource timing entries, inserts query params before #hash, and runs React 19 ref cleanup', () => {
+    const mockEntries: Partial<PerformanceResourceTiming>[] = [
+      {
+        name: 'https://evil-cdn.example/images/hero.jpg?w=80',
+        initiatorType: 'img',
+      },
+    ];
+    vi.spyOn(window.performance, 'getEntriesByType').mockReturnValue(
+      mockEntries as PerformanceEntryList,
+    );
+
+    const refCleanup = vi.fn();
+    const refCallback = vi.fn(() => refCleanup);
+
+    const { container, unmount } = render(
+      <Image
+        src="/images/hero.jpg#hero-anchor"
+        alt="Hash Hero"
+        width={640}
+        placeholder="reuse"
+        ref={refCallback}
+      />,
+    );
+
+    const img = container.querySelector('img');
+    expect(img).not.toBeNull();
+    expect(img?.style.backgroundImage).toBe('');
+    expect(img?.getAttribute('srcset')).toContain('/images/hero.jpg?w=640&q=80#hero-anchor 1x');
+
+    unmount();
+    expect(refCleanup).toHaveBeenCalledTimes(1);
+  });
 });

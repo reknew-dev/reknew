@@ -31,8 +31,11 @@ function buildImageUrl(
   if (typeof loader === 'function') {
     return loader({ src, width, quality });
   }
-  const separator = src.includes('?') ? '&' : '?';
-  return `${src}${separator}w=${width}&q=${quality}`;
+  const hashIndex = src.indexOf('#');
+  const basePart = hashIndex !== -1 ? src.slice(0, hashIndex) : src;
+  const hashPart = hashIndex !== -1 ? src.slice(hashIndex) : '';
+  const separator = basePart.includes('?') ? '&' : '?';
+  return `${basePart}${separator}w=${width}&q=${quality}${hashPart}`;
 }
 
 function findReusedImageSource(src: string): string | undefined {
@@ -52,13 +55,20 @@ function findReusedImageSource(src: string): string | undefined {
   const entries = window.performance.getEntriesByType('resource');
 
   for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const entry = entries[i];
+    const entry = entries[i] as (PerformanceEntry & { initiatorType?: string }) | undefined;
     if (!entry?.name) {
+      continue;
+    }
+    if (entry.initiatorType && entry.initiatorType !== 'img') {
       continue;
     }
     try {
       const entryUrl = new URL(entry.name, window.location.origin);
-      if (entryUrl.pathname === targetUrl.pathname && entryUrl.href !== targetUrl.href) {
+      if (
+        entryUrl.origin === targetUrl.origin &&
+        entryUrl.pathname === targetUrl.pathname &&
+        entryUrl.href !== targetUrl.href
+      ) {
         return entry.name;
       }
     } catch {}
@@ -88,33 +98,45 @@ export function Image({
   const localImgRef = useRef<HTMLImageElement | null>(null);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const isLoaded = loadedSrc === src;
-  const [reusedSrc, setReusedSrc] = useState<string | undefined>(undefined);
+  const [reused, setReused] = useState<{ forSrc: string; url: string } | null>(null);
+  const reusedSrc = reused?.forSrc === src ? reused.url : undefined;
 
   const mergedRef = useCallback(
     (node: HTMLImageElement | null) => {
       localImgRef.current = node;
+      let refCleanup: (() => void) | undefined;
       if (typeof ref === 'function') {
-        return ref(node);
-      }
-      if (ref && typeof ref === 'object') {
+        const result = ref(node);
+        if (typeof result === 'function') {
+          refCleanup = result;
+        }
+      } else if (ref && typeof ref === 'object') {
         (ref as { current: HTMLImageElement | null }).current = node;
       }
-      return undefined;
+      return () => {
+        localImgRef.current = null;
+        if (typeof refCleanup === 'function') {
+          refCleanup();
+        } else if (ref && typeof ref === 'object') {
+          (ref as { current: HTMLImageElement | null }).current = null;
+        }
+      };
     },
     [ref],
   );
 
   useEffect(() => {
     if (placeholder !== 'reuse' || isLoaded) {
-      setReusedSrc(undefined);
+      setReused(null);
       return;
     }
     if (localImgRef.current?.complete && localImgRef.current.naturalWidth > 0) {
       setLoadedSrc(src);
-      setReusedSrc(undefined);
+      setReused(null);
       return;
     }
-    setReusedSrc(findReusedImageSource(src));
+    const found = findReusedImageSource(src);
+    setReused(found ? { forSrc: src, url: found } : null);
   }, [placeholder, isLoaded, src]);
 
   let srcset: string | undefined;

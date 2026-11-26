@@ -99,8 +99,14 @@ export function createPrefetchQueue(options: PrefetchQueueOptions = {}): Prefetc
           return Promise.resolve(undefined);
         }
         if (cooldownMs > 0) {
+          const now = Date.now();
+          for (const [recentKey, ts] of recentCompletedAt.entries()) {
+            if (now - ts >= cooldownMs) {
+              recentCompletedAt.delete(recentKey);
+            }
+          }
           const completedAt = recentCompletedAt.get(key);
-          if (completedAt !== undefined && Date.now() - completedAt < cooldownMs) {
+          if (completedAt !== undefined && now - completedAt < cooldownMs) {
             return Promise.resolve(undefined);
           }
         }
