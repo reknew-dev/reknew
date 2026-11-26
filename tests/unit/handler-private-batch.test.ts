@@ -316,4 +316,51 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
       items: ['a'],
     });
   });
+
+  it('places thrown control envelopes in updated instead of errors and guards non-string etag', async () => {
+    const redirectPrivLoader = serverLoader(
+      async () => {
+        throw { $type: 'redirect', location: '/login', status: 302 };
+      },
+      { id: 'redirectThrownPrivLoader', scope: 'private' },
+    );
+    const okPrivLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'nonStringEtagPrivLoader',
+      scope: 'private',
+    });
+
+    const res = await handlePrivateBatch(
+      new Request('https://example.com/_reknew/private-batch', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          Origin: 'https://example.com',
+          Host: 'example.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          loaders: [
+            { loaderId: 'redirectThrownPrivLoader', args: {} },
+            { loaderId: 'nonStringEtagPrivLoader', args: {}, etag: 12345 as unknown as string },
+          ],
+        }),
+      }),
+      {
+        loaders: {
+          redirectThrownPrivLoader: redirectPrivLoader,
+          nonStringEtagPrivLoader: okPrivLoader,
+        },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.errors).toBeUndefined();
+    expect(json.updated['redirectThrownPrivLoader:{}']?.data).toEqual({
+      $type: 'redirect',
+      location: '/login',
+      status: 302,
+    });
+    expect(json.updated['nonStringEtagPrivLoader:{}']?.data).toEqual({ ok: true });
+  });
 });

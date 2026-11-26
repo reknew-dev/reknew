@@ -987,4 +987,115 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     );
     expect(invalidLoadersRes.status).toBe(400);
   });
+
+  it('returns 400 on malformed URI encoding in action route', async () => {
+    const noopAction = serverAction(async () => ({ ok: true }), { id: 'malformedUriAction' });
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/%E0%A4%A', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {} }),
+      }),
+      { actions: { malformedUriAction: noopAction } },
+    );
+    expect(res.status).toBe(400);
+  });
+
+  it('validates activeLoaders elements before executing action mutation', async () => {
+    let executed = false;
+    const mutatingAction = serverAction(
+      async () => {
+        executed = true;
+        return { ok: true };
+      },
+      { id: 'preValidateAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/preValidateAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {}, activeLoaders: [null] }),
+      }),
+      { actions: { preValidateAction: mutatingAction } },
+    );
+    expect(res.status).toBe(400);
+    expect(executed).toBe(false);
+  });
+
+  it('keys updatedLoaders by raw client args when loader schema applies defaults', async () => {
+    const tag = createTag((id: string) => `item:${id}`);
+    const itemLoader = serverLoader(
+      async (args: { id: string; limit?: number }) => ({ id: args.id, limit: args.limit ?? 10 }),
+      {
+        id: 'rawArgsKeyLoader',
+        scope: 'private',
+        schema: {
+          parse(input: unknown) {
+            const obj = input as { id: string; limit?: number };
+            return { id: obj.id, limit: obj.limit ?? 20 };
+          },
+        },
+        cacheTag: (args) => [tag(args.id)],
+      },
+    );
+    const updateItem = serverAction(
+      async () => {
+        invalidate(tag('1'));
+        return { updated: true };
+      },
+      { id: 'rawArgsUpdateAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/rawArgsUpdateAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          args: {},
+          activeLoaders: [{ loaderId: 'rawArgsKeyLoader', args: { id: '1' } }],
+        }),
+      }),
+      {
+        actions: { rawArgsUpdateAction: updateItem },
+        loaders: { rawArgsKeyLoader: itemLoader },
+      },
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.updatedLoaders['rawArgsKeyLoader:{"id":"1"}']).toBeDefined();
+    expect(json.updatedLoaders['rawArgsKeyLoader:{"id":"1"}']?.data).toEqual({
+      id: '1',
+      limit: 20,
+    });
+  });
+
+  it('throws when actionResult is not JSON-serializable in non-production mode', async () => {
+    const badAction = serverAction(async () => ({ fn: () => 'nope' }), {
+      id: 'nonSerializableAction',
+    });
+
+    await expect(
+      handleAction(
+        new Request('https://example.com/_reknew/action/nonSerializableAction', {
+          method: 'POST',
+          headers: {
+            'X-Reknew-Request': '1',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ args: {} }),
+        }),
+        { actions: { nonSerializableAction: badAction } },
+      ),
+    ).rejects.toThrow(/fn/);
+  });
 });
