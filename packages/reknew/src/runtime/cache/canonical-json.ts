@@ -24,7 +24,11 @@ function serializeCanonical(value: unknown): string {
   }
 
   if (Array.isArray(value)) {
-    const items = value.map((item) => (item === undefined ? 'null' : serializeCanonical(item)));
+    const items = value.map((item) =>
+      item === undefined || typeof item === 'function' || typeof item === 'symbol'
+        ? 'null'
+        : serializeCanonical(item),
+    );
     return `[${items.join(',')}]`;
   }
 
@@ -35,7 +39,11 @@ function serializeCanonical(value: unknown): string {
 
     for (const key of sortedKeys) {
       const propValue = record[key];
-      if (propValue !== undefined) {
+      if (
+        propValue !== undefined &&
+        typeof propValue !== 'function' &&
+        typeof propValue !== 'symbol'
+      ) {
         entries.push(`${JSON.stringify(key)}:${serializeCanonical(propValue)}`);
       }
     }

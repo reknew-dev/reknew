@@ -1220,4 +1220,78 @@ describe('DataCache core store', () => {
     unsubNoTag();
     unsubBoth();
   });
+
+  it('preserves resolved data when background SWR revalidation returns non-200 status', async () => {
+    vi.useRealTimers();
+    let calls = 0;
+    const swrLoader: LoaderClientProxy<{ id: string }, { id: string; title: string }> = {
+      id: 'swrNon200Loader',
+      options: { scope: 'public', staleTime: 0, gcTime: 60_000 },
+      read: () => ({ id: '1', title: '' }),
+    };
+
+    const c = createDataCache({
+      fetcher: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return { status: 200, data: { id: '1', title: 'Initial Title' }, tags: [] };
+        }
+        return { status: 500 };
+      },
+    });
+
+    const key = c.getMemoizedKey(swrLoader.id, { id: '1' });
+    await c.fetch(swrLoader, { id: '1' });
+    expect(c.getSnapshot(key).status).toBe('resolved');
+    expect(c.getSnapshot(key).data).toEqual({ id: '1', title: 'Initial Title' });
+
+    c.checkAndRevalidateIfStale(swrLoader, { id: '1' }, key);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(calls).toBe(2);
+    expect(c.getSnapshot(key).status).toBe('resolved');
+    expect(c.getSnapshot(key).data).toEqual({ id: '1', title: 'Initial Title' });
+  });
+
+  it('does not corrupt resolved data or snapshot when a superseded inFlight promise rejects after setEntryData', async () => {
+    vi.useRealTimers();
+    let rejectNetwork!: (err: unknown) => void;
+    const netLoader: LoaderClientProxy<{ id: string }, { v: string }> = {
+      id: 'inFlightGuardLoader',
+      options: { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
+      read: () => ({ v: '' }),
+    };
+
+    const c = createDataCache({
+      fetcher: () =>
+        new Promise((_resolve, reject) => {
+          rejectNetwork = reject;
+        }),
+    });
+
+    const key = c.getMemoizedKey(netLoader.id, { id: '1' });
+    const pendingPromise = c.fetch(netLoader, { id: '1' });
+
+    c.setEntryData(key, { v: 'authoritative' }, { scope: 'public', staleTime: 60_000 });
+    expect(c.getSnapshot(key).status).toBe('resolved');
+    expect(c.getSnapshot(key).data).toEqual({ v: 'authoritative' });
+
+    rejectNetwork(new Error('late network failure'));
+    await expect(pendingPromise).rejects.toThrow('late network failure');
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(c.getSnapshot(key).status).toBe('resolved');
+    expect(c.getSnapshot(key).data).toEqual({ v: 'authoritative' });
+  });
+
+  it('returns accurate keys when alternating two distinct object references for the same loaderId', () => {
+    const c = createDataCache();
+    const argsA = { id: 'a' };
+    const argsB = { id: 'b' };
+
+    expect(c.getMemoizedKey('altLoader', argsA)).toBe('altLoader:{"id":"a"}');
+    expect(c.getMemoizedKey('altLoader', argsB)).toBe('altLoader:{"id":"b"}');
+    expect(c.getMemoizedKey('altLoader', argsA)).toBe('altLoader:{"id":"a"}');
+    expect(c.getMemoizedKey('altLoader', argsB)).toBe('altLoader:{"id":"b"}');
+  });
 });
