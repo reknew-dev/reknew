@@ -386,4 +386,26 @@ export default function DocsPage() {
 
     expect(() => generateRouteManifest(appDir, tempDir)).toThrow(/Duplicate route path/i);
   });
+
+  it('ranks required catch-all routes before optional catch-all routes', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'files', '[...req]'), { recursive: true });
+    mkdirSync(join(appDir, 'guides', '[[...opt]]'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'files', '[...req]', 'page.tsx'),
+      'export default function F() { return null; }',
+    );
+    writeFileSync(
+      join(appDir, 'guides', '[[...opt]]', 'page.tsx'),
+      'export default function G() { return null; }',
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const reqIdx = manifest.routes.findIndex((r) => r.path === '/files/*req');
+    const optIdx = manifest.routes.findIndex((r) => r.path === '/guides/*opt?');
+    expect(reqIdx).toBeGreaterThan(-1);
+    expect(optIdx).toBeGreaterThan(-1);
+    expect(reqIdx).toBeLessThan(optIdx);
+  });
 });

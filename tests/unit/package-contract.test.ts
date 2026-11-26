@@ -164,21 +164,45 @@ describe('reknew package contract', () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
     const distDir = resolve(repoRoot, 'packages/reknew/dist');
     const viteDts = readFileSync(join(distDir, 'vite.d.ts'), 'utf8');
+    const typesDts = readFileSync(join(distDir, 'types.d.ts'), 'utf8');
+    expect(typesDts).not.toContain('React.ComponentType');
     expect(viteDts).not.toContain('magic-string');
 
     const tempDir = mkdtempSync(join(tmpdir(), 'reknew-consumer-tsc-'));
     try {
+      const routesDtsFile = join(tempDir, 'routes.d.ts');
+      writeFileSync(
+        routesDtsFile,
+        `export type ValidRoutePath = '/' | \`/posts/\${string}\`;
+export interface RouteParams {
+  '/': Record<string, never>;
+  '/posts/:postId': { postId: string };
+}
+declare module 'reknew/types' {
+  export interface ReknewRouteMap extends RouteParams {}
+  export interface ReknewRouteConfig {
+    validPath: ValidRoutePath;
+  }
+}
+`,
+        'utf8',
+      );
       const entryFile = join(tempDir, 'consumer.ts');
       writeFileSync(
         entryFile,
         `/// <reference types="vite/client" />
-import type { CacheClient, ReknewConfig, RouteManifest } from '${join(distDir, 'types.d.ts')}';
-import type { TransformResult } from '${join(distDir, 'vite.d.ts')}';
-import type { SsrHandlerOptions } from '${join(distDir, 'server.d.ts')}';
-import type { DataCacheProvider } from '${join(distDir, 'index.d.ts')}';
+import type { CacheClient, ReknewConfig, RouteManifest } from 'reknew/types';
+import type { TransformResult } from 'reknew/vite';
+import type { SsrHandlerOptions } from 'reknew/server';
+import { type AppRoutePath, type DataCacheProvider, useParams } from 'reknew';
 
 const cfg: ReknewConfig = { mode: 'stateful', security: { secrets: ['test-secret'] } };
 const metaEnvCheck: boolean = import.meta.env.DEV;
+const routePath: AppRoutePath = '/posts/1';
+function checkParams(): string {
+  const params = useParams<'/posts/:postId'>();
+  return params.postId;
+}
 export type {
   CacheClient,
   DataCacheProvider,
@@ -187,18 +211,25 @@ export type {
   TransformResult,
   SsrHandlerOptions,
 };
-export { cfg, metaEnvCheck };
+export { cfg, checkParams, metaEnvCheck, routePath };
 `,
         'utf8',
       );
 
-      const program = ts.createProgram([entryFile], {
+      const program = ts.createProgram([entryFile, routesDtsFile], {
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.ESNext,
         moduleResolution: ts.ModuleResolutionKind.Bundler,
         strict: true,
         noEmit: true,
         skipLibCheck: false,
+        baseUrl: tempDir,
+        paths: {
+          reknew: [join(distDir, 'index.d.ts')],
+          'reknew/server': [join(distDir, 'server.d.ts')],
+          'reknew/vite': [join(distDir, 'vite.d.ts')],
+          'reknew/types': [join(distDir, 'types.d.ts')],
+        },
         types: ['vite/client', 'react', 'react-dom'],
         typeRoots: [resolve(repoRoot, 'node_modules/@types'), resolve(repoRoot, 'node_modules')],
       });

@@ -27,6 +27,7 @@ import type {
   HeadMetadata,
   NotFoundEnvelope,
   RedirectEnvelope,
+  ReknewRouteMap,
   RouteManifest,
 } from '../../types';
 import { resolveLoaderArgs } from '../route-args';
@@ -112,11 +113,12 @@ export function useRouter(): RouterContextValue {
   return context;
 }
 
+export function useParams<P extends keyof ReknewRouteMap>(): ReknewRouteMap[P];
 export function useParams<
   T extends Record<string, string | undefined> = Record<string, string>,
->(): T {
-  const params = useContext(ParamsContext);
-  return params as T;
+>(): T;
+export function useParams(): Record<string, string | undefined> {
+  return useContext(ParamsContext);
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {

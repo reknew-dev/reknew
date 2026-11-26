@@ -51,8 +51,10 @@ describe('routes.d.ts generator', () => {
     expect(dts).toContain("'/posts/:postId': { postId: string };");
     expect(dts).toContain("'/blog/*slug': { slug: string };");
 
-    expect(dts).toContain("declare module 'reknew' {");
+    expect(dts).toContain("declare module 'reknew/types' {");
     expect(dts).toContain('export interface ReknewRouteMap extends RouteParams {}');
-    expect(dts).toContain('export type AppRoutePath = ValidRoutePath;');
+    expect(dts).toContain('export interface ReknewRouteConfig {');
+    expect(dts).toContain('validPath: ValidRoutePath;');
+    expect(dts).not.toContain('export type AppRoutePath');
   });
 });
