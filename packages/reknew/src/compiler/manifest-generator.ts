@@ -35,7 +35,7 @@ function normalizeRelativePath(projectRoot: string, filePath: string): string {
 
 function getSegmentRank(segment: string): number {
   if (segment.startsWith('*')) {
-    return 2;
+    return segment.endsWith('?') ? 3 : 2;
   }
   if (segment.startsWith(':')) {
     return 1;
@@ -256,9 +256,11 @@ export interface RouteParams {
 ${paramsBody}
 }
 
-declare module 'reknew' {
+declare module 'reknew/types' {
   export interface ReknewRouteMap extends RouteParams {}
-  export type AppRoutePath = ValidRoutePath;
+  export interface ReknewRouteConfig {
+    validPath: ValidRoutePath;
+  }
 }
 `;
 }
@@ -802,7 +804,7 @@ export function analyzeRouteModule(
           const headLoaderName: string = node.arguments[0].name;
           const parsed: HoistedLoaderAnalysis = {
             loaderName: headLoaderName,
-            argsSource: 'none',
+            argsSource: 'params',
           };
           const sig = hoistedLoaderSignature(parsed);
           if (!seenLoaders.has(sig)) {
