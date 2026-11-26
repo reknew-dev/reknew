@@ -156,9 +156,22 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     }
   }
 
+  const MAX_SEQ_TRACK_ENTRIES = 5_000;
+
+  function setBoundedSeq(map: Map<string, number>, key: string, seq: number): void {
+    map.delete(key);
+    map.set(key, seq);
+    if (map.size > MAX_SEQ_TRACK_ENTRIES) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) {
+        map.delete(oldest);
+      }
+    }
+  }
+
   async function remove(key: CacheKey): Promise<void> {
     mutationSeq += 1;
-    deletedKeySeq.set(key, mutationSeq);
+    setBoundedSeq(deletedKeySeq, key, mutationSeq);
     inFlightMap.delete(key);
     if (useLocalCache) {
       deleteMemoryEntry(key);
@@ -171,7 +184,7 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   async function invalidateTags(tags: string[]): Promise<void> {
     mutationSeq += 1;
     for (const tag of tags) {
-      invalidatedTagSeq.set(tag, mutationSeq);
+      setBoundedSeq(invalidatedTagSeq, tag, mutationSeq);
     }
     if (tags.length > 0) {
       inFlightMap.clear();
@@ -252,6 +265,8 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     entries.clear();
     tagToKeys.clear();
     inFlightMap.clear();
+    deletedKeySeq.clear();
+    invalidatedTagSeq.clear();
     totalBytes = 0;
   }
 

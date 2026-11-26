@@ -1098,4 +1098,148 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
       ),
     ).rejects.toThrow(/fn/);
   });
+
+  it('evaluates loader.options.cacheTag in invalidate(loader, args) and invalidates memoryCache and activeLoaders', async () => {
+    const memoryCache = createServerMemoryCache();
+    let count = 0;
+    const postTag = createTag((id: string) => `post:${id}`);
+    const postLoader = serverLoader(
+      async (args: { postId: string }) => {
+        count += 1;
+        return { postId: args.postId, version: count };
+      },
+      {
+        id: 'postDetailLoader',
+        scope: 'public',
+        cacheTag: (args: { postId: string }) => [postTag(args.postId)],
+      },
+    );
+
+    await memoryCache.set('postDetailLoader:{"postId":"1"}', {
+      jsonPayload: JSON.stringify({
+        data: { postId: '1', version: 0 },
+        etag: 'W/"v0"',
+        tags: ['post:1'],
+        serverStaleTime: 300_000,
+      }),
+      etag: 'W/"v0"',
+      tags: ['post:1'],
+      createdAt: Date.now(),
+      ttlMs: 300_000,
+    });
+
+    const updatePost = serverAction(
+      async () => {
+        invalidate(postLoader, { postId: '1' });
+        return { ok: true };
+      },
+      { id: 'updatePostByLoader' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/updatePostByLoader', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          args: {},
+          activeLoaders: [{ loaderId: 'postDetailLoader', args: { postId: '1' } }],
+        }),
+      }),
+      {
+        actions: { updatePostByLoader: updatePost },
+        loaders: { postDetailLoader: postLoader },
+        memoryCache,
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.invalidatedTags).toContain('post:1');
+    expect(json.updatedLoaders['postDetailLoader:{"postId":"1"}']?.data).toEqual({
+      postId: '1',
+      version: 1,
+    });
+  });
+
+  it('stores action-handler re-executed public loader under validated args key in memoryCache for public-loader HIT', async () => {
+    const { handlePublicLoader } = await import(
+      '../../packages/reknew/src/server/handlers/public-loader'
+    );
+    const memoryCache = createServerMemoryCache();
+    let execCount = 0;
+
+    const schemaWithDefault = {
+      parse: (raw: unknown) => {
+        const obj = (raw ?? {}) as { id?: string; page?: number };
+        if (!obj.id) {
+          throw new Error('id is required');
+        }
+        return { id: obj.id, page: obj.page ?? 1 };
+      },
+    };
+
+    const pagedTag = createTag((id: string) => `paged:${id}`);
+    const pagedLoader = serverLoader(
+      async (args: { id: string; page: number }) => {
+        execCount += 1;
+        return { id: args.id, page: args.page, execCount };
+      },
+      {
+        id: 'pagedPublicLoader',
+        scope: 'public',
+        schema: schemaWithDefault,
+        cacheTag: (args: { id: string }) => [pagedTag(args.id)],
+      },
+    );
+
+    const refreshPaged = serverAction(
+      async () => {
+        invalidate('paged:1');
+        return { ok: true };
+      },
+      { id: 'refreshPagedAction' },
+    );
+
+    const actionRes = await handleAction(
+      new Request('https://example.com/_reknew/action/refreshPagedAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          args: {},
+          activeLoaders: [{ loaderId: 'pagedPublicLoader', args: { id: '1' } }],
+        }),
+      }),
+      {
+        actions: { refreshPagedAction: refreshPaged },
+        loaders: { pagedPublicLoader: pagedLoader },
+        memoryCache,
+      },
+    );
+    expect(actionRes.status).toBe(200);
+    const actionJson = await actionRes.json();
+    expect(actionJson.updatedLoaders['pagedPublicLoader:{"id":"1"}']?.data).toEqual({
+      id: '1',
+      page: 1,
+      execCount: 1,
+    });
+
+    const pubRes = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/pagedPublicLoader?args=${encodeURIComponent(JSON.stringify({ id: '1' }))}`,
+      ),
+      {
+        loaders: { pagedPublicLoader: pagedLoader },
+        memoryCache,
+      },
+    );
+    expect(pubRes.status).toBe(200);
+    expect(execCount).toBe(1);
+    expect((await pubRes.json()).data).toEqual({ id: '1', page: 1, execCount: 1 });
+  });
 });

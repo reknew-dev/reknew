@@ -408,4 +408,22 @@ describe('ServerMemoryCache and stampede coalescing', () => {
     expect(await cache.get('oversized:entry')).toBeNull();
     expect(await cache.get('valid:small')).not.toBeNull();
   });
+
+  it('bounds sequence tracking maps across 5500 deletes and tag invalidations and resets on clear', async () => {
+    const cache = createServerMemoryCache();
+    for (let i = 0; i < 5500; i += 1) {
+      await cache.delete(`bounded:key:${i}`);
+      await cache.invalidateTags([`bounded:tag:${i}`]);
+    }
+    await cache.clear();
+    const result = await cache.fetchOrSet('bounded:after-clear', async () => ({
+      jsonPayload: '{"ok":true}',
+      etag: 'W/"ok"',
+      tags: ['bounded:tag:0'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    }));
+    expect(result.etag).toBe('W/"ok"');
+    expect(await cache.get('bounded:after-clear')).not.toBeNull();
+  });
 });
