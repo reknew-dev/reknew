@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handleAction } from '../../packages/reknew/src/server/handlers/action-handler';
 import {
   createTag,
@@ -1241,5 +1241,149 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     expect(pubRes.status).toBe(200);
     expect(execCount).toBe(1);
     expect((await pubRes.json()).data).toEqual({ id: '1', page: 1, execCount: 1 });
+  });
+
+  it('does not call memoryCache.delete on colon-containing tag strings when invalidate(tag) is called', async () => {
+    const memoryCache = createServerMemoryCache();
+    const deleteSpy = vi.spyOn(memoryCache, 'delete');
+    const invalidateTagsSpy = vi.spyOn(memoryCache, 'invalidateTags');
+
+    const tagOnlyAction = serverAction(
+      async () => {
+        invalidate('post:1');
+        return { ok: true };
+      },
+      { id: 'tagOnlyColonAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/tagOnlyColonAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {} }),
+      }),
+      {
+        actions: { tagOnlyColonAction: tagOnlyAction },
+        memoryCache,
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(invalidateTagsSpy).toHaveBeenCalledWith(['post:1']);
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('executes a schema-defaulted loader only once when activeLoaders passes raw empty object', async () => {
+    let runCount = 0;
+    const defaultTag = createTag(() => 'default-list');
+    const defaultedLoader = serverLoader(
+      async (args: { page: number }) => {
+        runCount += 1;
+        return { page: args.page, runCount };
+      },
+      {
+        id: 'defaultedSingleRunLoader',
+        scope: 'public',
+        schema: {
+          parse: (raw: unknown) => {
+            const obj = (raw ?? {}) as { page?: number };
+            return { page: obj.page ?? 1 };
+          },
+        },
+        cacheTag: () => [defaultTag()],
+      },
+    );
+
+    const triggerAction = serverAction(
+      async () => {
+        invalidate('default-list');
+        return { ok: true };
+      },
+      { id: 'triggerDefaultedAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/triggerDefaultedAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          args: {},
+          activeLoaders: [{ loaderId: 'defaultedSingleRunLoader', args: {} }],
+        }),
+      }),
+      {
+        actions: { triggerDefaultedAction: triggerAction },
+        loaders: { defaultedSingleRunLoader: defaultedLoader },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(runCount).toBe(1);
+  });
+
+  it('deletes schema-validated cache key from memoryCache when invalidate(loader, args) is called without cacheTag', async () => {
+    const memoryCache = createServerMemoryCache();
+    const deleteSpy = vi.spyOn(memoryCache, 'delete');
+
+    const noTagLoader = serverLoader(
+      async (args: { id: string; page: number }) => ({ id: args.id, page: args.page }),
+      {
+        id: 'noTagDefaultedLoader',
+        scope: 'public',
+        schema: {
+          parse: (raw: unknown) => {
+            const obj = (raw ?? {}) as { id?: string; page?: number };
+            if (!obj.id) {
+              throw new Error('id required');
+            }
+            return { id: obj.id, page: obj.page ?? 1 };
+          },
+        },
+      },
+    );
+
+    const validatedKey = 'noTagDefaultedLoader:{"id":"1","page":1}';
+    await memoryCache.set(validatedKey, {
+      jsonPayload: JSON.stringify({ data: { id: '1', page: 1 }, etag: 'W/"1"' }),
+      etag: 'W/"1"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    const invalidateByLoader = serverAction(
+      async () => {
+        invalidate(noTagLoader, { id: '1' });
+        return { ok: true };
+      },
+      { id: 'invalidateNoTagAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/invalidateNoTagAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {} }),
+      }),
+      {
+        actions: { invalidateNoTagAction: invalidateByLoader },
+        loaders: { noTagDefaultedLoader: noTagLoader },
+        memoryCache,
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(deleteSpy).toHaveBeenCalledWith('noTagDefaultedLoader:{"id":"1"}');
+    expect(deleteSpy).toHaveBeenCalledWith(validatedKey);
+    expect(await memoryCache.get(validatedKey)).toBeNull();
   });
 });
