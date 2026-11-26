@@ -569,6 +569,63 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('tracks unhoisted public cache hits without misclassifying as STATIC HTML and supports schema-defaulted hoisted STATIC HITs', async () => {
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'unhoistedPubRoute',
+          pattern: '/unhoisted-pub',
+          component: UnhoistedPublicPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [],
+        },
+        {
+          id: 'defaultedSchemaRoute',
+          pattern: '/defaulted-schema',
+          component: DefaultedSchemaPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [defaultedSchemaLoader],
+        },
+      ],
+      match(pathname: string) {
+        const route = this.routes.find((r) => r.pattern === pathname);
+        return route ? { ...route, params: {} } : null;
+      },
+    };
+
+    const pubRes1 = await handleSsr(new Request('https://example.com/unhoisted-pub'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(pubRes1.status).toBe(200);
+    const pubHtml1 = await pubRes1.text();
+    expect(pubHtml1).toContain('unhoistedPubHitLoader:{\\"id\\":\\"42\\"}');
+
+    const pubRes2 = await handleSsr(new Request('https://example.com/unhoisted-pub'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(pubRes2.status).toBe(200);
+    const pubHtml2 = await pubRes2.text();
+    expect(pubHtml2).toContain('unhoistedPubHitLoader:{\\"id\\":\\"42\\"}');
+    expect(await memoryCache.get('html:/unhoisted-pub')).toBeNull();
+
+    const schemaRes1 = await handleSsr(new Request('https://example.com/defaulted-schema'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(schemaRes1.status).toBe(200);
+    expect(await schemaRes1.text()).toContain('Page: <!-- -->1');
+    expect(await memoryCache.get('html:/defaulted-schema')).not.toBeNull();
+
+    const schemaRes2 = await handleSsr(new Request('https://example.com/defaulted-schema'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(schemaRes2.status).toBe(200);
+    expect(await schemaRes2.text()).toContain('Page: <!-- -->1');
+  });
 });
 
 function AttackerNoncePage() {
@@ -593,4 +650,41 @@ function SuspenseErrorPage() {
       <ThrowingBoundaryChild />
     </Suspense>
   );
+}
+
+const unhoistedPubLoader = serverLoader(
+  async ({ id }: { id: string }) => ({ id, title: `Item ${id}` }),
+  {
+    id: 'unhoistedPubHitLoader',
+    scope: 'public',
+    serverStaleTime: 60_000,
+    cacheTag: (args: { id: string }) => [ArticleTag(args.id)],
+  },
+);
+
+function UnhoistedPublicPage() {
+  const item = unhoistedPubLoader.read({ id: '42' });
+  return <div>Item: {item.title}</div>;
+}
+
+const PageNumTag = createTag((p: string) => `page:${p}`);
+
+const defaultedSchemaLoader = serverLoader(
+  async (args: { page: number }) => ({ page: args.page }),
+  {
+    id: 'defaultedSchemaPublicLoader',
+    scope: 'public',
+    schema: {
+      parse: (raw: unknown) => {
+        const obj = (raw ?? {}) as { page?: number };
+        return { page: obj.page ?? 1 };
+      },
+    },
+    cacheTag: (args: { page: number }) => [PageNumTag(args.page.toFixed(0))],
+  },
+);
+
+function DefaultedSchemaPage() {
+  const data = defaultedSchemaLoader.read({ page: 1 });
+  return <div>Page: {data.page}</div>;
 }
