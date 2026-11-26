@@ -1472,13 +1472,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           ? `${earlyHeadHtml.slice(0, rootDivIdx)}${cacheScriptTag}\n  ${earlyHeadHtml.slice(rootDivIdx)}`
           : `${earlyHeadHtml}${cacheScriptTag}`;
 
-      if (
-        isPurePublic &&
-        isGetOrHead &&
-        options.serverMemoryCache &&
-        !options.disableHtmlCache &&
-        minServerStaleTime > 0
-      ) {
+      if (isPurePublic && isGetOrHead && !options.disableHtmlCache && minServerStaleTime > 0) {
         const reader = reactStream.getReader();
         const decoder = new TextDecoder();
         let reactHtml = '';
@@ -1507,17 +1501,24 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         headers.set('Content-Security-Policy', csp);
 
         if (effectiveIsPurePublic && !hadRenderError) {
-          const nonceSentinel = createNonceSentinel();
-          const htmlTemplate = fullHtml.replaceAll(`nonce="${nonce}"`, `nonce="${nonceSentinel}"`);
-          const etag = generateWeakEtag(htmlTemplate);
+          const etag = generateWeakEtag(
+            fullHtml.replaceAll(`nonce="${nonce}"`, 'nonce="__REKNEW_NONCE__etag__"'),
+          );
 
-          await options.serverMemoryCache.set(cacheKey, {
-            jsonPayload: serializeCachedHtmlTemplate(nonceSentinel, htmlTemplate),
-            etag,
-            tags: combinedTags,
-            createdAt: Date.now(),
-            ttlMs: minServerStaleTime,
-          });
+          if (options.serverMemoryCache) {
+            const nonceSentinel = createNonceSentinel();
+            const htmlTemplate = fullHtml.replaceAll(
+              `nonce="${nonce}"`,
+              `nonce="${nonceSentinel}"`,
+            );
+            await options.serverMemoryCache.set(cacheKey, {
+              jsonPayload: serializeCachedHtmlTemplate(nonceSentinel, htmlTemplate),
+              etag,
+              tags: combinedTags,
+              createdAt: Date.now(),
+              ttlMs: minServerStaleTime,
+            });
+          }
 
           headers.set('ETag', etag);
           headers.set(

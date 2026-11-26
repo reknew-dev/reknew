@@ -165,7 +165,12 @@ export async function handlePublicLoader(
     }
   }
 
-  function buildHeaders(etag: string, ageSeconds?: number, isControl = false): Headers {
+  function buildHeaders(
+    etag: string,
+    ageSeconds?: number,
+    isControl = false,
+    tags: string[] = [],
+  ): Headers {
     const headers = new Headers();
     headers.set('Content-Type', 'application/json');
     headers.set('ETag', etag);
@@ -178,6 +183,9 @@ export async function handlePublicLoader(
       headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
       if (ageSeconds !== undefined && ageSeconds >= 0) {
         headers.set('Age', String(ageSeconds));
+      }
+      if (tags.length > 0) {
+        headers.set('Cache-Tag', tags.join(', '));
       }
     }
     if (isReloadRequired) {
@@ -196,12 +204,17 @@ export async function handlePublicLoader(
       if (!resolved.isControl && matchesIfNoneMatch(ifNoneMatch, resolved.etag)) {
         return new Response(null, {
           status: 304,
-          headers: buildHeaders(resolved.etag, resolved.ageSeconds),
+          headers: buildHeaders(resolved.etag, resolved.ageSeconds, false, resolved.tags),
         });
       }
       return new Response(request.method === 'HEAD' ? null : resolved.jsonPayload, {
         status: 200,
-        headers: buildHeaders(resolved.etag, resolved.ageSeconds, resolved.isControl),
+        headers: buildHeaders(
+          resolved.etag,
+          resolved.ageSeconds,
+          resolved.isControl,
+          resolved.tags,
+        ),
       });
     }
   }
@@ -304,12 +317,12 @@ export async function handlePublicLoader(
   if (!isBypassedByRev && !entryData.isControl && matchesIfNoneMatch(ifNoneMatch, entryData.etag)) {
     return new Response(null, {
       status: 304,
-      headers: buildHeaders(entryData.etag, ageSeconds),
+      headers: buildHeaders(entryData.etag, ageSeconds, false, entryData.tags),
     });
   }
 
   return new Response(request.method === 'HEAD' ? null : entryData.jsonPayload, {
     status: 200,
-    headers: buildHeaders(entryData.etag, ageSeconds, entryData.isControl),
+    headers: buildHeaders(entryData.etag, ageSeconds, entryData.isControl, entryData.tags),
   });
 }
