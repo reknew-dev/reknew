@@ -175,7 +175,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         hydrateUserScope(payload.userScope);
       } else if (payload.userScope !== currentUserScope) {
         lastScopeChangeBatchSeq = batchSeq;
-        clearPrivateCacheInternal(payload.userScope, false);
+        clearPrivateCacheInternal(
+          payload.userScope,
+          false,
+          new Set(Object.keys(payload.updated ?? {})),
+        );
       }
     }
     return payload;
@@ -514,6 +518,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       inFlight.reason = error;
       inFlight.__reject?.(error);
       inFlightPromises.delete(key);
+      inFlightScopes.delete(key);
     }
 
     const existing = entries.get(key);
@@ -575,7 +580,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
     notifySubscribers(key);
 
-    return () => {
+    const rollback = (() => {
       const current = overlaysByKey.get(key);
       if (current) {
         const filtered = current.filter((o) => o.id !== overlayId);
@@ -597,7 +602,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         pendingOverlaySnapshots.delete(key);
       }
       notifySubscribers(key);
-    };
+    }) as (() => void) & { overlayId?: string };
+    rollback.overlayId = overlayId;
+    return rollback;
   }
 
   function addRevisionToken(token: string, tags: string[], expireAt?: number): void {
@@ -703,6 +710,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     invalidatedTags: string[],
     rev?: string,
     clearAllOverlays = true,
+    removeOverlayIds?: ReadonlySet<string>,
   ): void {
     if (rev && invalidatedTags.length > 0) {
       addRevisionToken(rev, invalidatedTags);
@@ -712,6 +720,16 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       bumpWriteGen(key);
       if (clearAllOverlays) {
         overlaysByKey.delete(key);
+      } else if (removeOverlayIds && removeOverlayIds.size > 0) {
+        const current = overlaysByKey.get(key);
+        if (current) {
+          const filtered = current.filter((o) => !removeOverlayIds.has(o.id));
+          if (filtered.length === 0) {
+            overlaysByKey.delete(key);
+          } else {
+            overlaysByKey.set(key, filtered);
+          }
+        }
       }
       pendingOverlaySnapshots.delete(key);
       const inFlight = inFlightPromises.get(key) as
@@ -849,7 +867,11 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     };
   }
 
-  function clearPrivateCacheInternal(newUserScope?: string, bumpExternal = true): void {
+  function clearPrivateCacheInternal(
+    newUserScope?: string,
+    bumpExternal = true,
+    preserveWriteGenKeys?: Set<CacheKey>,
+  ): void {
     const prevScope = currentUserScope;
     currentUserScope = newUserScope;
     if (bumpExternal) {
@@ -857,10 +879,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
 
     activeRevTokens.length = 0;
+    ephemeralControlEnvelopes.clear();
 
     for (const [key, entry] of entries.entries()) {
       if (entry.scope === 'private') {
-        bumpWriteGen(key);
+        if (!preserveWriteGenKeys?.has(key)) {
+          bumpWriteGen(key);
+        }
         entries.delete(key);
         overlaysByKey.delete(key);
         pendingOverlaySnapshots.delete(key);
@@ -874,6 +899,14 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           clearTimeout(timer);
           gcTimers.delete(key);
         }
+        notifySubscribers(key);
+      }
+    }
+
+    for (const key of pendingOverlaySnapshots.keys()) {
+      if (entries.get(key)?.scope !== 'public') {
+        pendingOverlaySnapshots.delete(key);
+        overlaysByKey.delete(key);
         notifySubscribers(key);
       }
     }
@@ -911,6 +944,12 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       if (entry.status === 'error' && (!keyPrefix || key.startsWith(keyPrefix))) {
         bumpWriteGen(key);
         entries.delete(key);
+        notifySubscribers(key);
+      }
+    }
+    for (const key of ephemeralControlEnvelopes.keys()) {
+      if (!keyPrefix || key.startsWith(keyPrefix)) {
+        ephemeralControlEnvelopes.delete(key);
         notifySubscribers(key);
       }
     }
@@ -1215,8 +1254,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
               scope: loaderScope,
               rev,
             });
+            if (fallbackRes.status !== 200) {
+              const fallbackErr = new Error(`Fetcher returned status ${fallbackRes.status}`);
+              reactPromise.status = 'rejected';
+              reactPromise.reason = fallbackErr;
+              throw fallbackErr;
+            }
             if (
-              fallbackRes.status === 200 &&
               fallbackRes.data !== undefined &&
               !isControlEnvelope(fallbackRes.data) &&
               (baseWriteGen.get(key) ?? 0) === reqGen
