@@ -115,12 +115,10 @@ export function useRouter(): RouterContextValue {
   return context;
 }
 
-export function useParams<P extends keyof ReknewRouteMap>(): ReknewRouteMap[P];
 export function useParams<
-  T extends Record<string, string | undefined> = Record<string, string>,
->(): T;
-export function useParams(): Record<string, string | undefined> {
-  return useContext(ParamsContext);
+  T extends keyof ReknewRouteMap | Record<string, string | undefined> = Record<string, string>,
+>(): T extends keyof ReknewRouteMap ? ReknewRouteMap[T] : T {
+  return useContext(ParamsContext) as T extends keyof ReknewRouteMap ? ReknewRouteMap[T] : T;
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
@@ -687,8 +685,6 @@ export function Link({
   const preloadedOnViewportRef = useRef<string | null>(null);
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
-  const searchParamsKeyRef = useRef(searchParams.toString());
-  searchParamsKeyRef.current = searchParams.toString();
 
   const currentQuery = searchParams ? searchParams.toString() : '';
   const currentRouteBase = `${pathname}${currentQuery ? `?${currentQuery}` : ''}`;

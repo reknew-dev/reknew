@@ -39,10 +39,10 @@ importers:
         specifier: ^1.4.5
         version: 1.4.5
       react:
-        specifier: ^19.0.0
+        specifier: ^19.2.0
         version: 19.3.1
       react-dom:
-        specifier: ^19.0.0
+        specifier: ^19.2.0
         version: 19.3.1(react@19.3.1)
       typescript:
         specifier: ^6.0.3
@@ -101,10 +101,10 @@ importers:
         specifier: ^1.4.5
         version: 1.4.5
       react:
-        specifier: ^19.0.0
+        specifier: ^19.2.0
         version: 19.3.1
       react-dom:
-        specifier: ^19.0.0
+        specifier: ^19.2.0
         version: 19.3.1(react@19.3.1)
       tsup:
         specifier: ^8.5.1

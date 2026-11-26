@@ -35,4 +35,8 @@ jobs:
 
       - run: pnpm build
 
+      - run: pnpm --dir examples/basic-blog exec tsc --noEmit
+
+      - run: pnpm --dir examples/fsd-ecommerce exec tsc --noEmit
+
       - run: pnpm test

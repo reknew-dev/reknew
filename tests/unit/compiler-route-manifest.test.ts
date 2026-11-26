@@ -389,21 +389,21 @@ export default function DocsPage() {
 
   it('ranks required catch-all routes before optional catch-all routes', () => {
     const appDir = join(tempDir, 'app');
-    mkdirSync(join(appDir, 'files', '[...req]'), { recursive: true });
-    mkdirSync(join(appDir, 'guides', '[[...opt]]'), { recursive: true });
+    mkdirSync(join(appDir, 'docs', '[...req]'), { recursive: true });
+    mkdirSync(join(appDir, 'docs', '[[...opt]]'), { recursive: true });
 
     writeFileSync(
-      join(appDir, 'files', '[...req]', 'page.tsx'),
+      join(appDir, 'docs', '[...req]', 'page.tsx'),
       'export default function F() { return null; }',
     );
     writeFileSync(
-      join(appDir, 'guides', '[[...opt]]', 'page.tsx'),
+      join(appDir, 'docs', '[[...opt]]', 'page.tsx'),
       'export default function G() { return null; }',
     );
 
     const manifest = generateRouteManifest(appDir, tempDir);
-    const reqIdx = manifest.routes.findIndex((r) => r.path === '/files/*req');
-    const optIdx = manifest.routes.findIndex((r) => r.path === '/guides/*opt?');
+    const reqIdx = manifest.routes.findIndex((r) => r.path === '/docs/*req');
+    const optIdx = manifest.routes.findIndex((r) => r.path === '/docs/*opt?');
     expect(reqIdx).toBeGreaterThan(-1);
     expect(optIdx).toBeGreaterThan(-1);
     expect(reqIdx).toBeLessThan(optIdx);
