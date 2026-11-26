@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   generateRouteManifest,
+  generateRoutesDeclaration,
   matchRoute,
 } from '../../packages/reknew/src/compiler/manifest-generator';
 
@@ -337,5 +338,52 @@ export default function AccountPage() {
     expect(accountRoute?.hoistedLoaders[0]?.scope).toBe('private');
     expect(accountRoute?.hoistedLoaders[0]?.staleTime).toBe(15000);
     expect(accountRoute?.hoistedLoaders[0]?.loaderId).toMatch(/^loader_accountSecretLoader_/);
+  });
+
+  it('supports optional catch-all [[...slug]], decodes URI params, preserves :idDetail in d.ts, skips non-loader reader.read(), and detects duplicate routes', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'docs', '[[...slug]]'), { recursive: true });
+    mkdirSync(join(appDir, 'items', '[id]', 'detail', '[idDetail]'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'docs', '[[...slug]]', 'page.tsx'),
+      `
+export default function DocsPage() {
+  const reader = { read: () => 'local' };
+  return <div>{reader.read()}</div>;
+}
+`,
+    );
+    writeFileSync(
+      join(appDir, 'items', '[id]', 'detail', '[idDetail]', 'page.tsx'),
+      'export default function ItemDetail() { return null; }',
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const docsRoute = manifest.routes.find((r) => r.path.includes('*slug'));
+    expect(docsRoute).toBeDefined();
+    expect(docsRoute?.hoistedLoaders).toHaveLength(0);
+
+    expect(matchRoute(manifest, '/docs')?.route.id).toBe(docsRoute?.id);
+    expect(matchRoute(manifest, '/docs/getting%20started/intro')?.params.slug).toBe(
+      'getting started/intro',
+    );
+
+    const dts = generateRoutesDeclaration(manifest.routes);
+    expect(dts).toContain('slug?: string');
+    expect(dts).toContain("'/items/:id/detail/:idDetail': { id: string; idDetail: string }");
+
+    mkdirSync(join(appDir, '(g1)', 'dup'), { recursive: true });
+    mkdirSync(join(appDir, '(g2)', 'dup'), { recursive: true });
+    writeFileSync(
+      join(appDir, '(g1)', 'dup', 'page.tsx'),
+      'export default function A() { return null; }',
+    );
+    writeFileSync(
+      join(appDir, '(g2)', 'dup', 'page.tsx'),
+      'export default function B() { return null; }',
+    );
+
+    expect(() => generateRouteManifest(appDir, tempDir)).toThrow(/Duplicate route path/i);
   });
 });

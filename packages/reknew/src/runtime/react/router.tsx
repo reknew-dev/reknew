@@ -19,6 +19,7 @@ import React, {
 } from 'react';
 import { preload } from 'react-dom';
 import type {
+  AppRoutePath,
   DataCache,
   DebugLoaderLogEntry,
   DebugLoaderStatus,
@@ -42,7 +43,7 @@ import { createPrefetchQueue } from './prefetch-queue';
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
 
 export interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> {
-  to: string;
+  to: AppRoutePath | (string & {});
   replace?: boolean;
   prefetch?: PrefetchStrategy;
   ref?: Ref<HTMLAnchorElement>;
@@ -97,11 +98,7 @@ function parseNavigationUrl(
         : 'http://reknew.local';
   const url = new URL(to, base);
   const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
-  const isExternal =
-    typeof window !== 'undefined' &&
-    Boolean(window.location?.origin) &&
-    isHttp &&
-    url.origin !== window.location.origin;
+  const isExternal = to.startsWith('//') || (isHttp && url.origin !== origin);
   return { url, isExternal, isNonHttp: !isHttp };
 }
 
@@ -115,7 +112,9 @@ export function useRouter(): RouterContextValue {
   return context;
 }
 
-export function useParams<T extends Record<string, string> = Record<string, string>>(): T {
+export function useParams<
+  T extends Record<string, string | undefined> = Record<string, string>,
+>(): T {
   const params = useContext(ParamsContext);
   return params as T;
 }

@@ -603,3 +603,14 @@ export interface VerifyRevisionTokenResult {
     | 'mismatched_scope'
     | 'unmatched_tags';
 }
+
+/**
+ * Module-augmentable route map generated into .reknew/routes.d.ts.
+ */
+// biome-ignore lint/suspicious/noEmptyInterface: augmented by generated .reknew/routes.d.ts
+export interface ReknewRouteMap {}
+
+/**
+ * Typed application route path derived from ReknewRouteMap when generated.
+ */
+export type AppRoutePath = keyof ReknewRouteMap extends never ? string : keyof ReknewRouteMap;
