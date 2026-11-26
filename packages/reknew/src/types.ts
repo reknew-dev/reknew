@@ -1,3 +1,5 @@
+import type { ComponentType } from 'react';
+
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonArray = JsonSerializable[];
 export type JsonObject = { [key: string]: JsonSerializable | undefined };
@@ -423,17 +425,17 @@ export interface MatchedRoute {
   pattern: string;
   params: Record<string, string>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic route components
-  component: React.ComponentType<any>;
+  component: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
-  layout?: React.ComponentType<any>;
+  layout?: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic nested layout components
-  layouts?: Array<React.ComponentType<any>>;
+  layouts?: Array<ComponentType<any>>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic loading components
-  loading?: React.ComponentType<any>;
+  loading?: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic error components
-  error?: React.ComponentType<any>;
+  error?: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
-  notFound?: React.ComponentType<any>;
+  notFound?: ComponentType<any>;
   head?: AnyHeadDefinition;
   loaders?: AnyServerLoader[];
   preloadChunk?: () => Promise<unknown>;
@@ -597,13 +599,4 @@ export interface VerifyRevisionTokenResult {
     | 'invalid_signature'
     | 'mismatched_scope'
     | 'unmatched_tags';
-}
-
-declare global {
-  interface ImportMeta {
-    env?: {
-      DEV?: boolean;
-      [key: string]: unknown;
-    };
-  }
 }

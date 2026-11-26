@@ -121,7 +121,10 @@ export function createLoaderDebugEntry(
  * Emits a client debug telemetry event to the Vite dev server over /_reknew/debug in DEV mode.
  */
 export function emitClientDebugEvent(event: DebugClientLogEvent): void {
-  if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
+  if (
+    typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV === true
+  ) {
     if (typeof fetch === 'function') {
       fetch('/_reknew/debug', {
         method: 'POST',

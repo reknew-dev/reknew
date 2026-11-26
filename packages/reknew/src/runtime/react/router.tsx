@@ -275,7 +275,7 @@ export function RouterRoot({
     if (
       navStartTimeRef.current !== null &&
       typeof import.meta !== 'undefined' &&
-      import.meta.env?.DEV
+      (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV === true
     ) {
       const navDuration =
         typeof performance !== 'undefined' ? performance.now() - navStartTimeRef.current : 0;
@@ -785,7 +785,10 @@ export function Link({
         await Promise.allSettled(prefetchTasks);
       }
 
-      if (typeof import.meta !== 'undefined' && import.meta.env?.DEV) {
+      if (
+        typeof import.meta !== 'undefined' &&
+        (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV === true
+      ) {
         const totalDuration =
           typeof performance !== 'undefined' ? performance.now() - prefetchStartTime : 0;
         const chunkGroups = initialChunkGroups.map((g) =>

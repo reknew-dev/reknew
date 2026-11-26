@@ -51,7 +51,23 @@ export interface RequestContextData {
   }>;
 }
 
-const storage = new AsyncLocalStorage<RequestContextData>();
+const ALS_STORAGE_SYMBOL = Symbol.for('reknew.RequestContextStorage');
+const globalAlsRegistry = globalThis as unknown as Record<
+  symbol,
+  AsyncLocalStorage<RequestContextData> | undefined
+>;
+
+function getOrCreateRequestContextStorage(): AsyncLocalStorage<RequestContextData> {
+  const existing = globalAlsRegistry[ALS_STORAGE_SYMBOL];
+  if (existing) {
+    return existing;
+  }
+  const created = new AsyncLocalStorage<RequestContextData>();
+  globalAlsRegistry[ALS_STORAGE_SYMBOL] = created;
+  return created;
+}
+
+const storage = getOrCreateRequestContextStorage();
 setRequestContextGetter(() => storage.getStore());
 
 const SENSITIVE_HEADERS = new Set([
@@ -181,7 +197,9 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
 
   function assertCanAccessPrivate(resourceName: string): void {
     if (getActiveScope() === 'public') {
-      const isDev = typeof import.meta !== 'undefined' && import.meta.env?.DEV;
+      const isDev =
+        typeof import.meta !== 'undefined' &&
+        (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV === true;
       const guide = isDev
         ? ` Accessing "${resourceName}" inside a public loader leaks personalized or privileged data to public CDNs and shared memory caches. To resolve this, change the loader to scope: 'private', or remove the "${resourceName}" dependency.`
         : ` Access to ${resourceName} is forbidden in public scope.`;
@@ -232,7 +250,9 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     if (activeScope === 'public') {
       const sensitiveHeader = detectSensitiveHeader(input, fetchInit);
       if (sensitiveHeader) {
-        const isDev = typeof import.meta !== 'undefined' && import.meta.env?.DEV;
+        const isDev =
+          typeof import.meta !== 'undefined' &&
+          (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV === true;
         const guide = isDev
           ? ` Including sensitive authentication header "${sensitiveHeader}" inside a public loader can leak personalized data or credentials to public CDNs and shared memory caches. To resolve this, change the loader to scope: 'private', or remove the "${sensitiveHeader}" header.`
           : ` Sensitive header "${sensitiveHeader}" is forbidden in public scope fetch.`;
