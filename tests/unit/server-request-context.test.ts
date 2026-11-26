@@ -336,4 +336,22 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('evicts rejected promises from memoizeLoader so subsequent calls retry', async () => {
+    const ctx = createRequestContext({ currentScope: 'private' });
+    let attempt = 0;
+
+    const first = ctx.memoizeLoader('flakyLoader', { id: 1 }, async () => {
+      attempt += 1;
+      throw new Error('transient failure');
+    });
+    await expect(first).rejects.toThrow('transient failure');
+
+    const second = ctx.memoizeLoader('flakyLoader', { id: 1 }, async () => {
+      attempt += 1;
+      return { ok: true };
+    });
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(attempt).toBe(2);
+  });
 });

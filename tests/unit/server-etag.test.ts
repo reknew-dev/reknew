@@ -49,4 +49,8 @@ describe('Server Weak ETag and RFC 9110 parser', () => {
     expect(matchesIfNoneMatch('W/"v1", W/"v2", "v3"', 'W/"v2"')).toBe(true);
     expect(matchesIfNoneMatch('W/"v1", W/"v2", "v3"', 'W/"v4"')).toBe(false);
   });
+
+  it('computes canonical xxHash64 for inputs >= 32 bytes', () => {
+    expect(generateWeakEtag('a'.repeat(32))).toBe('W/"856e843298f99ad7"');
+  });
 });

@@ -11,7 +11,11 @@ function serializeCanonical(value: unknown): string {
   }
 
   const type = typeof value;
-  if (type === 'number' || type === 'boolean') {
+  if (type === 'number') {
+    return Number.isFinite(value) ? String(value) : 'null';
+  }
+
+  if (type === 'boolean') {
     return String(value);
   }
 
@@ -43,7 +47,8 @@ function serializeCanonical(value: unknown): string {
 }
 
 export function safeJsonSerialize(value: unknown): string {
-  return JSON.stringify(value)
+  const json = JSON.stringify(value) ?? 'null';
+  return json
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/&/g, '\\u0026')
@@ -119,6 +124,9 @@ function validateSerializable(value: unknown, path: string, seen: Set<object>): 
 }
 
 export function normalizeLoaderData<T>(raw: T): T {
+  if (raw === undefined) {
+    return undefined as T;
+  }
   if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
     assertJsonSerializable(raw);
   }

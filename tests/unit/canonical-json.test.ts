@@ -129,4 +129,12 @@ describe('normalizeLoaderData', () => {
     expect(normalized).toEqual(original);
     expect(normalized).not.toBe(original);
   });
+
+  it('serializes NaN/Infinity as null, safeJsonSerialize(undefined) as null, and returns undefined for normalizeLoaderData(undefined)', () => {
+    expect(
+      canonicalJson({ a: Number.NaN, b: Number.POSITIVE_INFINITY, c: Number.NEGATIVE_INFINITY }),
+    ).toBe('{"a":null,"b":null,"c":null}');
+    expect(safeJsonSerialize(undefined)).toBe('null');
+    expect(normalizeLoaderData(undefined)).toBeUndefined();
+  });
 });

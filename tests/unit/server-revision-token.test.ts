@@ -209,4 +209,37 @@ describe('Revision token utility (rev)', () => {
     expect(mismatchedScope.valid).toBe(false);
     expect(mismatchedScope.reason).toBe('mismatched_scope');
   });
+
+  it('rejects guest tokens when expectedUserScope is explicitly non-guest and validates secret/userScope', async () => {
+    const guestToken = await createRevisionToken({
+      expireAt: Date.now() + 15_000,
+      userScope: 'guest',
+      invalidatedTags: ['post:1'],
+      secret: secret1,
+    });
+
+    const res = await verifyRevisionToken({
+      token: guestToken,
+      expectedUserScope: 'user_a',
+      loaderTags: ['post:1'],
+      secrets: [secret1],
+    });
+    expect(res.valid).toBe(false);
+    expect(res.reason).toBe('mismatched_scope');
+
+    await expect(
+      createRevisionToken({
+        invalidatedTags: ['post:1'],
+        secret: '',
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      createRevisionToken({
+        invalidatedTags: ['post:1'],
+        secret: secret1,
+        userScope: 'user.with.dot',
+      }),
+    ).rejects.toThrow();
+  });
 });

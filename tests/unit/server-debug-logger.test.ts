@@ -640,4 +640,36 @@ describe('createDebugLogger', () => {
 
     expect(output).toBe(expected);
   });
+
+  it('safely formats primitive non-object args and circular references in args', () => {
+    const circular: Record<string, unknown> = { id: 1 };
+    circular.self = circular;
+
+    const output = formatDebugLog({
+      kind: 'client',
+      type: 'CSR',
+      path: '/safe',
+      durationMs: 2.0,
+      chunks: [],
+      loaders: [
+        {
+          scope: 'private',
+          name: 'primitiveArgsLoader',
+          args: 'raw-string' as unknown as Record<string, unknown>,
+          status: 'HIT',
+          durationMs: 1.0,
+        },
+        {
+          scope: 'private',
+          name: 'circularArgsLoader',
+          args: circular,
+          status: 'MISS',
+          durationMs: 3.0,
+        },
+      ],
+    });
+
+    expect(output).toContain('primitiveArgsLoader("raw-string")');
+    expect(output).toContain('circularArgsLoader(');
+  });
 });

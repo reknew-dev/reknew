@@ -8,11 +8,23 @@ import type {
   ReknewDebugOptions,
 } from '../types';
 
-function formatArgs(name: string, args?: Record<string, unknown>): string {
-  if (!args || Object.keys(args).length === 0) {
+function formatArgs(name: string, args?: unknown): string {
+  if (args === undefined) {
     return `${name}()`;
   }
-  return `${name}(${JSON.stringify(args)})`;
+  if (
+    typeof args === 'object' &&
+    args !== null &&
+    !Array.isArray(args) &&
+    Object.keys(args).length === 0
+  ) {
+    return `${name}()`;
+  }
+  try {
+    return `${name}(${JSON.stringify(args)})`;
+  } catch {
+    return `${name}([unserializable])`;
+  }
 }
 
 function formatLoaderLine(loader: DebugLoaderLogEntry): string {
