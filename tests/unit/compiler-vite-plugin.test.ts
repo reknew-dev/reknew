@@ -858,4 +858,196 @@ export default config;
     );
     expect(adapterSet).toHaveBeenCalledTimes(1);
   });
+
+  it('skips client-entry config injection when isSsrBuild is true', async () => {
+    const tempDir = join(tmpdir(), `reknew-ssr-build-${Date.now()}`);
+    mkdirSync(tempDir, { recursive: true });
+    try {
+      const plugin = reknew();
+      const configHook = plugin.config as (
+        userConfig: { root?: string; build?: { ssr?: boolean } },
+        env: { command: string; mode: string; isSsrBuild?: boolean },
+      ) => unknown;
+
+      expect(
+        configHook({ root: tempDir }, { command: 'build', mode: 'production', isSsrBuild: true }),
+      ).toBeUndefined();
+      expect(
+        configHook(
+          { root: tempDir, build: { ssr: true } },
+          { command: 'build', mode: 'production' },
+        ),
+      ).toBeUndefined();
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('emits default private scope, revalidateOnFocus: true, and .catch reset in virtual:reknew/routes', async () => {
+    const tempDir = join(tmpdir(), `reknew-virtual-routes-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app/page.tsx'),
+      `import { serverLoader, useCache } from 'reknew';
+export const myLoader = serverLoader(async () => ({ ok: true }));
+export default function Page() {
+  useCache(myLoader);
+  return null;
+}
+`,
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+      const loadHook = plugin.load as (id: string) => string | null;
+      const code = loadHook('\0virtual:reknew/routes');
+      expect(code).toContain('"scope":"private"');
+      expect(code).toContain('"revalidateOnFocus":true');
+      expect(code).toContain('inFlightPromise = null');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('renders root app/not-found.tsx with 404 for unmatched HTML routes and preserves nonce on dev scripts', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-404-csp-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app/layout.tsx'),
+      'export default function RootLayout({ children }: { children: unknown }) { return children; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app/page.tsx'),
+      'export default function Home() { return "home"; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app/not-found.tsx'),
+      'export default function NotFound() { return "custom-404"; }',
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: {
+            statusCode: number;
+            statusMessage: string;
+            setHeader: (k: string, v: unknown) => void;
+            write: (chunk: unknown) => void;
+            end: (chunk?: unknown) => void;
+          },
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        transformIndexHtml: async (_url: string, html: string) =>
+          html.replace('<head>', '<head><script type="module" src="/@vite/client"></script>'),
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            return {
+              handleRpcRequest: (await import('../../packages/reknew/src/server')).handleRpcRequest,
+              getAllServerLoaders: () => new Map(),
+              getAllServerActions: () => new Map(),
+              handleSsr: async () =>
+                new Response('<!doctype html><html><head></head><body>OK</body></html>', {
+                  status: 200,
+                  headers: {
+                    'content-type': 'text/html; charset=utf-8',
+                    'content-security-policy': "script-src 'self' 'nonce-devnonce123'",
+                  },
+                }),
+            };
+          }
+          if (id.endsWith('not-found.tsx')) {
+            return { default: () => 'custom-404' };
+          }
+          if (id.endsWith('layout.tsx')) {
+            return { default: ({ children }: { children: unknown }) => children };
+          }
+          return { default: () => 'home' };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      let nextCalled = false;
+      await middleware?.(
+        { url: '/logo.png?v=1', method: 'GET', headers: { accept: '*/*' } },
+        {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: () => {},
+          write: () => {},
+          end: () => {},
+        },
+        () => {
+          nextCalled = true;
+        },
+      );
+      expect(nextCalled).toBe(true);
+
+      let status404 = 0;
+      await middleware?.(
+        { url: '/does-not-exist', method: 'GET', headers: { accept: 'text/html' } },
+        {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: () => {},
+          write: () => {},
+          end: () => {},
+        },
+        () => {},
+      );
+      const resObj404 = {
+        statusCode: 200,
+        statusMessage: 'OK',
+        setHeader: () => {},
+        write: () => {},
+        end: () => {
+          status404 = resObj404.statusCode;
+        },
+      };
+      await middleware?.(
+        { url: '/does-not-exist', method: 'GET', headers: { accept: 'text/html' } },
+        resObj404,
+        () => {},
+      );
+      expect(status404).toBe(404);
+
+      const chunks: string[] = [];
+      const resObj200 = {
+        statusCode: 200,
+        statusMessage: 'OK',
+        setHeader: () => {},
+        write: (c: unknown) => chunks.push(String(c)),
+        end: (c?: unknown) => {
+          if (c) chunks.push(String(c));
+        },
+      };
+      await middleware?.(
+        { url: '/', method: 'GET', headers: { accept: 'text/html' } },
+        resObj200,
+        () => {},
+      );
+      const htmlOut = chunks.join('');
+      expect(htmlOut).toContain('nonce="devnonce123"');
+      expect(htmlOut).toContain('/@vite/client');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

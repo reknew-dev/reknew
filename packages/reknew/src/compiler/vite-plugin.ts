@@ -20,7 +20,7 @@ import type {
   RouteManifest as RuntimeRouteManifest,
   ServerCacheStoreAdapter,
 } from '../types';
-import { transformServerCode } from './ast-transform';
+import { parseModuleAst, transformServerCode } from './ast-transform';
 import {
   extractHeadModule,
   generateRouteManifest,
@@ -45,13 +45,19 @@ export interface ReknewPluginOptions {
   };
 }
 
+export type ViteAliasConfig =
+  | Record<string, string>
+  | Array<{ find: string | RegExp; replacement: string }>;
+
 export interface ClientBoundaryCheckOptions {
   ssr?: boolean;
   serverOnlyPackages?: string[];
   projectRoot?: string;
+  aliases?: ViteAliasConfig;
 }
 
-const SERVER_MODULE_REGEX = /\.server(?:\.(?:ts|tsx|js|jsx|mjs|cjs))?(?:\?.*)?$/;
+const BUILTIN_SERVER_PACKAGES = ['reknew/server', 'reknew/vite'];
+const SERVER_MODULE_REGEX = /\.server(?:\.(?:ts|tsx|js|jsx|mjs|cjs))?$/;
 const SUPPORTED_SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
 const REKNEW_CONFIG_FILES = [
   'reknew.config.ts',
@@ -169,6 +175,109 @@ function copyWebResponseHeaders(res: ServerResponse, headers: Headers): void {
   });
 }
 
+function extractCspNonce(cspHeader: string | null): string | null {
+  if (!cspHeader) {
+    return null;
+  }
+  const match = cspHeader.match(/'nonce-([^']+)'/);
+  return match?.[1] ?? null;
+}
+
+function allowDevWsInCsp(headers: Headers): Headers {
+  const csp = headers.get('content-security-policy');
+  if (!csp) {
+    return headers;
+  }
+  const nextHeaders = new Headers(headers);
+  if (/connect-src\s+[^;]+/i.test(csp)) {
+    const updated = csp.replace(/connect-src\s+([^;]+)/i, (_m, val: string) => {
+      const additions: string[] = [];
+      if (!/\bws:/i.test(val)) additions.push('ws:');
+      if (!/\bwss:/i.test(val)) additions.push('wss:');
+      return additions.length > 0
+        ? `connect-src ${val} ${additions.join(' ')}`
+        : `connect-src ${val}`;
+    });
+    nextHeaders.set('content-security-policy', updated);
+  }
+  return nextHeaders;
+}
+
+function injectNonceIntoScripts(htmlSnippet: string, nonce: string | null): string {
+  if (!nonce) {
+    return htmlSnippet;
+  }
+  return htmlSnippet.replace(/<script\b(?![^>]*\bnonce=)/gi, `<script nonce="${nonce}"`);
+}
+
+async function extractDevHeadScripts(
+  transformIndexHtml: ((url: string, html: string) => Promise<string>) | undefined,
+  url: string,
+  nonce: string | null,
+): Promise<string> {
+  if (!transformIndexHtml) {
+    return '';
+  }
+  const probe = await transformIndexHtml(url, '<head></head>');
+  const match = probe.match(/<head>([\s\S]*?)<\/head>/i);
+  const inner = match?.[1] ?? '';
+  return injectNonceIntoScripts(inner, nonce);
+}
+
+async function sendStreamingDevHtmlResponse(
+  res: ServerResponse,
+  webResponse: Response,
+  devHeadScripts: string,
+): Promise<void> {
+  const headers = allowDevWsInCsp(webResponse.headers);
+  res.statusCode = webResponse.status;
+  res.statusMessage = webResponse.statusText;
+  copyWebResponseHeaders(res, headers);
+  if (!webResponse.body) {
+    res.end();
+    return;
+  }
+  if (!devHeadScripts) {
+    const reader = webResponse.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(value);
+      }
+    } finally {
+      res.end();
+    }
+    return;
+  }
+
+  const reader = webResponse.body.getReader();
+  const decoder = new TextDecoder();
+  let injected = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!injected) {
+        const text = decoder.decode(value, { stream: true });
+        const headIdx = text.indexOf('<head>');
+        if (headIdx !== -1) {
+          injected = true;
+          const patched = `${text.slice(0, headIdx + 6)}${devHeadScripts}${text.slice(headIdx + 6)}`;
+          res.write(patched);
+          continue;
+        }
+        injected = true;
+        res.write(`${devHeadScripts}${text}`);
+        continue;
+      }
+      res.write(value);
+    }
+  } finally {
+    res.end();
+  }
+}
+
 async function sendWebResponse(res: ServerResponse, webResponse: Response): Promise<void> {
   res.statusCode = webResponse.status;
   res.statusMessage = webResponse.statusText;
@@ -189,17 +298,141 @@ async function sendWebResponse(res: ServerResponse, webResponse: Response): Prom
   }
 }
 
+function stripQueryAndHash(id: string): string {
+  const qIdx = id.indexOf('?');
+  const hIdx = id.indexOf('#');
+  let cutIdx = id.length;
+  if (qIdx !== -1 && qIdx < cutIdx) cutIdx = qIdx;
+  if (hIdx !== -1 && hIdx < cutIdx) cutIdx = hIdx;
+  return id.slice(0, cutIdx);
+}
+
+function resolveAliasId(cleanId: string, projectRoot?: string, aliases?: ViteAliasConfig): string {
+  if (aliases) {
+    if (Array.isArray(aliases)) {
+      for (const entry of aliases) {
+        if (typeof entry.find === 'string') {
+          if (cleanId === entry.find || cleanId.startsWith(`${entry.find}/`)) {
+            return `${entry.replacement}${cleanId.slice(entry.find.length)}`;
+          }
+        } else if (entry.find instanceof RegExp && entry.find.test(cleanId)) {
+          return cleanId.replace(entry.find, entry.replacement);
+        }
+      }
+    } else {
+      for (const [find, replacement] of Object.entries(aliases)) {
+        if (cleanId === find || cleanId.startsWith(`${find}/`)) {
+          return `${replacement}${cleanId.slice(find.length)}`;
+        }
+      }
+    }
+  }
+  if (cleanId.startsWith('@/') && projectRoot) {
+    return resolve(projectRoot, 'src', cleanId.slice(2));
+  }
+  return cleanId;
+}
+
+function hasRpcCallInAst(code: string, filePath: string): boolean {
+  try {
+    const ast = parseModuleAst(code, filePath);
+    const body = ast?.program?.body;
+    if (!Array.isArray(body)) {
+      return false;
+    }
+    const localRpcNames = new Set<string>();
+    const namespaceNames = new Set<string>();
+    for (const stmt of body) {
+      if (
+        stmt.type === 'ImportDeclaration' &&
+        (stmt.source?.value === 'reknew' || stmt.source?.value === 'reknew/server')
+      ) {
+        for (const sp of stmt.specifiers) {
+          if (sp.type === 'ImportSpecifier' && sp.imported && sp.local) {
+            const name = sp.imported.type === 'Identifier' ? sp.imported.name : sp.imported.value;
+            if (name === 'serverLoader' || name === 'serverAction') {
+              localRpcNames.add(sp.local.name);
+            }
+          } else if (sp.type === 'ImportNamespaceSpecifier' && sp.local) {
+            namespaceNames.add(sp.local.name);
+          }
+        }
+      }
+    }
+    if (localRpcNames.size === 0 && namespaceNames.size === 0) {
+      return false;
+    }
+    let found = false;
+    const visit = (node: unknown): void => {
+      if (found || !node || typeof node !== 'object') {
+        return;
+      }
+      const n = node as Record<string, unknown>;
+      if (n.type === 'CallExpression' && n.callee && typeof n.callee === 'object') {
+        const callee = n.callee as Record<string, unknown>;
+        if (callee.type === 'Identifier' && localRpcNames.has(String(callee.name))) {
+          found = true;
+          return;
+        }
+        if (
+          callee.type === 'MemberExpression' &&
+          !callee.computed &&
+          callee.object &&
+          callee.property &&
+          typeof callee.object === 'object' &&
+          typeof callee.property === 'object'
+        ) {
+          const obj = callee.object as Record<string, unknown>;
+          const prop = callee.property as Record<string, unknown>;
+          if (
+            obj.type === 'Identifier' &&
+            namespaceNames.has(String(obj.name)) &&
+            prop.type === 'Identifier' &&
+            (prop.name === 'serverLoader' || prop.name === 'serverAction')
+          ) {
+            found = true;
+            return;
+          }
+        }
+      }
+      for (const [key, val] of Object.entries(n)) {
+        if (key === 'loc' || key === 'start' || key === 'end' || key === 'comments') {
+          continue;
+        }
+        if (Array.isArray(val)) {
+          for (const item of val) {
+            visit(item);
+          }
+        } else if (val && typeof val === 'object') {
+          visit(val);
+        }
+      }
+    };
+    visit(ast.program);
+    return found;
+  } catch {
+    return false;
+  }
+}
+
 function isTransformableRpcModule(
   id: string,
   importer: string | undefined,
   projectRoot?: string,
+  aliases?: ViteAliasConfig,
 ): boolean {
-  const cleanId = id.split('?')[0] ?? id;
+  const cleanId = stripQueryAndHash(id);
+  const aliasedId = resolveAliasId(cleanId, projectRoot, aliases);
   let basePath =
-    cleanId.startsWith('.') && importer ? resolve(dirname(importer), cleanId) : cleanId;
+    aliasedId.startsWith('.') && importer ? resolve(dirname(importer), aliasedId) : aliasedId;
 
-  if (cleanId.startsWith('/') && projectRoot && !existsSync(cleanId)) {
-    basePath = resolve(projectRoot, cleanId.slice(1));
+  if (
+    aliasedId.startsWith('/') &&
+    projectRoot &&
+    !isUnderDir(aliasedId, projectRoot) &&
+    !SUPPORTED_SOURCE_EXTS.some((ext) => existsSync(`${aliasedId}${ext}`))
+  ) {
+    basePath = resolve(projectRoot, aliasedId.slice(1));
   }
 
   for (const ext of SUPPORTED_SOURCE_EXTS) {
@@ -207,7 +440,7 @@ function isTransformableRpcModule(
     if (existsSync(candidate)) {
       try {
         const content = readFileSync(candidate, 'utf8');
-        return content.includes('serverLoader') || content.includes('serverAction');
+        return hasRpcCallInAst(content, candidate);
       } catch {
         return false;
       }
@@ -221,26 +454,28 @@ function isTransformableRpcModule(
  * Checks whether a module identifier is a Node.js built-in module.
  */
 export function isNodeBuiltin(moduleName: string): boolean {
-  if (moduleName.startsWith('node:')) {
-    return isBuiltin(moduleName);
+  const cleanName = stripQueryAndHash(moduleName);
+  if (cleanName.startsWith('node:')) {
+    return isBuiltin(cleanName);
   }
-  return isBuiltin(moduleName);
+  return isBuiltin(cleanName);
 }
 
 /**
  * Checks whether a module identifier corresponds to a server-only module or package.
  */
 export function isServerOnlyModule(id: string, serverOnlyPackages: string[] = []): boolean {
-  if (isNodeBuiltin(id)) {
+  const cleanId = stripQueryAndHash(id);
+  if (isNodeBuiltin(cleanId)) {
     return true;
   }
 
-  if (SERVER_MODULE_REGEX.test(id)) {
+  if (SERVER_MODULE_REGEX.test(cleanId)) {
     return true;
   }
 
-  for (const pkg of serverOnlyPackages) {
-    if (id === pkg || id.startsWith(`${pkg}/`)) {
+  for (const pkg of [...BUILTIN_SERVER_PACKAGES, ...serverOnlyPackages]) {
+    if (cleanId === pkg || cleanId.startsWith(`${pkg}/`)) {
       return true;
     }
   }
@@ -260,24 +495,25 @@ export function assertClientBoundary(
     return;
   }
 
-  const serverOnlyPackages = options.serverOnlyPackages ?? [];
+  const cleanId = stripQueryAndHash(id);
+  const serverOnlyPackages = [...BUILTIN_SERVER_PACKAGES, ...(options.serverOnlyPackages ?? [])];
 
-  if (isNodeBuiltin(id)) {
+  if (isNodeBuiltin(cleanId)) {
     throw new Error(
       `[reknew] Node.js built-in module "${id}" cannot be imported in client code (imported by ${importer ?? 'unknown'}).`,
     );
   }
 
   for (const pkg of serverOnlyPackages) {
-    if (id === pkg || id.startsWith(`${pkg}/`)) {
+    if (cleanId === pkg || cleanId.startsWith(`${pkg}/`)) {
       throw new Error(
         `[reknew] Server-only package "${id}" cannot be imported in client code (imported by ${importer ?? 'unknown'}).`,
       );
     }
   }
 
-  if (SERVER_MODULE_REGEX.test(id)) {
-    if (isTransformableRpcModule(id, importer, options.projectRoot)) {
+  if (SERVER_MODULE_REGEX.test(cleanId)) {
+    if (isTransformableRpcModule(cleanId, importer, options.projectRoot, options.aliases)) {
       return;
     }
     throw new Error(
@@ -310,6 +546,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let appDir = resolve(projectRoot, 'app');
   let dotReknewDir = resolve(projectRoot, '.reknew');
   let currentManifest: RouteManifest | null = null;
+  let resolvedAliases: ViteAliasConfig | undefined;
 
   function syncManifestAndTypes(): void {
     if (!existsSync(appDir)) {
@@ -331,7 +568,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   return {
     name: 'reknew',
     enforce: 'pre',
-    config(userConfig) {
+    config(userConfig, env) {
+      if (env?.isSsrBuild || userConfig.build?.ssr) {
+        return undefined;
+      }
       const rootDir = userConfig.root ? resolve(userConfig.root) : process.cwd();
       const hasIndexHtml = existsSync(resolve(rootDir, 'index.html'));
       const hasCustomInput = Boolean(userConfig.build?.rollupOptions?.input);
@@ -352,6 +592,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       projectRoot = resolvedConfig.root;
       appDir = resolve(projectRoot, 'app');
       dotReknewDir = resolve(projectRoot, '.reknew');
+      resolvedAliases = resolvedConfig.resolve?.alias as ViteAliasConfig | undefined;
 
       const fileConfig = await loadReknewConfigFile(
         projectRoot,
@@ -433,12 +674,15 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           return next();
         }
 
-        const isReknewRoute = req.url.startsWith('/_reknew/');
+        const reqPath = req.url.split('?')[0] ?? req.url;
+        const hasStaticExt = /\.[a-z0-9]+$/i.test(reqPath);
+        const isReknewRoute = reqPath.startsWith('/_reknew/');
         const isHtml =
           (req.method === 'GET' || req.method === 'HEAD') &&
+          !hasStaticExt &&
           (req.headers.accept?.includes('text/html') ||
-            (!req.url.includes('.') && req.headers['sec-fetch-dest'] === 'document') ||
-            (req.headers.accept?.includes('*/*') && !req.url.includes('.')));
+            req.headers['sec-fetch-dest'] === 'document' ||
+            req.headers.accept?.includes('*/*'));
 
         if (!isReknewRoute && !isHtml) {
           return next();
@@ -452,12 +696,13 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
         const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
 
-        if (req.url === '/_reknew/debug' && req.method === 'POST') {
+        if (reqPath === '/_reknew/debug' && req.method === 'POST') {
           try {
-            let body = '';
+            const chunks: Buffer[] = [];
             for await (const chunk of req) {
-              body += chunk;
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
             }
+            const body = Buffer.concat(chunks).toString('utf8');
             const debugEvent = JSON.parse(body);
             const loggerOptions: DebugLoggerOptions =
               typeof resolvedDebug === 'object' &&
@@ -529,7 +774,69 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
 
           const matchResult = currentManifest ? matchRoute(currentManifest, pathname) : null;
           if (!matchResult) {
-            return next();
+            const rootNotFoundExts = ['tsx', 'ts', 'jsx', 'js'];
+            const rootNotFoundRel = rootNotFoundExts
+              .map((ext) => `app/not-found.${ext}`)
+              .find((rel) => existsSync(resolve(projectRoot, rel)));
+            if (!rootNotFoundRel) {
+              return next();
+            }
+            const rootNotFoundMod = server.ssrLoadModule
+              ? await server.ssrLoadModule(resolve(projectRoot, rootNotFoundRel))
+              : {};
+            const rootLayoutRel = rootNotFoundExts
+              .map((ext) => `app/layout.${ext}`)
+              .find((rel) => existsSync(resolve(projectRoot, rel)));
+            const rootLayoutComponents: Array<React.ComponentType<unknown>> = [];
+            if (rootLayoutRel && server.ssrLoadModule) {
+              const lMod = await server.ssrLoadModule(resolve(projectRoot, rootLayoutRel));
+              if (lMod?.default) {
+                rootLayoutComponents.push(lMod.default as React.ComponentType<unknown>);
+              }
+            }
+            const notFoundManifest = {
+              routes: [
+                {
+                  id: 'not-found',
+                  pattern: '.*',
+                  component: rootNotFoundMod.default as React.ComponentType<unknown>,
+                  layout: rootLayoutComponents[0],
+                  layouts: rootLayoutComponents,
+                  notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
+                  loaders: [],
+                  chunks: [],
+                  layoutChunks: [],
+                },
+              ],
+              match: () => ({
+                id: 'not-found',
+                pattern: '.*',
+                params: {},
+                component: rootNotFoundMod.default as React.ComponentType<unknown>,
+                layout: rootLayoutComponents[0],
+                layouts: rootLayoutComponents,
+                notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
+                loaders: [],
+                chunks: [],
+                layoutChunks: [],
+              }),
+            };
+            const webReq = await nodeRequestToWebRequest(req);
+            const nfResponse = await effectiveHandleSsr(webReq, {
+              manifest: notFoundManifest as unknown as RuntimeRouteManifest,
+              bootstrapModules: ['/@id/virtual:reknew/client-entry'],
+              serverMemoryCache: devMemoryCache,
+              userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
+              getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
+              debug: resolvedDebug ?? true,
+            });
+            const nfWith404 = new Response(nfResponse.body, {
+              status: 404,
+              statusText: 'Not Found',
+              headers: nfResponse.headers,
+            });
+            await sendWebResponse(res, nfWith404);
+            return;
           }
 
           const matchedEntry = matchResult.route;
@@ -574,13 +881,6 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               foundLoader = allLoaders.get(hoisted.loaderId);
             } else if (pageMod[hoisted.loaderName]) {
               foundLoader = pageMod[hoisted.loaderName] as AnyServerLoader;
-            } else {
-              for (const [id, loader] of allLoaders) {
-                if (id.includes(hoisted.loaderName)) {
-                  foundLoader = loader;
-                  break;
-                }
-              }
             }
             if (foundLoader) {
               const targetLoader = foundLoader;
@@ -599,16 +899,6 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
 
           const headDef = pageMod.head as AnyHeadDefinition | undefined;
-          if (headDef?.loader) {
-            const headLoaderId = headDef.loader.id;
-            const alreadyIn = routeLoaders.some((l) => l.id === headLoaderId);
-            if (!alreadyIn) {
-              const found = allLoaders.get(headLoaderId);
-              if (found) {
-                routeLoaders.push(found);
-              }
-            }
-          }
 
           const runtimeManifest = {
             routes: [
@@ -660,20 +950,23 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             debug: resolvedDebug ?? true,
           });
 
-          res.statusCode = ssrResponse.status;
-          copyWebResponseHeaders(res, ssrResponse.headers);
-
-          if (ssrResponse.status === 304) {
-            res.end();
+          const contentType = ssrResponse.headers.get('content-type') ?? '';
+          if (
+            req.method === 'HEAD' ||
+            ssrResponse.status !== 200 ||
+            !contentType.includes('text/html')
+          ) {
+            await sendWebResponse(res, ssrResponse);
             return;
           }
 
-          const htmlText = await ssrResponse.text();
-          const transformedHtml = server.transformIndexHtml
-            ? await server.transformIndexHtml(req.url, htmlText)
-            : htmlText;
-
-          res.end(transformedHtml);
+          const nonce = extractCspNonce(ssrResponse.headers.get('content-security-policy'));
+          const devHeadScripts = await extractDevHeadScripts(
+            server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
+            req.url,
+            nonce,
+          );
+          await sendStreamingDevHtmlResponse(res, ssrResponse, devHeadScripts);
         } catch (err) {
           if (server.ssrFixStacktrace && err instanceof Error) {
             server.ssrFixStacktrace(err);
@@ -698,11 +991,21 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           ssr: isSsr,
           serverOnlyPackages,
           projectRoot,
+          aliases: resolvedAliases,
         });
       }
       return null;
     },
-    load(id) {
+    load(id, loadOptions) {
+      const isSsrLoad = Boolean(typeof loadOptions === 'boolean' ? loadOptions : loadOptions?.ssr);
+      if (!isSsrLoad && !id.startsWith('\0') && !id.includes('node_modules')) {
+        assertClientBoundary(id, id, {
+          ssr: false,
+          serverOnlyPackages,
+          projectRoot,
+          aliases: resolvedAliases,
+        });
+      }
       if (id === '\0virtual:reknew/manifest') {
         if (!currentManifest) {
           syncManifestAndTypes();
@@ -793,9 +1096,10 @@ bootstrap();
           const clientLoaders = (route.hoistedLoaders ?? []).map((l) => ({
             id: l.loaderId ?? l.loaderName,
             options: {
-              scope: l.scope ?? 'public',
+              scope: l.scope ?? 'private',
               staleTime: l.staleTime ?? 0,
               gcTime: l.gcTime ?? 300000,
+              revalidateOnFocus: l.revalidateOnFocus ?? true,
             },
             argsSource: l.argsSource,
             literalArgs: l.literalArgs,
@@ -833,10 +1137,15 @@ function createPreloadableLazy(importer) {
   function load() {
     if (resolvedMod) return Promise.resolve(resolvedMod);
     if (!inFlightPromise) {
-      inFlightPromise = importer().then((mod) => {
-        resolvedMod = mod;
-        return mod;
-      });
+      inFlightPromise = importer()
+        .then((mod) => {
+          resolvedMod = mod;
+          return mod;
+        })
+        .catch((err) => {
+          inFlightPromise = null;
+          throw err;
+        });
     }
     return inFlightPromise;
   }
@@ -867,6 +1176,14 @@ const routes = [
 ${routeEntries.join(',\n')}
 ];
 
+function tryDecodeParam(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function match(pathname) {
   const normalized = pathname.startsWith('/') ? pathname : '/' + pathname;
   for (const r of routes) {
@@ -877,7 +1194,7 @@ function match(pathname) {
       for (let i = 0; i < r.paramNames.length; i++) {
         const key = r.paramNames[i];
         if (key && m[i + 1] !== undefined) {
-          params[key] = m[i + 1];
+          params[key] = tryDecodeParam(m[i + 1]);
         }
       }
       return {
