@@ -10,6 +10,7 @@ export interface ServerMemoryCache {
   get(key: CacheKey): Promise<ServerCacheEntry | null>;
   set(key: CacheKey, entry: ServerCacheEntry): Promise<void>;
   delete(key: CacheKey): Promise<void>;
+  deleteByPrefix(prefix: string): Promise<void>;
   invalidateTags(tags: string[]): Promise<void>;
   fetchOrSet(key: CacheKey, compute: () => Promise<ServerCacheEntry>): Promise<ServerCacheEntry>;
   getByteSize(): number;
@@ -129,13 +130,12 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     if (storeAdapter) {
       const startSeq = mutationSeq;
       const startClearSeq = clearSeq;
-      const startDelSeq = deletedKeySeq.get(key) ?? evictedDelSeqFloor;
       const adapterEntry = await storeAdapter.get(key);
       if (adapterEntry) {
         if (now < adapterEntry.createdAt + adapterEntry.ttlMs) {
           const isStaleByMutation =
             clearSeq !== startClearSeq ||
-            (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startDelSeq ||
+            (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startSeq ||
             adapterEntry.tags.some(
               (t) => (invalidatedTagSeq.get(t) ?? evictedTagSeqFloor) > startSeq,
             );
@@ -151,6 +151,10 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   }
 
   async function set(key: CacheKey, entry: ServerCacheEntry): Promise<void> {
+    if (entry.ttlMs <= 0 || Date.now() >= entry.createdAt + entry.ttlMs) {
+      await remove(key);
+      return;
+    }
     mutationSeq += 1;
     if (useLocalCache) {
       setMemoryEntry(key, entry);
@@ -224,6 +228,33 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     }
   }
 
+  async function deleteByPrefix(prefix: string): Promise<void> {
+    mutationSeq += 1;
+    if (useLocalCache) {
+      const matchingKeys: CacheKey[] = [];
+      for (const k of entries.keys()) {
+        if (k.startsWith(prefix)) {
+          matchingKeys.push(k);
+        }
+      }
+      for (const k of matchingKeys) {
+        deleteMemoryEntry(k);
+        evictedDelSeqFloor = Math.max(
+          evictedDelSeqFloor,
+          setBoundedSeq(deletedKeySeq, k, mutationSeq),
+        );
+      }
+    }
+    for (const k of inFlightMap.keys()) {
+      if (k.startsWith(prefix)) {
+        inFlightMap.delete(k);
+      }
+    }
+    if (storeAdapter?.deleteByPrefix) {
+      await storeAdapter.deleteByPrefix(prefix);
+    }
+  }
+
   async function fetchOrSet(
     key: CacheKey,
     compute: () => Promise<ServerCacheEntry>,
@@ -235,7 +266,6 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
 
     const startSeq = mutationSeq;
     const startClearSeq = clearSeq;
-    const startDelSeq = deletedKeySeq.get(key) ?? evictedDelSeqFloor;
 
     let promise!: Promise<ServerCacheEntry>;
     promise = (async () => {
@@ -247,7 +277,7 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
         const result = await compute();
         const isStale =
           clearSeq !== startClearSeq ||
-          (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startDelSeq ||
+          (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startSeq ||
           result.tags.some((t) => (invalidatedTagSeq.get(t) ?? evictedTagSeqFloor) > startSeq);
         if (!isStale) {
           await set(key, result);
@@ -289,6 +319,7 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     get,
     set,
     delete: remove,
+    deleteByPrefix,
     invalidateTags,
     fetchOrSet,
     getByteSize,
