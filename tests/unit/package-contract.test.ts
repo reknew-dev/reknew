@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const packageJson = JSON.parse(
@@ -9,6 +11,17 @@ const packageJson = JSON.parse(
     'utf8',
   ),
 );
+
+function DistSingletonConsumer({
+  loader,
+  reactCreateElement,
+}: {
+  loader: { read: (args: Record<string, never>) => { ok: boolean } };
+  reactCreateElement: typeof import('react').createElement;
+}) {
+  const data = loader.read({});
+  return reactCreateElement('div', null, String(data.ok));
+}
 
 describe('reknew package contract', () => {
   it('is a single pure ESM package named reknew', () => {
@@ -36,10 +49,14 @@ describe('reknew package contract', () => {
     expect(packageJson.files).toEqual(['dist', 'README.md', 'LICENSE']);
   });
 
-  it('declares React 19.2+ peerDependencies', () => {
+  it('declares React 19.2+ and optional Vite peerDependencies', () => {
     expect(packageJson.peerDependencies).toEqual({
       react: '^19.2.0',
       'react-dom': '^19.2.0',
+      vite: '>=6.0.0',
+    });
+    expect(packageJson.peerDependenciesMeta).toEqual({
+      vite: { optional: true },
     });
   });
 
@@ -102,5 +119,98 @@ describe('reknew package contract', () => {
     expect(typeof viteIndex.generateRouteManifest).toBe('function');
     expect(typeof viteIndex.matchRoute).toBe('function');
     expect(typeof viteIndex.analyzeRouteModule).toBe('function');
+  });
+
+  it('shares DataCacheContext and AsyncLocalStorage singletons across built dist entrypoints', async () => {
+    const distDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../packages/reknew/dist');
+    const distIndex = await import(pathToFileURL(join(distDir, 'index.js')).href);
+    const distServer = await import(pathToFileURL(join(distDir, 'server.js')).href);
+    const distVite = await import(pathToFileURL(join(distDir, 'vite.js')).href);
+    const React = await import('react');
+    const { renderToString } = await import('react-dom/server');
+
+    const loaderFromServer = distServer.serverLoader(async () => ({ ok: true }), {
+      id: 'distSingletonLoader',
+      scope: 'public',
+    });
+    const cache = distIndex.createDataCache();
+    cache.setEntryData('distSingletonLoader:{}', { ok: true }, { scope: 'public' });
+
+    const html = renderToString(
+      React.createElement(
+        distIndex.DataCacheProvider,
+        { cache },
+        React.createElement(DistSingletonConsumer, {
+          loader: loaderFromServer,
+          reactCreateElement: React.createElement,
+        }),
+      ),
+    );
+    expect(html).toContain('true');
+
+    const ctx = distServer.createRequestContext({ requestId: 'dist_als_check' });
+    const seenFromVite = await distServer.runWithRequestContext(ctx, async () => {
+      return distVite ? distServer.getRequestContext()?.requestId : undefined;
+    });
+    expect(seenFromVite).toBe('dist_als_check');
+
+    const serverJs = readFileSync(join(distDir, 'server.js'), 'utf8');
+    const indexJs = readFileSync(join(distDir, 'index.js'), 'utf8');
+    expect(serverJs).toContain('node:async_hooks');
+    expect(indexJs).not.toMatch(/from ['"](node:)?(async_hooks|fs|path|http|crypto)['"]/);
+  });
+
+  it('emits clean dist .d.ts files compatible with consumer tsconfig and vite/client without leaking magic-string', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const distDir = resolve(repoRoot, 'packages/reknew/dist');
+    const viteDts = readFileSync(join(distDir, 'vite.d.ts'), 'utf8');
+    expect(viteDts).not.toContain('magic-string');
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'reknew-consumer-tsc-'));
+    try {
+      const entryFile = join(tempDir, 'consumer.ts');
+      writeFileSync(
+        entryFile,
+        `/// <reference types="vite/client" />
+import type { CacheClient, ReknewConfig, RouteManifest } from '${join(distDir, 'types.d.ts')}';
+import type { TransformResult } from '${join(distDir, 'vite.d.ts')}';
+import type { SsrHandlerOptions } from '${join(distDir, 'server.d.ts')}';
+import type { DataCacheProvider } from '${join(distDir, 'index.d.ts')}';
+
+const cfg: ReknewConfig = { mode: 'stateful', security: { secrets: ['test-secret'] } };
+const metaEnvCheck: boolean = import.meta.env.DEV;
+export type {
+  CacheClient,
+  DataCacheProvider,
+  ReknewConfig,
+  RouteManifest,
+  TransformResult,
+  SsrHandlerOptions,
+};
+export { cfg, metaEnvCheck };
+`,
+        'utf8',
+      );
+
+      const program = ts.createProgram([entryFile], {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+        types: ['vite/client', 'react', 'react-dom'],
+        typeRoots: [resolve(repoRoot, 'node_modules/@types'), resolve(repoRoot, 'node_modules')],
+      });
+      const diagnostics = ts
+        .getPreEmitDiagnostics(program)
+        .filter((d) => d.file?.fileName === entryFile || d.file?.fileName.startsWith(distDir));
+      const formatted = diagnostics.map((d) =>
+        ts.flattenDiagnosticMessageText(d.messageText, '\n'),
+      );
+      expect(formatted).toEqual([]);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

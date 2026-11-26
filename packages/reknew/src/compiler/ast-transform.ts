@@ -1,5 +1,5 @@
 import { parse } from '@babel/parser';
-import MagicString, { type SourceMap } from 'magic-string';
+import MagicString from 'magic-string';
 import { xxHash64 } from '../server/etag';
 import type { ClientLoaderMeta } from '../types';
 
@@ -8,9 +8,21 @@ export interface TransformServerCodeOptions {
   ssr?: boolean;
 }
 
+export interface SourceMapLike {
+  version: number;
+  sources: string[];
+  names: string[];
+  mappings: string;
+  file?: string;
+  sourceRoot?: string;
+  sourcesContent?: (string | null)[];
+  toString(): string;
+  toUrl(): string;
+}
+
 export interface TransformResult {
   code: string;
-  map?: SourceMap | null;
+  map?: SourceMapLike | null;
 }
 
 interface ExtractedLoaderMeta {
@@ -322,9 +334,6 @@ function extractLoaderMeta(optionsNode: any): ExtractedLoaderMeta {
   };
 }
 
-/**
- * Transforms server module code for client builds by replacing serverLoader with client proxies.
- */
 // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
 function parseModuleAst(code: string, cleanId: string): any {
   const isTsWithoutJsx = /\.(?:ts|mts|cts)$/i.test(cleanId);
@@ -440,6 +449,9 @@ function collectCandidateReferences(
   }
 }
 
+/**
+ * Transforms server module code for client builds by replacing serverLoader and serverAction with client proxies.
+ */
 export function transformServerCode(
   code: string,
   options: TransformServerCodeOptions,

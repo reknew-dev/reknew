@@ -1,4 +1,5 @@
 export type {
+  SourceMapLike,
   TransformResult,
   TransformServerCodeOptions,
 } from './ast-transform';
