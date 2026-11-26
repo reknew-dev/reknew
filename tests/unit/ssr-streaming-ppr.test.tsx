@@ -1033,6 +1033,8 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     const html = await res.text();
     expect(html).toContain('window.__REKNEW_PUSH__("pprRawSchemaPrivateLoader:{}"');
     expect(html).not.toContain('pprRawSchemaPrivateLoader:{"limit":10}');
+    expect(html).toContain('window.__REKNEW_PPR__ = true;');
+    expect(html).toContain('window.__REKNEW_PUSH__("__reknew_stream_end__", true)');
   });
 });
 

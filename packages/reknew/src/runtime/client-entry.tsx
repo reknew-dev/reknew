@@ -16,6 +16,7 @@ declare global {
     __REKNEW_Q__?: Array<[string, unknown]>;
     __REKNEW_PUSH__?: (key: string, value: unknown) => void;
     __REKNEW_BUILD_ID__?: string;
+    __REKNEW_PPR__?: boolean;
   }
 }
 
@@ -100,6 +101,13 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
 
   if (currentWin) {
     const applyPushEntry = (key: string, val: unknown) => {
+      if (key === '__reknew_stream_end__') {
+        if (currentWin) {
+          currentWin.__REKNEW_PPR__ = false;
+        }
+        cache.setSuspendOnMissing(false, { flushPending: true });
+        return;
+      }
       if (key === '__reknew_userScope__' && typeof val === 'string') {
         cache.hydrateUserScope(val);
         return;
@@ -165,6 +173,25 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
     cache.setSuspendOnMissing(options.suspendOnMissing);
   }
   ingestInitialCache(cache);
+  if (
+    options.suspendOnMissing === undefined &&
+    typeof window !== 'undefined' &&
+    window.__REKNEW_PPR__ === true
+  ) {
+    cache.setSuspendOnMissing(true);
+    if (typeof document !== 'undefined' && document.readyState === 'loading') {
+      document.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          if (window.__REKNEW_PPR__) {
+            window.__REKNEW_PPR__ = false;
+            cache.setSuspendOnMissing(false, { flushPending: true });
+          }
+        },
+        { once: true },
+      );
+    }
+  }
 
   const container =
     options.rootElement ??

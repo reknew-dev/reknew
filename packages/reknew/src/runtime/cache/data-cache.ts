@@ -116,6 +116,15 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   let currentUserScope = options.userScope;
   let externalScopeEpoch = 0;
   let currentSuspendOnMissing = options.suspendOnMissing ?? false;
+  const pendingSuspendedEntries = new Map<
+    CacheKey,
+    {
+      loader: Loader<unknown, unknown>;
+      args: unknown;
+      resolve: (val: unknown) => void;
+      reject: (err: unknown) => void;
+    }
+  >();
 
   const entries = new Map<CacheKey, CacheEntry<unknown>>();
   const subscribersByKey = new Map<CacheKey, Set<() => void>>();
@@ -335,6 +344,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         entries.delete(key);
         overlaysByKey.delete(key);
         pendingOverlaySnapshots.delete(key);
+        pendingSuspendedEntries.delete(key);
         const idx = inactiveKeys.indexOf(key);
         if (idx !== -1) {
           inactiveKeys.splice(idx, 1);
@@ -435,6 +445,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     },
   ): void {
     pendingOverlaySnapshots.delete(key);
+    pendingSuspendedEntries.delete(key);
     ephemeralControlEnvelopes.delete(key);
     bumpWriteGen(key);
     const inFlight = inFlightPromises.get(key) as
@@ -506,6 +517,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
   function setEntryError(key: CacheKey, error: Error): void {
     pendingOverlaySnapshots.delete(key);
+    pendingSuspendedEntries.delete(key);
     const inFlight = inFlightPromises.get(key) as
       | (Promise<unknown> & {
           status?: 'pending' | 'fulfilled' | 'rejected';
@@ -574,6 +586,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const prevRev = entry.snapshot.revision;
       entry.snapshot = computeSnapshot(key, entry, prevRev);
       pendingOverlaySnapshots.delete(key);
+      pendingSuspendedEntries.delete(key);
     } else {
       const prevRev = pendingOverlaySnapshots.get(key)?.revision ?? 0;
       pendingOverlaySnapshots.set(key, computeSnapshot(key, undefined, prevRev));
@@ -595,11 +608,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         const rev = existingEntry.snapshot.revision;
         existingEntry.snapshot = computeSnapshot(key, existingEntry, rev);
         pendingOverlaySnapshots.delete(key);
+        pendingSuspendedEntries.delete(key);
       } else if (overlaysByKey.has(key)) {
         const prevRev = pendingOverlaySnapshots.get(key)?.revision ?? 0;
         pendingOverlaySnapshots.set(key, computeSnapshot(key, undefined, prevRev));
       } else {
         pendingOverlaySnapshots.delete(key);
+        pendingSuspendedEntries.delete(key);
       }
       notifySubscribers(key);
     }) as (() => void) & { overlayId?: string };
@@ -732,6 +747,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         }
       }
       pendingOverlaySnapshots.delete(key);
+      pendingSuspendedEntries.delete(key);
       const inFlight = inFlightPromises.get(key) as
         | (Promise<unknown> & {
             status?: 'pending' | 'fulfilled' | 'rejected';
@@ -800,6 +816,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             overlaysByKey.delete(key);
           }
           pendingOverlaySnapshots.delete(key);
+          pendingSuspendedEntries.delete(key);
           entry.snapshot = computeSnapshot(key, entry, entry.snapshot.revision);
           notifySubscribers(key);
 
@@ -889,6 +906,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         entries.delete(key);
         overlaysByKey.delete(key);
         pendingOverlaySnapshots.delete(key);
+        pendingSuspendedEntries.delete(key);
         skipInitialRevalidateKeys.delete(key);
         const inactiveIdx = inactiveKeys.indexOf(key);
         if (inactiveIdx !== -1) {
@@ -908,6 +926,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     for (const key of pendingOverlaySnapshots.keys()) {
       if (entries.get(key)?.scope !== 'public') {
         pendingOverlaySnapshots.delete(key);
+        pendingSuspendedEntries.delete(key);
         overlaysByKey.delete(key);
         notifySubscribers(key);
       }
@@ -984,8 +1003,24 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
   }
 
-  function setSuspendOnMissing(enabled: boolean): void {
+  function setSuspendOnMissing(enabled: boolean, opts?: { flushPending?: boolean }): void {
     currentSuspendOnMissing = enabled;
+    if (!enabled && opts?.flushPending === true && pendingSuspendedEntries.size > 0) {
+      const pendingItems = Array.from(pendingSuspendedEntries.entries());
+      pendingSuspendedEntries.clear();
+      for (const [key, item] of pendingItems) {
+        inFlightPromises.delete(key);
+        inFlightScopes.delete(key);
+        getOrCreatePromise(item.loader, item.args, key).then(
+          (val) => {
+            item.resolve(val);
+          },
+          (err) => {
+            item.reject(err);
+          },
+        );
+      }
+    }
   }
 
   function dumpInitialData(
@@ -1134,6 +1169,14 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       pendingPromise.status = 'pending';
       pendingPromise.__resolve = resolveFn;
       pendingPromise.__reject = rejectFn;
+      if (resolveFn && rejectFn) {
+        pendingSuspendedEntries.set(key, {
+          loader: loader as Loader<unknown, unknown>,
+          args,
+          resolve: resolveFn as (val: unknown) => void,
+          reject: rejectFn,
+        });
+      }
       inFlightPromises.set(key, pendingPromise as Promise<unknown>);
       inFlightScopes.set(key, loader.options.scope ?? 'private');
       return pendingPromise;

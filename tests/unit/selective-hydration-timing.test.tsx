@@ -65,6 +65,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     document.body.innerHTML = '';
     window.__REKNEW_Q__ = undefined;
     window.__REKNEW_PUSH__ = undefined;
+    window.__REKNEW_PPR__ = undefined;
   });
 
   it('fulfills in-flight streaming promise when setEntryData is called', async () => {
@@ -227,5 +228,63 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     });
 
     expect(screen.getByTestId('fast-view').textContent).toBe('Updated Header');
+  });
+
+  it('auto-enables suspendOnMissing when __REKNEW_PPR__ is true and flushes unpushed pending entries on __reknew_stream_end__', async () => {
+    const script = document.createElement('script');
+    script.id = '__REKNEW_CACHE__';
+    script.type = 'application/json';
+    script.textContent = JSON.stringify({
+      'fastLoader:{}': { data: { title: 'Fast SSR Header' } },
+    });
+    document.body.appendChild(script);
+
+    window.__REKNEW_PPR__ = true;
+    window.__REKNEW_Q__ = [];
+
+    const fetcherSpy = vi.fn().mockImplementation(async (loaderId: string) => {
+      if (loaderId === 'slowLoader') {
+        return { status: 200, data: { title: 'Unhoisted Slow Fetched' } };
+      }
+      return { status: 200, data: { title: `Fetched:${loaderId}` } };
+    });
+    const clientCache = createDataCache({ fetcher: fetcherSpy });
+
+    hydrateClient({ cache: clientCache });
+
+    await act(async () => {
+      render(
+        <DataCacheProvider cache={clientCache}>
+          <MultiSuspenseApp />
+        </DataCacheProvider>,
+      );
+    });
+
+    expect(screen.getByTestId('fast-view').textContent).toBe('Fast SSR Header');
+    expect(screen.getByTestId('medium-fallback').textContent).toBe('Loading Medium...');
+    expect(screen.getByTestId('slow-fallback').textContent).toBe('Loading Slow...');
+    expect(fetcherSpy).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      window.__REKNEW_PUSH__?.('mediumLoader:{}', {
+        data: { title: 'Pushed Medium' },
+      });
+    });
+    expect(screen.getByTestId('medium-view').textContent).toBe('Pushed Medium');
+    expect(fetcherSpy).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      window.__REKNEW_PUSH__?.('__reknew_stream_end__', true);
+    });
+    expect(window.__REKNEW_PPR__).toBe(false);
+    expect(screen.getByTestId('slow-view').textContent).toBe('Unhoisted Slow Fetched');
+    expect(fetcherSpy).toHaveBeenCalledWith('slowLoader', undefined, expect.anything());
+
+    await clientCache.getOrCreatePromise(
+      __createLoaderProxy<void, { title: string }>('afterStreamLoader', { scope: 'public' }),
+      undefined,
+      'afterStreamLoader:{}',
+    );
+    expect(fetcherSpy).toHaveBeenCalledWith('afterStreamLoader', undefined, expect.anything());
   });
 });
