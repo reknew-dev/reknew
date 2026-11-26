@@ -148,6 +148,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   const loaderCache = new Map<string, Promise<unknown>>();
   const fetchCache = new Map<string, Promise<CachedResponseData>>();
   const trackedHoistedKeys = new Set<string>();
+  let hasTrackedHoistedKeys = false;
   const executedLoaders = new Map<
     string,
     {
@@ -163,6 +164,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   >();
 
   function trackHoistedKeys(keys: Iterable<string>): void {
+    hasTrackedHoistedKeys = true;
     trackedHoistedKeys.clear();
     for (const k of keys) {
       trackedHoistedKeys.add(k);
@@ -183,7 +185,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     status: 'CACHED' | 'HIT' | 'MISS' | 'SWR';
   }): void {
     const key = `${item.loaderId}:${canonicalJson(item.args)}`;
-    const isUnhoisted = trackedHoistedKeys.size > 0 && !trackedHoistedKeys.has(key);
+    const isUnhoisted = hasTrackedHoistedKeys && !trackedHoistedKeys.has(key);
     executedLoaders.set(key, { ...item, isUnhoisted });
   }
 
@@ -215,7 +217,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     executor: () => Promise<T>,
   ): Promise<T> {
     const key = `${loaderId}:${canonicalJson(args)}`;
-    const isUnhoisted = trackedHoistedKeys.size > 0 && !trackedHoistedKeys.has(key);
+    const isUnhoisted = hasTrackedHoistedKeys && !trackedHoistedKeys.has(key);
     const existing = loaderCache.get(key);
     if (!executedLoaders.has(key)) {
       executedLoaders.set(key, {

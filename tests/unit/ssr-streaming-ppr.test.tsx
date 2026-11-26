@@ -1,11 +1,28 @@
 import type React from 'react';
 import { Suspense } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { useRouter } from '../../packages/reknew/src/index';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
 import { createTag, notFound, serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
+import { getRequestContext } from '../../packages/reknew/src/server/request-context';
 import type { RouteManifest } from '../../packages/reknew/src/types';
+
+const zeroHoistedPrivLoader = serverLoader(
+  async () => {
+    const user = getRequestContext()?.getSessionUser<{ name: string }>();
+    return { owner: user?.name ?? 'anon' };
+  },
+  {
+    id: 'zeroHoistedPrivLoader',
+    scope: 'private',
+  },
+);
+
+function ZeroHoistedPrivatePage() {
+  const data = zeroHoistedPrivLoader.read({});
+  return <div>{`owner:${data.owner}`}</div>;
+}
 
 function QueryAwareSsrPage({ searchParams }: { searchParams: URLSearchParams }) {
   const { searchParams: routerSearch } = useRouter();
@@ -679,5 +696,201 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(fullHtml).toContain('failingPprPrivLoader:{}');
     expect(fullHtml).toContain('"$type":"notFound"');
     expect(fullHtml).toContain('</body>\n</html>');
+  });
+
+  it('does not schedule 5-minute GC timers when server DataCache runs during SSR', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const pubLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'noGcTimerPubLoader',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/no-gc-timer') {
+          return {
+            id: 'no-gc-timer',
+            pattern: '^/no-gc-timer$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [pubLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      const res = await handleSsr(new Request('https://example.com/no-gc-timer'), {
+        manifest,
+        serverMemoryCache: createServerMemoryCache(),
+      });
+      expect(res.status).toBe(200);
+      await res.text();
+      const gcCalls = setTimeoutSpy.mock.calls.filter((call) => call[1] === 300_000);
+      expect(gcCalls).toHaveLength(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('blocks public HTML caching when a route with zero hoisted loaders executes an unhoisted private loader', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/zero-hoisted-priv') {
+          return {
+            id: 'zero-hoisted-priv',
+            pattern: '^/zero-hoisted-priv$',
+            params: {},
+            component: ZeroHoistedPrivatePage as React.ComponentType<Record<string, unknown>>,
+            loaders: [],
+          };
+        }
+        return null;
+      },
+    };
+
+    const resA = await handleSsr(new Request('https://example.com/zero-hoisted-priv'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      userScopeSecret: 'secret-key',
+      getSessionUser: () => ({ id: 'u1', name: 'Alice' }),
+    });
+    expect(resA.status).toBe(200);
+    expect(resA.headers.get('Cache-Control')).toContain('private');
+    expect(resA.headers.get('Cache-Control')).toContain('no-store');
+    const htmlA = await resA.text();
+    expect(htmlA).toContain('owner:Alice');
+    expect(htmlA).toContain('__reknew_userScope__');
+    expect(htmlA).toContain('zeroHoistedPrivLoader:{}');
+
+    const resB = await handleSsr(new Request('https://example.com/zero-hoisted-priv'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      userScopeSecret: 'secret-key',
+      getSessionUser: () => ({ id: 'u2', name: 'Bob' }),
+    });
+    const htmlB = await resB.text();
+    expect(htmlB).toContain('owner:Bob');
+    expect(htmlB).not.toContain('owner:Alice');
+  });
+
+  it('emits DYNAMIC unhoisted __REKNEW_PUSH__ scripts after </div> and before </body>', async () => {
+    const hoistedPriv = serverLoader(async () => ({ ok: true }), {
+      id: 'hoistedForDynOrder',
+      scope: 'private',
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/dyn-push-order') {
+          return {
+            id: 'dyn-push-order',
+            pattern: '^/dyn-push-order$',
+            params: {},
+            component: DynamicUnhoistedPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [hoistedPriv],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/dyn-push-order'), { manifest });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    const divCloseIdx = html.lastIndexOf('</div>');
+    const pushIdx = html.indexOf('window.__REKNEW_PUSH__(');
+    const bodyCloseIdx = html.lastIndexOf('</body>');
+    expect(divCloseIdx).toBeGreaterThan(-1);
+    expect(pushIdx).toBeGreaterThan(divCloseIdx);
+    expect(bodyCloseIdx).toBeGreaterThan(pushIdx);
+  });
+
+  it('places #__REKNEW_CACHE__ before <div id="root"> in HYBRID PPR responses', async () => {
+    const pubShell = serverLoader(async () => ({ shell: true }), {
+      id: 'pprCachePosPub',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+    const privHole = serverLoader(async () => ({ hole: true }), {
+      id: 'pprCachePosPriv',
+      scope: 'private',
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/ppr-cache-pos') {
+          return {
+            id: 'ppr-cache-pos',
+            pattern: '^/ppr-cache-pos$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [pubShell, privHole],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/ppr-cache-pos'), {
+      manifest,
+      serverMemoryCache: createServerMemoryCache(),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+    const html = await res.text();
+    const cacheIdx = html.indexOf('id="__REKNEW_CACHE__"');
+    const rootIdx = html.indexOf('<div id="root">');
+    expect(cacheIdx).toBeGreaterThan(-1);
+    expect(rootIdx).toBeGreaterThan(-1);
+    expect(cacheIdx).toBeLessThan(rootIdx);
+  });
+
+  it('does not cache ErrorEnvelope returned from public loader in SSR serverMemoryCache', async () => {
+    let calls = 0;
+    const errPubLoader = serverLoader(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          return { $type: 'error', message: 'transient' };
+        }
+        return { ok: true };
+      },
+      {
+        id: 'errEnvPubLoader',
+        scope: 'public',
+        serverStaleTime: 60_000,
+      },
+    );
+
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/err-env-pub') {
+          return {
+            id: 'err-env-pub',
+            pattern: '^/err-env-pub$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [errPubLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    await handleSsr(new Request('https://example.com/err-env-pub'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(await memoryCache.get('errEnvPubLoader:{}')).toBeNull();
   });
 });
