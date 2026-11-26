@@ -1142,4 +1142,83 @@ describe('DataCache core store', () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('clears ephemeralControlEnvelopes on invalidate() and applyActionSuccess()', async () => {
+    let callCount = 0;
+    const itemLoader: Loader<{ id: string }, { id: string; title: string }> = {
+      id: 'ephemeralItemLoader',
+      scope: 'public',
+      options: { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
+      read: () => ({ id: '1', title: '' }),
+    };
+
+    const c = createDataCache({
+      fetcher: async () => {
+        callCount += 1;
+        if (callCount === 1 || callCount === 3) {
+          return { status: 200, data: { $type: 'notFound' }, tags: ['item:1'] };
+        }
+        return { status: 200, data: { id: '1', title: `Found #${callCount}` }, tags: ['item:1'] };
+      },
+    });
+
+    const first = await c.fetch(itemLoader, { id: '1' });
+    expect(first).toEqual({ $type: 'notFound' });
+    expect(await c.fetch(itemLoader, { id: '1' })).toEqual({ $type: 'notFound' });
+    expect(callCount).toBe(1);
+
+    await c.invalidate(itemLoader, { id: '1' });
+    const second = await c.fetch(itemLoader, { id: '1' });
+    expect(second).toEqual({ id: '1', title: 'Found #2' });
+    expect(callCount).toBe(2);
+
+    const c2 = createDataCache({
+      fetcher: async () => {
+        callCount += 1;
+        if (callCount === 3) {
+          return { status: 200, data: { $type: 'notFound' }, tags: ['item:2'] };
+        }
+        return { status: 200, data: { id: '2', title: `Found #${callCount}` }, tags: ['item:2'] };
+      },
+    });
+
+    expect(await c2.fetch(itemLoader, { id: '2' })).toEqual({ $type: 'notFound' });
+    c2.applyActionSuccess({}, ['item:2']);
+    expect(await c2.fetch(itemLoader, { id: '2' })).toEqual({ id: '2', title: 'Found #4' });
+  });
+
+  it('invalidates entries matching invalidatedKeys and deduplicates tag+key revalidations', async () => {
+    vi.useRealTimers();
+    let noTagCalls = 0;
+    let bothCalls = 0;
+
+    const c = createDataCache({
+      fetcher: async (loader) => {
+        if (loader.id === 'noTagLoader') {
+          noTagCalls += 1;
+          return { status: 200, data: { v: noTagCalls }, tags: [] };
+        }
+        bothCalls += 1;
+        return { status: 200, data: { v: bothCalls }, tags: ['tag:shared'] };
+      },
+    });
+
+    const unsubNoTag = c.subscribeKey('noTagLoader:{"id":"1"}', () => {});
+    const unsubBoth = c.subscribeKey('bothMatchLoader:{}', () => {});
+
+    c.setEntryData('noTagLoader:{"id":"1"}', { v: 0 }, { scope: 'private', tags: [] });
+    c.setEntryData('bothMatchLoader:{}', { v: 0 }, { scope: 'private', tags: ['tag:shared'] });
+
+    c.applyActionSuccess({}, ['tag:shared'], undefined, true, undefined, [
+      'noTagLoader:{"id":"1"}',
+      'bothMatchLoader:{}',
+    ]);
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(noTagCalls).toBe(1);
+    expect(bothCalls).toBe(1);
+
+    unsubNoTag();
+    unsubBoth();
+  });
 });
