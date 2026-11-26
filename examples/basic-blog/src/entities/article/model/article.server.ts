@@ -66,13 +66,29 @@ export const articleLoader = serverLoader(
   },
 );
 
-export const likeArticleAction = serverAction(async ({ postId }: { postId: string }) => {
-  const post = mockDb[postId];
-  if (!post) {
-    throw new Error(`Post not found: ${postId}`);
-  }
-  post.likeCount += 1;
-  await invalidate(ArticleTag(postId));
-  await invalidate(PostsTag());
-  return { ok: true, likeCount: post.likeCount };
-});
+export const likeArticleAction = serverAction(
+  async ({ postId }: { postId: string }) => {
+    const post = mockDb[postId];
+    if (!post) {
+      throw new Error(`Post not found: ${postId}`);
+    }
+    post.likeCount += 1;
+    await invalidate(ArticleTag(postId));
+    await invalidate(PostsTag());
+    return { ok: true, likeCount: post.likeCount };
+  },
+  {
+    schema: {
+      parse: (val: unknown) => {
+        if (
+          !val ||
+          typeof val !== 'object' ||
+          typeof (val as { postId?: unknown }).postId !== 'string'
+        ) {
+          throw new Error('Invalid postId');
+        }
+        return val as { postId: string };
+      },
+    },
+  },
+);

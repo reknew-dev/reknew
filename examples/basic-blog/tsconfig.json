@@ -8,5 +8,5 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true
   },
-  "include": ["app/**/*", "src/**/*", "vite.config.ts"]
+  "include": ["app/**/*", "src/**/*", ".reknew/routes.d.ts", "vite.config.ts"]
 }
