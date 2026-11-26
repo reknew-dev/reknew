@@ -46,8 +46,24 @@ function createNonceSentinel(): string {
   return `__REKNEW_NONCE__${hex}__`;
 }
 
-function replaceNonceSentinelAttributes(html: string, nonce: string): string {
-  return html.replace(/nonce="__REKNEW_NONCE__(?:[0-9a-f]{32}__)?"/g, `nonce="${nonce}"`);
+const PERSONALIZED_HTML_CACHE_CONTROL = 'private, no-store, no-cache, no-transform';
+
+function replaceNonceSentinelAttributes(html: string, sentinel: string, nonce: string): string {
+  return html.replaceAll(`nonce="${sentinel}"`, `nonce="${nonce}"`);
+}
+
+function serializeCachedHtmlTemplate(sentinel: string, html: string): string {
+  return JSON.stringify({ sentinel, html });
+}
+
+function hydrateCachedHtmlTemplate(jsonPayload: string, nonce: string): string {
+  try {
+    const parsed = JSON.parse(jsonPayload) as { sentinel?: unknown; html?: unknown };
+    if (typeof parsed.sentinel === 'string' && typeof parsed.html === 'string') {
+      return replaceNonceSentinelAttributes(parsed.html, parsed.sentinel, nonce);
+    }
+  } catch {}
+  return jsonPayload;
 }
 
 export interface SsrHandlerOptions {
@@ -197,164 +213,169 @@ async function resolvePublicLoaderEntry(
   args: unknown,
   memoryCache?: ServerMemoryCache,
 ): Promise<ResolvedPublicLoaderEntry | RedirectEnvelope | NotFoundEnvelope> {
-  const validatedArgs = loader.options?.schema ? loader.options.schema.parse(args) : args;
-  const cacheKey = `${loader.id}:${canonicalJson(validatedArgs)}`;
-  const serverStaleTime = Math.max(0, loader.options?.serverStaleTime ?? 300_000);
-  const staleTime = loader.options?.staleTime ?? 0;
-  const start = performance.now();
+  const publicContext = createRequestContext({
+    currentScope: 'public',
+  });
+  return runWithRequestContext(publicContext, async () => {
+    const validatedArgs = loader.options?.schema ? loader.options.schema.parse(args) : args;
+    const cacheKey = `${loader.id}:${canonicalJson(validatedArgs)}`;
+    const serverStaleTime = Math.max(0, loader.options?.serverStaleTime ?? 300_000);
+    const staleTime = loader.options?.staleTime ?? 0;
+    const start = performance.now();
 
-  if (memoryCache && serverStaleTime > 0) {
-    let computedInThisCall = false;
-    try {
-      const cached = await memoryCache.fetchOrSet(cacheKey, async () => {
-        computedInThisCall = true;
-        let result: unknown;
-        try {
-          result = await loader(validatedArgs);
-        } catch (err) {
-          if (isRedirectEnvelope(err) || isNotFoundEnvelope(err) || isErrorEnvelope(err)) {
-            throw { [SSR_CONTROL_SENTINEL]: err };
+    if (memoryCache && serverStaleTime > 0) {
+      let computedInThisCall = false;
+      try {
+        const cached = await memoryCache.fetchOrSet(cacheKey, async () => {
+          computedInThisCall = true;
+          let result: unknown;
+          try {
+            result = await loader(validatedArgs);
+          } catch (err) {
+            if (isRedirectEnvelope(err) || isNotFoundEnvelope(err) || isErrorEnvelope(err)) {
+              throw { [SSR_CONTROL_SENTINEL]: err };
+            }
+            throw err;
           }
-          throw err;
-        }
-        if (isRedirectEnvelope(result) || isNotFoundEnvelope(result) || isErrorEnvelope(result)) {
-          throw { [SSR_CONTROL_SENTINEL]: result };
-        }
-        const normalizedResult = normalizeLoaderData(result);
-        const jsonStr = canonicalJson(normalizedResult);
-        const etag = generateWeakEtag(jsonStr);
-        const tags = loader.options?.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
-        const normalizedTags = Array.isArray(tags) ? tags : [];
-        const completedAt = Date.now();
-        return {
-          jsonPayload: JSON.stringify({
-            data: normalizedResult,
+          if (isRedirectEnvelope(result) || isNotFoundEnvelope(result) || isErrorEnvelope(result)) {
+            throw { [SSR_CONTROL_SENTINEL]: result };
+          }
+          const normalizedResult = normalizeLoaderData(result);
+          const jsonStr = canonicalJson(normalizedResult);
+          const etag = generateWeakEtag(jsonStr);
+          const tags = loader.options?.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
+          const normalizedTags = Array.isArray(tags) ? tags : [];
+          const completedAt = Date.now();
+          return {
+            jsonPayload: JSON.stringify({
+              data: normalizedResult,
+              etag,
+              tags: normalizedTags,
+              serverStaleTime,
+            }),
             etag,
             tags: normalizedTags,
-            serverStaleTime,
-          }),
-          etag,
-          tags: normalizedTags,
-          createdAt: completedAt,
-          ttlMs: serverStaleTime,
-        };
-      });
+            createdAt: completedAt,
+            ttlMs: serverStaleTime,
+          };
+        });
 
-      const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - Date.now());
-      let data: unknown;
-      try {
-        const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
-        data = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed;
-      } catch {
-        data = cached.jsonPayload;
-      }
+        const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - Date.now());
+        let data: unknown;
+        try {
+          const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
+          data = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed;
+        } catch {
+          data = cached.jsonPayload;
+        }
 
-      if (isRedirectEnvelope(data) || isNotFoundEnvelope(data)) {
-        return data;
-      }
-      if (isErrorEnvelope(data)) {
-        return {
-          data,
-          etag: '',
-          tags: [],
-          serverStaleTime: 0,
-          staleTime,
-          remainingTtlMs: 0,
-          status: computedInThisCall ? 'MISS' : 'HIT',
-          durationMs: performance.now() - start,
-        };
-      }
-
-      return {
-        data,
-        etag: cached.etag,
-        tags: cached.tags,
-        serverStaleTime,
-        staleTime,
-        remainingTtlMs,
-        status: computedInThisCall ? 'MISS' : 'HIT',
-        durationMs: performance.now() - start,
-      };
-    } catch (err) {
-      if (err && typeof err === 'object' && SSR_CONTROL_SENTINEL in err) {
-        const sentinel = (
-          err as Record<
-            typeof SSR_CONTROL_SENTINEL,
-            RedirectEnvelope | NotFoundEnvelope | ErrorEnvelope
-          >
-        )[SSR_CONTROL_SENTINEL];
-        if (isErrorEnvelope(sentinel)) {
+        if (isRedirectEnvelope(data) || isNotFoundEnvelope(data)) {
+          return data;
+        }
+        if (isErrorEnvelope(data)) {
           return {
-            data: sentinel,
+            data,
             etag: '',
             tags: [],
             serverStaleTime: 0,
             staleTime,
             remainingTtlMs: 0,
-            status: 'MISS',
+            status: computedInThisCall ? 'MISS' : 'HIT',
             durationMs: performance.now() - start,
           };
         }
-        return sentinel;
+
+        return {
+          data,
+          etag: cached.etag,
+          tags: cached.tags,
+          serverStaleTime,
+          staleTime,
+          remainingTtlMs,
+          status: computedInThisCall ? 'MISS' : 'HIT',
+          durationMs: performance.now() - start,
+        };
+      } catch (err) {
+        if (err && typeof err === 'object' && SSR_CONTROL_SENTINEL in err) {
+          const sentinel = (
+            err as Record<
+              typeof SSR_CONTROL_SENTINEL,
+              RedirectEnvelope | NotFoundEnvelope | ErrorEnvelope
+            >
+          )[SSR_CONTROL_SENTINEL];
+          if (isErrorEnvelope(sentinel)) {
+            return {
+              data: sentinel,
+              etag: '',
+              tags: [],
+              serverStaleTime: 0,
+              staleTime,
+              remainingTtlMs: 0,
+              status: 'MISS',
+              durationMs: performance.now() - start,
+            };
+          }
+          return sentinel;
+        }
+        throw err;
+      }
+    }
+
+    let result: unknown;
+    try {
+      result = await loader(validatedArgs);
+    } catch (err) {
+      if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
+        return err;
+      }
+      if (isErrorEnvelope(err)) {
+        return {
+          data: err,
+          etag: '',
+          tags: [],
+          serverStaleTime: 0,
+          staleTime,
+          remainingTtlMs: 0,
+          status: 'MISS',
+          durationMs: performance.now() - start,
+        };
       }
       throw err;
     }
-  }
-
-  let result: unknown;
-  try {
-    result = await loader(validatedArgs);
-  } catch (err) {
-    if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
-      return err;
+    const durationMs = performance.now() - start;
+    if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
+      return result;
     }
-    if (isErrorEnvelope(err)) {
+    if (isErrorEnvelope(result)) {
       return {
-        data: err,
+        data: result,
         etag: '',
         tags: [],
         serverStaleTime: 0,
         staleTime,
         remainingTtlMs: 0,
         status: 'MISS',
-        durationMs: performance.now() - start,
+        durationMs,
       };
     }
-    throw err;
-  }
-  const durationMs = performance.now() - start;
-  if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
-    return result;
-  }
-  if (isErrorEnvelope(result)) {
+
+    const normalizedResult = normalizeLoaderData(result);
+    const jsonStr = canonicalJson(normalizedResult);
+    const etag = generateWeakEtag(jsonStr);
+    const tags = loader.options?.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
+    const normalizedTags = Array.isArray(tags) ? tags : [];
+
     return {
-      data: result,
-      etag: '',
-      tags: [],
-      serverStaleTime: 0,
+      data: normalizedResult,
+      etag,
+      tags: normalizedTags,
+      serverStaleTime,
       staleTime,
-      remainingTtlMs: 0,
+      remainingTtlMs: serverStaleTime,
       status: 'MISS',
       durationMs,
     };
-  }
-
-  const normalizedResult = normalizeLoaderData(result);
-  const jsonStr = canonicalJson(normalizedResult);
-  const etag = generateWeakEtag(jsonStr);
-  const tags = loader.options?.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
-  const normalizedTags = Array.isArray(tags) ? tags : [];
-
-  return {
-    data: normalizedResult,
-    etag,
-    tags: normalizedTags,
-    serverStaleTime,
-    staleTime,
-    remainingTtlMs: serverStaleTime,
-    status: 'MISS',
-    durationMs,
-  };
+  });
 }
 
 /**
@@ -447,7 +468,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const reqNonce = generateCspNonce();
       const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
-      const html = replaceNonceSentinelAttributes(cached.jsonPayload, reqNonce);
+      const html = hydrateCachedHtmlTemplate(cached.jsonPayload, reqNonce);
 
       const headers = new Headers();
       headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -708,12 +729,17 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         }),
       );
 
+      let hadShellRenderError = false;
       const abortController = new AbortController();
       const shellReactStream = await renderToReadableStream(shellAppTree, {
         bootstrapModules: options.bootstrapModules,
         nonce: placeholderNonce,
         signal: abortController.signal,
-        onError() {},
+        onError() {
+          if (!abortController.signal.aborted) {
+            hadShellRenderError = true;
+          }
+        },
       });
       abortController.abort();
 
@@ -751,21 +777,23 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       shellTemplate = `${shellHeadWithCache}${shellReactHtml}</div>\n</body>\n</html>`;
       const shellEtag = generateWeakEtag(shellTemplate);
+      const serializedShellPayload = serializeCachedHtmlTemplate(placeholderNonce, shellTemplate);
 
-      if (minPublicStaleTime > 0) {
+      if (minPublicStaleTime > 0 && !hadShellRenderError) {
         await options.serverMemoryCache.set(shellCacheKey, {
-          jsonPayload: shellTemplate,
+          jsonPayload: serializedShellPayload,
           etag: shellEtag,
           tags: combinedPublicTags,
           createdAt: Date.now(),
           ttlMs: minPublicStaleTime,
         });
       }
+      shellTemplate = serializedShellPayload;
     }
 
     const reqNonce = generateCspNonce();
     const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
-    const instantiatedShell = replaceNonceSentinelAttributes(shellTemplate, reqNonce);
+    const instantiatedShell = hydrateCachedHtmlTemplate(shellTemplate, reqNonce);
 
     const bodyCloseIndex = instantiatedShell.lastIndexOf('</body>');
     const shellPrefix =
@@ -775,7 +803,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     const headers = new Headers();
     headers.set('Content-Type', 'text/html; charset=utf-8');
     headers.set('Content-Security-Policy', reqCsp);
-    headers.set('Cache-Control', 'no-cache, no-transform');
+    headers.set('Cache-Control', PERSONALIZED_HTML_CACHE_CONTROL);
     headers.set('X-Reknew-PPR', '1');
 
     if (request.method === 'HEAD') {
@@ -1085,11 +1113,23 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
         }
 
-        const headMeta = await matchedRoute.head.resolve({
-          data: headLoaderData,
-          params: matchedRoute.params,
-          searchParams: url.searchParams,
-        });
+        const routeHead = matchedRoute.head;
+        const isPublicHead =
+          !routeHead.loader ||
+          (routeHead.loader.options?.scope ?? routeHead.loader.scope) === 'public';
+        const headMeta = isPublicHead
+          ? await runWithRequestContext(createRequestContext({ currentScope: 'public' }), () =>
+              routeHead.resolve({
+                data: headLoaderData,
+                params: matchedRoute.params,
+                searchParams: url.searchParams,
+              }),
+            )
+          : await routeHead.resolve({
+              data: headLoaderData,
+              params: matchedRoute.params,
+              searchParams: url.searchParams,
+            });
 
         headHtml = renderHeadElements(headMeta);
       }
@@ -1331,13 +1371,17 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       );
 
       let streamCancelled = false;
+      let hadRenderError = false;
+      const renderAbortController = new AbortController();
       const reactStream = await renderToReadableStream(appTree, {
         bootstrapModules: options.bootstrapModules,
         nonce,
+        signal: renderAbortController.signal,
         onError(error) {
           if (streamCancelled) {
             return;
           }
+          hadRenderError = true;
           console.error(error);
         },
       });
@@ -1395,13 +1439,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         headers.set('Content-Type', 'text/html; charset=utf-8');
         headers.set('Content-Security-Policy', csp);
 
-        if (effectiveIsPurePublic) {
+        if (effectiveIsPurePublic && !hadRenderError) {
           const nonceSentinel = createNonceSentinel();
           const htmlTemplate = fullHtml.replaceAll(`nonce="${nonce}"`, `nonce="${nonceSentinel}"`);
           const etag = generateWeakEtag(htmlTemplate);
 
           await options.serverMemoryCache.set(cacheKey, {
-            jsonPayload: htmlTemplate,
+            jsonPayload: serializeCachedHtmlTemplate(nonceSentinel, htmlTemplate),
             etag,
             tags: combinedTags,
             createdAt: Date.now(),
@@ -1470,7 +1514,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const headers = new Headers();
       headers.set('Content-Type', 'text/html; charset=utf-8');
       headers.set('Content-Security-Policy', csp);
-      headers.set('Cache-Control', 'no-cache, no-transform');
+      headers.set('Cache-Control', PERSONALIZED_HTML_CACHE_CONTROL);
 
       if (request.method === 'HEAD') {
         streamCancelled = true;
@@ -1497,11 +1541,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const rootCloseBytes = encoder.encode('</div>\n');
       const docCloseBytes = encoder.encode('</body>\n</html>');
 
+      let streamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       const combinedStream = new ReadableStream<Uint8Array>({
         async start(controller) {
           controller.enqueue(earlyHeadBytes);
 
           const reader = reactStream.getReader();
+          streamReader = reader;
           try {
             while (true) {
               const { done, value } = await reader.read();
@@ -1514,6 +1560,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
           } finally {
             reader.releaseLock();
+            streamReader = null;
           }
 
           controller.enqueue(rootCloseBytes);
@@ -1527,7 +1574,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         },
         async cancel(reason) {
           streamCancelled = true;
-          await reactStream.cancel(reason);
+          renderAbortController.abort(reason);
+          if (streamReader) {
+            await streamReader.cancel(reason).catch(() => {});
+          } else {
+            await reactStream.cancel(reason).catch(() => {});
+          }
         },
       });
 
