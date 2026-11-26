@@ -82,6 +82,8 @@ export interface SsrHandlerOptions {
   serverMemoryCache?: ServerMemoryCache;
   disableHtmlCache?: boolean;
   disablePpr?: boolean;
+  /** Maximum wait time in milliseconds for HYBRID PPR shell rendering before falling back to DYNAMIC SSR. Default: 1000. */
+  pprShellTimeoutMs?: number;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
 }
@@ -503,6 +505,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     const shellCacheKey = `shell:${url.pathname}${url.search}`;
     let shellTemplate: string | null = null;
     let shellTtlMs: number | undefined;
+    let fallbackToDynamic = false;
     const cachedShell = await options.serverMemoryCache.get(shellCacheKey);
     const debugLoaders: DebugLoaderLogEntry[] = [];
 
@@ -735,219 +738,248 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       );
 
       let hadShellRenderError = false;
+      const shellTimeoutMs = options.pprShellTimeoutMs ?? 1000;
+      let shellTimedOut = false;
       const abortController = new AbortController();
-      const shellReactStream = await renderToReadableStream(shellAppTree, {
-        bootstrapModules: options.bootstrapModules,
-        nonce: placeholderNonce,
-        signal: abortController.signal,
-        onError() {
-          if (!abortController.signal.aborted) {
-            hadShellRenderError = true;
+      const shellTimer = setTimeout(() => {
+        shellTimedOut = true;
+        abortController.abort(new Error('PPR shell render timed out'));
+      }, shellTimeoutMs);
+      if (typeof (shellTimer as { unref?: () => void }).unref === 'function') {
+        (shellTimer as { unref: () => void }).unref();
+      }
+
+      let shellReactHtml = '';
+      try {
+        const shellReactStream = await renderToReadableStream(shellAppTree, {
+          bootstrapModules: options.bootstrapModules,
+          nonce: placeholderNonce,
+          signal: abortController.signal,
+          onError() {
+            if (!abortController.signal.aborted) {
+              hadShellRenderError = true;
+            }
+          },
+        });
+        clearTimeout(shellTimer);
+        if (shellTimedOut) {
+          fallbackToDynamic = true;
+        } else {
+          abortController.abort();
+          const shellReader = shellReactStream.getReader();
+          const decoder = new TextDecoder();
+          while (true) {
+            const { done, value } = await shellReader.read();
+            if (done) {
+              break;
+            }
+            if (value) {
+              shellReactHtml += decoder.decode(value, { stream: true });
+            }
           }
+          shellReactHtml += decoder.decode();
+        }
+      } catch {
+        fallbackToDynamic = true;
+      } finally {
+        clearTimeout(shellTimer);
+      }
+
+      if (shellTimedOut || fallbackToDynamic) {
+        fallbackToDynamic = true;
+      } else {
+        const earlyHeadHtml = generateEarlyHeadHtml({
+          nonce: placeholderNonce,
+          headHtml,
+          lang: options.lang,
+          rootId: options.rootId,
+        });
+
+        const shellCacheJson = safeJsonSerialize({
+          ...publicCache,
+          ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
+        });
+        const shellCacheTag = `<script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
+        const shellRootIdx = earlyHeadHtml.lastIndexOf('<div id="');
+        const shellHeadWithCache =
+          shellRootIdx !== -1
+            ? `${earlyHeadHtml.slice(0, shellRootIdx)}${shellCacheTag}\n  ${earlyHeadHtml.slice(shellRootIdx)}`
+            : `${earlyHeadHtml}${shellCacheTag}`;
+
+        shellTemplate = `${shellHeadWithCache}${shellReactHtml}</div>\n</body>\n</html>`;
+        const shellEtag = generateWeakEtag(shellTemplate);
+        const serializedShellPayload = serializeCachedHtmlTemplate(placeholderNonce, shellTemplate);
+
+        if (minPublicStaleTime > 0 && !hadShellRenderError) {
+          await options.serverMemoryCache.set(shellCacheKey, {
+            jsonPayload: serializedShellPayload,
+            etag: shellEtag,
+            tags: combinedPublicTags,
+            createdAt: Date.now(),
+            ttlMs: minPublicStaleTime,
+          });
+        }
+        shellTemplate = serializedShellPayload;
+      }
+    }
+
+    if (!fallbackToDynamic && shellTemplate !== null) {
+      const reqNonce = generateCspNonce();
+      const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
+      const instantiatedShell = hydrateCachedHtmlTemplate(shellTemplate, reqNonce);
+
+      const bodyCloseIndex = instantiatedShell.lastIndexOf('</body>');
+      const shellPrefix =
+        bodyCloseIndex !== -1 ? instantiatedShell.slice(0, bodyCloseIndex) : instantiatedShell;
+      const shellSuffix = bodyCloseIndex !== -1 ? instantiatedShell.slice(bodyCloseIndex) : '';
+
+      const headers = new Headers();
+      headers.set('Content-Type', 'text/html; charset=utf-8');
+      headers.set('Content-Security-Policy', reqCsp);
+      headers.set('Cache-Control', PERSONALIZED_HTML_CACHE_CONTROL);
+      headers.set('X-Reknew-PPR', '1');
+
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers });
+      }
+
+      const sessionUser = options.getSessionUser
+        ? await options.getSessionUser(request)
+        : undefined;
+      const ssrUserScope = await resolveSsrUserScope(request, options, sessionUser);
+
+      const requestContext = createRequestContext({
+        requestId: reqNonce,
+        currentScope: 'private',
+        cookies: options.getCookies ? options.getCookies(request) : {},
+        headers: options.getHeaders ? options.getHeaders(request) : request.headers,
+        sessionUser,
+      });
+
+      const encoder = new TextEncoder();
+      const prefixBytes = encoder.encode(shellPrefix);
+      const suffixBytes = encoder.encode(shellSuffix);
+
+      const pprStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(prefixBytes);
+
+          controller.enqueue(
+            encoder.encode(generatePushScript(reqNonce, '__reknew_userScope__', ssrUserScope)),
+          );
+
+          await runWithRequestContext(requestContext, async () => {
+            await Promise.allSettled(
+              loaderClassification.privateLoaders.map(async (loader) => {
+                const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+                const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+                const cacheKey = buildLoaderCacheKey(loader.id, validatedArgs);
+                const staleTime = loader.options?.staleTime ?? 0;
+
+                let entryMeta: {
+                  data: unknown;
+                  etag: string;
+                  tags: string[];
+                  scope: 'private';
+                  serverStaleTime: number;
+                  staleTime: number;
+                };
+
+                try {
+                  const result = await loader(args);
+                  if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
+                    entryMeta = {
+                      data: normalizeLoaderData(result),
+                      etag: '',
+                      tags: [],
+                      scope: 'private',
+                      serverStaleTime: 0,
+                      staleTime,
+                    };
+                  } else {
+                    const normalized = normalizeLoaderData(result);
+                    const jsonStr = canonicalJson(normalized);
+                    const etag = generateWeakEtag(jsonStr);
+                    const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+                    const tags = evaluateLoaderTagsSafe(loader, validatedArgs);
+                    const serverStaleTime =
+                      loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+                    entryMeta = {
+                      data: normalized,
+                      etag,
+                      tags,
+                      scope: 'private',
+                      serverStaleTime,
+                      staleTime,
+                    };
+                  }
+                } catch (err) {
+                  if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
+                    entryMeta = {
+                      data: normalizeLoaderData(err),
+                      etag: '',
+                      tags: [],
+                      scope: 'private',
+                      serverStaleTime: 0,
+                      staleTime,
+                    };
+                  } else {
+                    entryMeta = {
+                      data: {
+                        $type: 'error',
+                        message: err instanceof Error ? err.message : String(err),
+                      },
+                      etag: '',
+                      tags: [],
+                      scope: 'private',
+                      serverStaleTime: 0,
+                      staleTime,
+                    };
+                  }
+                }
+
+                const pushScript = generatePushScript(reqNonce, cacheKey, entryMeta);
+                controller.enqueue(encoder.encode(pushScript));
+              }),
+            );
+          });
+
+          controller.enqueue(suffixBytes);
+          controller.close();
         },
       });
-      abortController.abort();
 
-      const shellReader = shellReactStream.getReader();
-      const decoder = new TextDecoder();
-      let shellReactHtml = '';
-      while (true) {
-        const { done, value } = await shellReader.read();
-        if (done) {
-          break;
-        }
-        if (value) {
-          shellReactHtml += decoder.decode(value, { stream: true });
-        }
-      }
-      shellReactHtml += decoder.decode();
-
-      const earlyHeadHtml = generateEarlyHeadHtml({
-        nonce: placeholderNonce,
-        headHtml,
-        lang: options.lang,
-        rootId: options.rootId,
-      });
-
-      const shellCacheJson = safeJsonSerialize({
-        ...publicCache,
-        ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
-      });
-      const shellCacheTag = `<script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
-      const shellRootIdx = earlyHeadHtml.lastIndexOf('<div id="');
-      const shellHeadWithCache =
-        shellRootIdx !== -1
-          ? `${earlyHeadHtml.slice(0, shellRootIdx)}${shellCacheTag}\n  ${earlyHeadHtml.slice(shellRootIdx)}`
-          : `${earlyHeadHtml}${shellCacheTag}`;
-
-      shellTemplate = `${shellHeadWithCache}${shellReactHtml}</div>\n</body>\n</html>`;
-      const shellEtag = generateWeakEtag(shellTemplate);
-      const serializedShellPayload = serializeCachedHtmlTemplate(placeholderNonce, shellTemplate);
-
-      if (minPublicStaleTime > 0 && !hadShellRenderError) {
-        await options.serverMemoryCache.set(shellCacheKey, {
-          jsonPayload: serializedShellPayload,
-          etag: shellEtag,
-          tags: combinedPublicTags,
-          createdAt: Date.now(),
-          ttlMs: minPublicStaleTime,
+      for (const loader of loaderClassification.privateLoaders) {
+        const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+        const args = parseLoaderArgsSafe(loader, rawArgs).value;
+        const tags = evaluateLoaderTagsSafe(loader, args);
+        debugLoaders.push({
+          scope: 'private',
+          name: loader.id || loader.name || 'loader',
+          args: args as Record<string, unknown>,
+          status: 'MISS',
+          tags,
         });
       }
-      shellTemplate = serializedShellPayload;
-    }
 
-    const reqNonce = generateCspNonce();
-    const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
-    const instantiatedShell = hydrateCachedHtmlTemplate(shellTemplate, reqNonce);
+      const shellDurationMs = performance.now() - ssrStartTime;
+      emitDebugLog({
+        kind: 'ssr',
+        mode: 'HYBRID',
+        path: url.pathname,
+        shellStatus: cachedShell ? 'HIT' : 'MISS',
+        shellDurationMs,
+        totalDurationMs: shellDurationMs,
+        ttlSeconds:
+          shellTtlMs !== undefined ? Math.max(0, Math.round(shellTtlMs / 1000)) : undefined,
+        loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
+      });
 
-    const bodyCloseIndex = instantiatedShell.lastIndexOf('</body>');
-    const shellPrefix =
-      bodyCloseIndex !== -1 ? instantiatedShell.slice(0, bodyCloseIndex) : instantiatedShell;
-    const shellSuffix = bodyCloseIndex !== -1 ? instantiatedShell.slice(bodyCloseIndex) : '';
-
-    const headers = new Headers();
-    headers.set('Content-Type', 'text/html; charset=utf-8');
-    headers.set('Content-Security-Policy', reqCsp);
-    headers.set('Cache-Control', PERSONALIZED_HTML_CACHE_CONTROL);
-    headers.set('X-Reknew-PPR', '1');
-
-    if (request.method === 'HEAD') {
-      return new Response(null, { status: 200, headers });
-    }
-
-    const sessionUser = options.getSessionUser ? await options.getSessionUser(request) : undefined;
-    const ssrUserScope = await resolveSsrUserScope(request, options, sessionUser);
-
-    const requestContext = createRequestContext({
-      requestId: reqNonce,
-      currentScope: 'private',
-      cookies: options.getCookies ? options.getCookies(request) : {},
-      headers: options.getHeaders ? options.getHeaders(request) : request.headers,
-      sessionUser,
-    });
-
-    const encoder = new TextEncoder();
-    const prefixBytes = encoder.encode(shellPrefix);
-    const suffixBytes = encoder.encode(shellSuffix);
-
-    const pprStream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        controller.enqueue(prefixBytes);
-
-        controller.enqueue(
-          encoder.encode(generatePushScript(reqNonce, '__reknew_userScope__', ssrUserScope)),
-        );
-
-        await runWithRequestContext(requestContext, async () => {
-          await Promise.allSettled(
-            loaderClassification.privateLoaders.map(async (loader) => {
-              const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-              const validatedArgs = parseLoaderArgsSafe(loader, args).value;
-              const cacheKey = buildLoaderCacheKey(loader.id, validatedArgs);
-              const staleTime = loader.options?.staleTime ?? 0;
-
-              let entryMeta: {
-                data: unknown;
-                etag: string;
-                tags: string[];
-                scope: 'private';
-                serverStaleTime: number;
-                staleTime: number;
-              };
-
-              try {
-                const result = await loader(args);
-                if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
-                  entryMeta = {
-                    data: normalizeLoaderData(result),
-                    etag: '',
-                    tags: [],
-                    scope: 'private',
-                    serverStaleTime: 0,
-                    staleTime,
-                  };
-                } else {
-                  const normalized = normalizeLoaderData(result);
-                  const jsonStr = canonicalJson(normalized);
-                  const etag = generateWeakEtag(jsonStr);
-                  const validatedArgs = parseLoaderArgsSafe(loader, args).value;
-                  const tags = evaluateLoaderTagsSafe(loader, validatedArgs);
-                  const serverStaleTime =
-                    loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
-                  entryMeta = {
-                    data: normalized,
-                    etag,
-                    tags,
-                    scope: 'private',
-                    serverStaleTime,
-                    staleTime,
-                  };
-                }
-              } catch (err) {
-                if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
-                  entryMeta = {
-                    data: normalizeLoaderData(err),
-                    etag: '',
-                    tags: [],
-                    scope: 'private',
-                    serverStaleTime: 0,
-                    staleTime,
-                  };
-                } else {
-                  entryMeta = {
-                    data: {
-                      $type: 'error',
-                      message: err instanceof Error ? err.message : String(err),
-                    },
-                    etag: '',
-                    tags: [],
-                    scope: 'private',
-                    serverStaleTime: 0,
-                    staleTime,
-                  };
-                }
-              }
-
-              const pushScript = generatePushScript(reqNonce, cacheKey, entryMeta);
-              controller.enqueue(encoder.encode(pushScript));
-            }),
-          );
-        });
-
-        controller.enqueue(suffixBytes);
-        controller.close();
-      },
-    });
-
-    for (const loader of loaderClassification.privateLoaders) {
-      const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-      const args = parseLoaderArgsSafe(loader, rawArgs).value;
-      const tags = evaluateLoaderTagsSafe(loader, args);
-      debugLoaders.push({
-        scope: 'private',
-        name: loader.id || loader.name || 'loader',
-        args: args as Record<string, unknown>,
-        status: 'MISS',
-        tags,
+      return new Response(pprStream, {
+        status: 200,
+        headers,
       });
     }
-
-    const shellDurationMs = performance.now() - ssrStartTime;
-    emitDebugLog({
-      kind: 'ssr',
-      mode: 'HYBRID',
-      path: url.pathname,
-      shellStatus: cachedShell ? 'HIT' : 'MISS',
-      shellDurationMs,
-      totalDurationMs: shellDurationMs,
-      ttlSeconds: shellTtlMs !== undefined ? Math.max(0, Math.round(shellTtlMs / 1000)) : undefined,
-      loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
-    });
-
-    return new Response(pprStream, {
-      status: 200,
-      headers,
-    });
   }
 
   const nonce = generateCspNonce();
