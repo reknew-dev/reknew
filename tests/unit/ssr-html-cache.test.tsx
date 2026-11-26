@@ -585,7 +585,12 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
           id: 'defaultedSchemaRoute',
           pattern: '/defaulted-schema',
           component: DefaultedSchemaPage as React.ComponentType<Record<string, unknown>>,
-          loaders: [defaultedSchemaLoader],
+          loaders: [
+            Object.assign(defaultedSchemaLoader, {
+              argsSource: 'literal',
+              literalArgs: { page: 1 },
+            }),
+          ],
         },
       ],
       match(pathname: string) {
@@ -625,6 +630,39 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     });
     expect(schemaRes2.status).toBe(200);
     expect(await schemaRes2.text()).toContain('Page: <!-- -->1');
+  });
+
+  it('keys initialCache by rawArgs for schema-defaulted public loaders with argsSource none and preserves public HTML caching', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/raw-schema-public') {
+          return {
+            id: 'rawSchemaPublicRoute',
+            pattern: '^/raw-schema-public$',
+            params: {},
+            component: RawEmptyArgsSchemaPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [rawEmptyArgsSchemaLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/raw-schema-public'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toMatch(/public, max-age=0, s-maxage=\d+/);
+    const html = await res.text();
+    expect(html).toContain('RawPage: <!-- -->1');
+    const cacheMatch = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
+    expect(cacheJson['rawEmptyArgsSchemaPublicLoader:{}']).toBeDefined();
+    expect(cacheJson['rawEmptyArgsSchemaPublicLoader:{"page":1}']).toBeUndefined();
+    expect(await memoryCache.get('html:/raw-schema-public')).not.toBeNull();
   });
 });
 
@@ -687,4 +725,24 @@ const defaultedSchemaLoader = serverLoader(
 function DefaultedSchemaPage() {
   const data = defaultedSchemaLoader.read({ page: 1 });
   return <div>Page: {data.page}</div>;
+}
+
+const rawEmptyArgsSchemaLoader = Object.assign(
+  serverLoader(async (args: { page?: number }) => ({ page: args.page ?? 1 }), {
+    id: 'rawEmptyArgsSchemaPublicLoader',
+    scope: 'public',
+    serverStaleTime: 60_000,
+    schema: {
+      parse: (raw: unknown) => {
+        const obj = (raw ?? {}) as { page?: number };
+        return { page: obj.page ?? 1 };
+      },
+    },
+  }),
+  { argsSource: 'none' as const },
+);
+
+function RawEmptyArgsSchemaPage() {
+  const data = rawEmptyArgsSchemaLoader.read({} as { page: number });
+  return <div>RawPage: {data.page}</div>;
 }
