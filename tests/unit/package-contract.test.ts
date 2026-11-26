@@ -201,7 +201,10 @@ const metaEnvCheck: boolean = import.meta.env.DEV;
 const routePath: AppRoutePath = '/posts/1';
 function checkParams(): string {
   const params = useParams<'/posts/:postId'>();
-  return params.postId;
+  const untypedParams = useParams();
+  const customParams = useParams<{ custom: string }>();
+  const maybeId: string | undefined = untypedParams.postId;
+  return params.postId + ':' + (maybeId ?? '') + ':' + customParams.custom;
 }
 export type {
   CacheClient,
@@ -211,7 +214,7 @@ export type {
   TransformResult,
   SsrHandlerOptions,
 };
-export { cfg, checkParams, metaEnvCheck, routePath };
+export type { cfg, checkParams, metaEnvCheck, routePath };
 `,
         'utf8',
       );
@@ -240,6 +243,40 @@ export { cfg, checkParams, metaEnvCheck, routePath };
         ts.flattenDiagnosticMessageText(d.messageText, '\n'),
       );
       expect(formatted).toEqual([]);
+
+      const unaugmentedFile = join(tempDir, 'unaugmented.ts');
+      writeFileSync(
+        unaugmentedFile,
+        `import { useParams } from 'reknew';
+export function checkBareParams(): string | undefined {
+  const bare = useParams();
+  return bare.postId;
+}
+`,
+        'utf8',
+      );
+      const bareProgram = ts.createProgram([unaugmentedFile], {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+        baseUrl: tempDir,
+        paths: {
+          reknew: [join(distDir, 'index.d.ts')],
+          'reknew/server': [join(distDir, 'server.d.ts')],
+          'reknew/vite': [join(distDir, 'vite.d.ts')],
+          'reknew/types': [join(distDir, 'types.d.ts')],
+        },
+        types: ['react', 'react-dom'],
+        typeRoots: [resolve(repoRoot, 'node_modules/@types'), resolve(repoRoot, 'node_modules')],
+      });
+      const bareDiagnostics = ts
+        .getPreEmitDiagnostics(bareProgram)
+        .filter((d) => d.file?.fileName === unaugmentedFile || d.file?.fileName.startsWith(distDir))
+        .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+      expect(bareDiagnostics).toEqual([]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
