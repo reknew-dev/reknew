@@ -13,6 +13,7 @@ import {
 export interface TransformServerCodeOptions {
   id: string;
   ssr?: boolean;
+  projectRoot?: string;
 }
 
 export interface SourceMapLike {
