@@ -300,6 +300,7 @@ export interface DataCache extends CacheClient {
     invalidatedTags: string[],
     rev?: string,
     clearAllOverlays?: boolean,
+    removeOverlayIds?: ReadonlySet<string>,
   ): void;
   clearErrorEntries?(keyPrefix?: string): void;
   addRevisionToken(token: string, tags: string[], expireAt?: number): void;

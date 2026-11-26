@@ -30,6 +30,7 @@ import type {
   ReknewRouteMap,
   RouteManifest,
 } from '../../types';
+import { parseCacheKey } from '../cache/canonical-json';
 import { resolveLoaderArgs } from '../route-args';
 import { isReloadRequired, setReloadRequired } from '../version-skew';
 import {
@@ -39,6 +40,7 @@ import {
   partitionChunks,
 } from './client-telemetry';
 import { DataCacheContext } from './context';
+import { isSafeUrlScheme } from './head';
 import { createPrefetchQueue } from './prefetch-queue';
 
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
@@ -291,6 +293,8 @@ export function RouterRoot({
   const navStartTimeRef = useRef<number | null>(null);
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+  const searchParamsKeyRef = useRef(searchParams.toString());
+  searchParamsKeyRef.current = searchParams.toString();
   const prevLayoutChunksRef = useRef<Set<string>>(
     new Set(manifest?.match(pathname)?.layoutChunks ?? []),
   );
@@ -356,20 +360,11 @@ export function RouterRoot({
             for (const key of unhoistedKeys) {
               if (!seenKeys.has(key)) {
                 seenKeys.add(key);
-                const separatorIdx = key.indexOf(':');
-                const loaderId = separatorIdx !== -1 ? key.slice(0, separatorIdx) : key;
-                let parsedArgs: unknown = {};
-                if (separatorIdx !== -1) {
-                  try {
-                    parsedArgs = JSON.parse(key.slice(separatorIdx + 1));
-                  } catch {
-                    parsedArgs = {};
-                  }
-                }
+                const { loaderId, args: parsedArgs } = parseCacheKey(key);
                 loaderEntries.push(
                   createLoaderDebugEntry(
                     { id: loaderId, options: { scope: 'private' } },
-                    parsedArgs,
+                    parsedArgs ?? {},
                     cacheContext,
                     undefined,
                     0.0,
@@ -427,6 +422,9 @@ export function RouterRoot({
       }
       const nextPathname = window.location.pathname;
       const nextSearchParams = new URLSearchParams(window.location.search);
+      const isSameRoute =
+        nextPathname === pathnameRef.current &&
+        nextSearchParams.toString() === searchParamsKeyRef.current;
       cacheContext?.cache.clearInitialRevalidateSkips();
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
       if (manifest) {
@@ -436,7 +434,7 @@ export function RouterRoot({
       }
       syncHoistedKeysForRoute(nextPathname, nextSearchParams);
       setNotFoundTriggered(false);
-      setIsNavigating(true);
+      setIsNavigating(isSameRoute ? false : Boolean(manifest));
       setPathname(nextPathname);
       setSearchParams(nextSearchParams);
     };
@@ -483,13 +481,16 @@ export function RouterRoot({
 
       const internalTarget = `${parsed.url.pathname}${parsed.url.search}${parsed.url.hash}`;
 
+      const isSameRoute =
+        parsed.url.pathname === pathname && parsed.url.searchParams.toString() === currentQueryStr;
+
       cacheContext?.cache.clearInitialRevalidateSkips();
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
       if (manifest) {
         prevLayoutChunksRef.current = new Set(manifest.match(pathname)?.layoutChunks ?? []);
       }
       setNotFoundTriggered(false);
-      setIsNavigating(Boolean(manifest));
+      setIsNavigating(isSameRoute ? false : Boolean(manifest));
 
       if (options?.replace) {
         window.history.replaceState(null, '', internalTarget);
@@ -686,6 +687,8 @@ export function Link({
   const preloadedOnViewportRef = useRef<string | null>(null);
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+  const searchParamsKeyRef = useRef(searchParams.toString());
+  searchParamsKeyRef.current = searchParams.toString();
 
   const currentQuery = searchParams ? searchParams.toString() : '';
   const currentRouteBase = `${pathname}${currentQuery ? `?${currentQuery}` : ''}`;
@@ -896,7 +899,9 @@ export function Link({
               });
               if (meta?.preloadImages) {
                 for (const imgUrl of meta.preloadImages) {
-                  preload(imgUrl, { as: 'image' });
+                  if (typeof imgUrl === 'string' && isSafeUrlScheme(imgUrl)) {
+                    preload(imgUrl, { as: 'image' });
+                  }
                 }
               }
             } catch {

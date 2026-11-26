@@ -115,7 +115,8 @@ export function useAction<TArgs, TResult>(
               typeof updater === 'function'
                 ? (updater as (p: TLData | undefined) => TLData)(prev)
                 : updater,
-            );
+            ) as (() => void) & { key?: string; overlayId?: string };
+            rollback.key = key;
             rollbacks.push(rollback);
           },
         };
@@ -173,16 +174,33 @@ export function useAction<TArgs, TResult>(
             if (payload.userScope !== undefined) {
               cache.setUserScope(payload.userScope);
             }
-            if (payload.updatedLoaders || payload.invalidatedTags || payload.rev) {
+            const updatedKeys = new Set(Object.keys(payload.updatedLoaders ?? {}));
+            const overlayIds = new Set(
+              rollbacks
+                .map((r) => (r as { overlayId?: string }).overlayId)
+                .filter((id): id is string => typeof id === 'string'),
+            );
+            const appliedSuccess = Boolean(
+              payload.updatedLoaders || payload.invalidatedTags || payload.rev,
+            );
+            if (appliedSuccess) {
               cache.applyActionSuccess(
                 payload.updatedLoaders ?? {},
                 payload.invalidatedTags ?? [],
                 payload.rev,
                 false,
+                overlayIds,
               );
             }
             for (let i = rollbacks.length - 1; i >= 0; i--) {
-              rollbacks[i]?.();
+              const rb = rollbacks[i] as
+                | ((() => void) & { key?: string; overlayId?: string })
+                | undefined;
+              if (!rb) continue;
+              if (appliedSuccess && rb.key && updatedKeys.has(rb.key)) {
+                continue;
+              }
+              rb();
             }
             if ('actionResult' in payload) {
               result = payload.actionResult as TResult;
@@ -199,6 +217,9 @@ export function useAction<TArgs, TResult>(
           }
         } else {
           result = await action(args);
+          for (let i = rollbacks.length - 1; i >= 0; i--) {
+            rollbacks[i]?.();
+          }
         }
 
         setData(result);

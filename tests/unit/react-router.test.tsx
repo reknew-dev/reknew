@@ -1300,7 +1300,54 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
     });
     expect(screen.getByTestId('rel-path').textContent).toBe('/docs/next');
   });
+
+  it('does not lock isNavigating on same-route navigate or hash-only popstate', async () => {
+    const holder: { navigate?: (to: string) => void; isNavigating?: boolean } = {};
+
+    const sameManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) =>
+        pathname === '/docs'
+          ? {
+              id: 'docs',
+              pattern: '^/docs$',
+              params: {},
+              component: () => <SameRouteProbe holder={holder} />,
+            }
+          : null,
+    };
+
+    render(
+      <DataCacheProvider>
+        <RouterRoot manifest={sameManifest} initialPath="/docs" />
+      </DataCacheProvider>,
+    );
+
+    expect(holder.isNavigating).toBe(false);
+
+    await act(async () => {
+      holder.navigate?.('/docs#top');
+    });
+    expect(holder.isNavigating).toBe(false);
+
+    await act(async () => {
+      window.history.pushState(null, '', '/docs#sec2');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(holder.isNavigating).toBe(false);
+  });
 });
+
+function SameRouteProbe({
+  holder,
+}: {
+  holder: { navigate?: (to: string) => void; isNavigating?: boolean };
+}) {
+  const { navigate, isNavigating } = useRouter();
+  holder.navigate = navigate;
+  holder.isNavigating = isNavigating;
+  return <div data-testid="same-route-nav">{String(isNavigating)}</div>;
+}
 
 function RelativeNavProbe({ holder }: { holder: { navigate?: (to: string) => void } }) {
   const { navigate, pathname } = useRouter();

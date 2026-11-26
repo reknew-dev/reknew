@@ -1719,6 +1719,65 @@ describe('React runtime hooks & DataCacheProvider', () => {
     });
     expect(screen.getByTestId('active-count').textContent).toBe('1');
   });
+
+  it('rolls back optimistic overlays on non-executor useAction success and notifies subscribers once on applyActionSuccess', async () => {
+    const cache = createDataCache();
+    const itemLoader = __createLoaderProxy<Record<string, never>, { count: number }>(
+      'nonExecItemLoader',
+      { scope: 'private' },
+    );
+    cache.setEntryData('nonExecItemLoader:{}', { count: 1 }, { scope: 'private' });
+
+    const snapshots: number[] = [];
+    const unsub = cache.subscribeKey('nonExecItemLoader:{}', () => {
+      const snap = cache.getSnapshot<{ count: number }>('nonExecItemLoader:{}');
+      if (snap.data) {
+        snapshots.push(snap.data.count);
+      }
+    });
+
+    const rb = cache.applyOptimistic<{ count: number }>('nonExecItemLoader:{}', () => ({
+      count: 99,
+    }));
+    expect(cache.getSnapshot<{ count: number }>('nonExecItemLoader:{}').data).toEqual({
+      count: 99,
+    });
+
+    const overlayId = (rb as unknown as { overlayId?: string }).overlayId;
+    snapshots.length = 0;
+    cache.applyActionSuccess(
+      { 'nonExecItemLoader:{}': { data: { count: 2 }, scope: 'private' } },
+      [],
+      undefined,
+      false,
+      overlayId ? new Set([overlayId]) : undefined,
+    );
+    expect(snapshots).toEqual([2]);
+    unsub();
+
+    let runPlain: ((args: { next: number }) => Promise<unknown>) | undefined;
+    const plainAction = (async (args: { next: number }) => ({
+      saved: args.next,
+    })) as unknown as ActionClientProxy<{ next: number }, { saved: number }>;
+    render(
+      <DataCacheProvider cache={cache}>
+        <NotesOptimisticView
+          loader={
+            itemLoader as unknown as LoaderClientProxy<Record<string, never>, { text: string }>
+          }
+          action={plainAction as unknown as ActionClientProxy<{ text: string }, { ok: boolean }>}
+          onReady={(exec) => {
+            runPlain = exec as unknown as (args: { next: number }) => Promise<unknown>;
+          }}
+        />
+      </DataCacheProvider>,
+    );
+
+    await act(async () => {
+      await runPlain?.({ next: 777 });
+    });
+    expect(cache.getSnapshot<{ count: number }>('nonExecItemLoader:{}').data).toEqual({ count: 2 });
+  });
 });
 
 function SharedLoaderChild({

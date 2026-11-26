@@ -339,17 +339,19 @@ describe('Navigation & Cache Lifecycle Matrix E2E Test Suite', () => {
       fireEvent.click(screen.getByTestId('like-button'));
     });
 
-    expect(screen.getByTestId('like-button').textContent).toBe('Likes: 101');
+    expect(screen.getByTestId('like-button').textContent).toBe('Likes: 100');
 
-    clientCache.applyActionSuccess(
-      {
-        [`${matrixArticleLoader.id}:{"postId":"1"}`]: {
-          data: { ...matrixDatabase['1'], likes: 101 },
-          etag: 'W/"matrix-1-likes-101"',
+    await act(async () => {
+      clientCache.applyActionSuccess(
+        {
+          [`${matrixArticleLoader.id}:{"postId":"1"}`]: {
+            data: { ...matrixDatabase['1'], likes: 101 },
+            etag: 'W/"matrix-1-likes-101"',
+          },
         },
-      },
-      [MatrixArticleTag('1')],
-    );
+        [MatrixArticleTag('1')],
+      );
+    });
 
     expect(screen.getByTestId('like-button').textContent).toBe('Likes: 101');
 
