@@ -154,6 +154,11 @@ export async function handleAction(
 
   if (invalidatedTags.length > 0 && options.memoryCache) {
     await options.memoryCache.invalidateTags(invalidatedTags);
+    for (const tag of invalidatedTags) {
+      if (tag.includes(':')) {
+        await options.memoryCache.delete(tag);
+      }
+    }
   }
 
   const updatedLoaders: Record<
@@ -242,7 +247,8 @@ export async function handleAction(
       if (loaderScope === 'public' && options.memoryCache) {
         const effectiveServerStaleTime = serverStaleTime ?? 300_000;
         if (effectiveServerStaleTime > 0) {
-          await options.memoryCache.set(key, {
+          const serverCacheKey = `${loader.id}:${canonicalJson(loaderArgs)}`;
+          await options.memoryCache.set(serverCacheKey, {
             jsonPayload: JSON.stringify({
               data,
               etag,
@@ -305,7 +311,12 @@ export async function handleAction(
           }
         }
 
-        if (tags.some((tag: string) => tagSet.has(tag))) {
+        const responseKey = `${loader.id}:${canonicalJson(active.args)}`;
+        if (
+          tags.some((tag: string) => tagSet.has(tag)) ||
+          tagSet.has(responseKey) ||
+          tagSet.has(loader.id)
+        ) {
           scheduleTask(loader, loaderArgs, tags, active.args);
         }
       }

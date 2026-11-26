@@ -93,9 +93,28 @@ export function invalidate(target: unknown, args?: unknown): void {
     target !== null &&
     'id' in target
   ) {
-    const loader = target as { id: string };
+    const loader = target as {
+      id: string;
+      options?: {
+        cacheTag?: (a: unknown) => string[];
+        schema?: { parse: (a: unknown) => unknown };
+      };
+    };
     const key = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
     ctx.invalidatedTags.add(key);
+    if (typeof loader.options?.cacheTag === 'function') {
+      try {
+        const parsedArgs = loader.options.schema ? loader.options.schema.parse(args) : args;
+        const evaluated = loader.options.cacheTag(parsedArgs);
+        if (Array.isArray(evaluated)) {
+          for (const t of evaluated) {
+            if (typeof t === 'string') {
+              ctx.invalidatedTags.add(t);
+            }
+          }
+        }
+      } catch {}
+    }
   } else if (typeof target === 'function') {
     const tag = (target as (a?: unknown) => unknown)(args);
     if (typeof tag === 'string') {
