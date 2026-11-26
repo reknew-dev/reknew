@@ -956,7 +956,78 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(html).toContain('__reknew_userScope__');
     expect(html).toContain('serverlessUnhoistedPrivLoader:{}');
   });
+
+  it('falls back to DYNAMIC SSR when HYBRID PPR shell rendering times out', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/ppr-timeout-fallback') {
+          return {
+            id: 'ppr-timeout-fallback',
+            pattern: '^/ppr-timeout-fallback$',
+            params: {},
+            component: TopLevelPrivateMixedPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [pprTimeoutPublicLoader, pprTimeoutPrivateLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const originalSetTimeout = globalThis.setTimeout;
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 50 && typeof fn === 'function') {
+        fn(...args);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(fn, delay, ...args);
+    }) as typeof setTimeout);
+
+    try {
+      const res = await handleSsr(new Request('https://example.com/ppr-timeout-fallback'), {
+        manifest,
+        serverMemoryCache: memoryCache,
+        pprShellTimeoutMs: 50,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('X-Reknew-PPR')).toBeNull();
+      const html = await res.text();
+      expect(html).toContain('Public: <!-- -->pub-ok');
+      expect(html).toContain('Private: <!-- -->priv-ok');
+      expect(await memoryCache.get('shell:/ppr-timeout-fallback')).toBeNull();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  }, 1500);
 });
+
+const pprTimeoutPublicLoader = serverLoader(async () => ({ val: 'pub-ok' }), {
+  id: 'pprTimeoutPublicLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+const pprTimeoutPrivateLoader = serverLoader(async () => ({ val: 'priv-ok' }), {
+  id: 'pprTimeoutPrivateLoader',
+  scope: 'private',
+});
+
+function TopLevelPrivateMixedPage() {
+  const pub = pprTimeoutPublicLoader.read({});
+  const priv = pprTimeoutPrivateLoader.read({});
+  return (
+    <div>
+      <span>Public: {pub.val}</span>
+      <span>Private: {priv.val}</span>
+    </div>
+  );
+}
 
 const serverlessUnhoistedPrivLoader = serverLoader(async () => ({ role: 'member' }), {
   id: 'serverlessUnhoistedPrivLoader',
