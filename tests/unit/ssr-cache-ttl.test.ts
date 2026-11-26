@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
 import { serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { CacheTag, LoaderClientProxy, RouteManifest } from '../../packages/reknew/src/types';
 
 describe('SSR initialCache TTL and metadata preservation', () => {
@@ -80,5 +81,63 @@ describe('SSR initialCache TTL and metadata preservation', () => {
 
     cache.checkAndRevalidateIfStale(loader, undefined, key);
     expect(fetcher).toHaveBeenCalledTimes(0);
+  });
+
+  it('executes hoisted loaders in parallel and deduplicates shared head.loader execution', async () => {
+    let headRuns = 0;
+    const sharedHeadLoader = serverLoader(
+      async () => {
+        headRuns += 1;
+        return { title: 'Parallel Title' };
+      },
+      { id: 'parallelHeadSharedLoader', scope: 'public', serverStaleTime: 60_000 },
+    );
+    const firstLoader = serverLoader(
+      async () => {
+        await new Promise((r) => setTimeout(r, 40));
+        return { first: true };
+      },
+      { id: 'parallelFirstLoader', scope: 'public', serverStaleTime: 60_000 },
+    );
+    const secondLoader = serverLoader(
+      async () => {
+        await new Promise((r) => setTimeout(r, 40));
+        return { list: [1, 2] };
+      },
+      { id: 'parallelSecondLoader', scope: 'public', serverStaleTime: 60_000 },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/parallel-loaders') {
+          return {
+            id: 'parallel-loaders',
+            pattern: '^/parallel-loaders$',
+            params: {},
+            component: () => null,
+            head: {
+              loader: sharedHeadLoader,
+              resolve: async ({ data }) => ({
+                title: (data as { title: string }).title,
+              }),
+            },
+            loaders: [sharedHeadLoader, firstLoader, secondLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const start = performance.now();
+    const res = await handleSsr(new Request('https://example.com/parallel-loaders'), {
+      manifest,
+      serverMemoryCache: createServerMemoryCache(),
+    });
+    const elapsedMs = performance.now() - start;
+
+    expect(res.status).toBe(200);
+    expect(headRuns).toBe(1);
+    expect(elapsedMs).toBeLessThan(70);
   });
 });

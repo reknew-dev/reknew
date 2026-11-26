@@ -1112,7 +1112,36 @@ describe('RouterRoot & hooks', () => {
       });
     }
   });
+
+  it('initializes pathname and searchParams from initialPath including query string', () => {
+    const queryManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/search') {
+          return {
+            id: 'search-initial',
+            pattern: '^/search$',
+            params: {},
+            component: InitialQueryProbe,
+          };
+        }
+        return null;
+      },
+    };
+
+    const { getByTestId } = render(
+      <RouterRoot manifest={queryManifest} initialPath="/search?q=hello" />,
+    );
+    expect(getByTestId('initial-query-probe').textContent).toBe('/search:hello');
+  });
 });
+
+function InitialQueryProbe() {
+  const { pathname, searchParams } = useRouter();
+  return (
+    <div data-testid="initial-query-probe">{`${pathname}:${searchParams.get('q') ?? ''}`}</div>
+  );
+}
 
 let queryLayoutMountCount = 0;
 

@@ -1,10 +1,51 @@
 import type React from 'react';
 import { Suspense } from 'react';
 import { describe, expect, it } from 'vitest';
+import { useRouter } from '../../packages/reknew/src/index';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
-import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { createTag, notFound, serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { RouteManifest } from '../../packages/reknew/src/types';
+
+function QueryAwareSsrPage({ searchParams }: { searchParams: URLSearchParams }) {
+  const { searchParams: routerSearch } = useRouter();
+  return (
+    <div>{`prop:${searchParams.get('q') ?? 'none'}|router:${routerSearch.get('q') ?? 'none'}`}</div>
+  );
+}
+
+const unhoistedDynLoader = serverLoader(async () => ({ secret: 'unhoisted-dyn-value' }), {
+  id: 'unhoistedDynSsrLoader',
+  scope: 'private',
+});
+
+function DynamicUnhoistedPage() {
+  const data = unhoistedDynLoader.read({});
+  return <div>{data.secret}</div>;
+}
+
+const fastPprPrivLoader = serverLoader(
+  async () => {
+    await new Promise((r) => setTimeout(r, 5));
+    return { fast: true };
+  },
+  { id: 'fastPprPrivLoader', scope: 'private' },
+);
+
+const slowPprPrivLoader = serverLoader(
+  async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    return { slow: true };
+  },
+  { id: 'slowPprPrivLoader', scope: 'private' },
+);
+
+const failingPprPrivLoader = serverLoader(
+  async () => {
+    throw notFound();
+  },
+  { id: 'failingPprPrivLoader', scope: 'private' },
+);
 
 const ProductsTag = createTag(() => 'products-list');
 const UserTag = createTag((id: string) => `user:${id}`);
@@ -476,5 +517,167 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(res.headers.get('X-Reknew-PPR')).toBeNull();
     const html = await res.text();
     expect(html).toContain('<title>Dashboard for Alice</title>');
+  });
+
+  it('places #__REKNEW_CACHE__ before #root in streaming SSR HTML', async () => {
+    const privLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'cacheOrderPrivLoader',
+      scope: 'private',
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/cache-order') {
+          return {
+            id: 'cache-order',
+            pattern: '^/cache-order$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [privLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/cache-order'), { manifest });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    const cacheIndex = html.indexOf('id="__REKNEW_CACHE__"');
+    const rootIndex = html.indexOf('<div id="root">');
+    expect(cacheIndex).toBeGreaterThan(-1);
+    expect(rootIndex).toBeGreaterThan(-1);
+    expect(cacheIndex).toBeLessThan(rootIndex);
+  });
+
+  it('preserves query parameters in SSR RouterRoot and initialCache', async () => {
+    const queryLoader = Object.assign(
+      serverLoader(async (args: { q?: string }) => ({ q: args.q ?? '' }), {
+        id: 'ssrQueryPreservationLoader',
+        scope: 'private',
+      }),
+      {
+        argsSource: 'searchParams',
+        searchParamKeyMap: { q: 'q' },
+      },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/search') {
+          return {
+            id: 'search-query',
+            pattern: '^/search$',
+            params: {},
+            component: QueryAwareSsrPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [queryLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/search?q=reknew'), { manifest });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('prop:reknew');
+    expect(html).toContain('router:reknew');
+    expect(html).toContain('"ssrQueryPreservationLoader:{\\"q\\":\\"reknew\\"}"');
+  });
+
+  it('emits __REKNEW_PUSH__ for unhoisted loaders in DYNAMIC streaming and returns empty body on HEAD', async () => {
+    const hoistedPriv = serverLoader(async () => ({ ok: true }), {
+      id: 'hoistedForDynPush',
+      scope: 'private',
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/dyn-unhoisted') {
+          return {
+            id: 'dyn-unhoisted',
+            pattern: '^/dyn-unhoisted$',
+            params: {},
+            component: DynamicUnhoistedPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [hoistedPriv],
+          };
+        }
+        return null;
+      },
+    };
+
+    const getRes = await handleSsr(new Request('https://example.com/dyn-unhoisted'), { manifest });
+    expect(getRes.status).toBe(200);
+    const html = await getRes.text();
+    expect(html).toContain('unhoisted-dyn-value');
+    expect(html).toContain('window.__REKNEW_PUSH__(');
+    expect(html).toContain('unhoistedDynSsrLoader:{}');
+
+    const headRes = await handleSsr(
+      new Request('https://example.com/dyn-unhoisted', { method: 'HEAD' }),
+      { manifest },
+    );
+    expect(headRes.status).toBe(200);
+    expect(await headRes.text()).toBe('');
+  });
+
+  it('flushes HYBRID PPR private loaders incrementally and completes document even when one loader throws notFound', async () => {
+    const pubShell = serverLoader(async () => ({ shell: true }), {
+      id: 'pprIncrementalPubShell',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/ppr-incremental') {
+          return {
+            id: 'ppr-incremental',
+            pattern: '^/ppr-incremental$',
+            params: {},
+            component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [pubShell, slowPprPrivLoader, fastPprPrivLoader, failingPprPrivLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/ppr-incremental'), {
+      manifest,
+      serverMemoryCache: createServerMemoryCache(),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+
+    const reader = res.body?.getReader();
+    expect(reader).toBeDefined();
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          chunks.push(decoder.decode(value, { stream: true }));
+        }
+      }
+    }
+
+    const fullHtml = chunks.join('');
+    const fastIdx = fullHtml.indexOf('fastPprPrivLoader:{}');
+    const slowIdx = fullHtml.indexOf('slowPprPrivLoader:{}');
+    expect(fastIdx).toBeGreaterThan(-1);
+    expect(slowIdx).toBeGreaterThan(-1);
+    expect(fastIdx).toBeLessThan(slowIdx);
+    expect(fullHtml).toContain('failingPprPrivLoader:{}');
+    expect(fullHtml).toContain('"$type":"notFound"');
+    expect(fullHtml).toContain('</body>\n</html>');
   });
 });

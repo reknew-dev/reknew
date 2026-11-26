@@ -19,6 +19,65 @@ declare global {
   }
 }
 
+function applyCacheScriptElement(
+  cache: DataCache,
+  currentDoc: Document,
+  currentWin?: Window,
+): boolean {
+  const scriptEl = currentDoc.getElementById('__REKNEW_CACHE__');
+  if (!scriptEl?.textContent) {
+    return false;
+  }
+  try {
+    const payload = JSON.parse(scriptEl.textContent);
+    if (payload && typeof payload === 'object') {
+      if ('userScope' in payload && typeof payload.userScope === 'string') {
+        cache.hydrateUserScope(payload.userScope);
+      }
+      if ('buildId' in payload && typeof payload.buildId === 'string') {
+        setClientBuildId(payload.buildId);
+        if (currentWin) {
+          currentWin.__REKNEW_BUILD_ID__ = payload.buildId;
+        }
+      }
+      const hasEntriesWrapper = 'entries' in payload;
+      const entries = hasEntriesWrapper
+        ? (payload.entries as Record<string, unknown>)
+        : (payload as Record<string, unknown>);
+
+      for (const [key, value] of Object.entries(entries)) {
+        if (!hasEntriesWrapper && (key === 'userScope' || key === 'buildId')) {
+          continue;
+        }
+        if (value && typeof value === 'object' && 'data' in value) {
+          const entry = value as {
+            data: unknown;
+            etag?: string;
+            tags?: string[];
+            scope?: 'public' | 'private';
+            serverRemainingTtlMs?: number;
+            serverStaleTime?: number;
+            staleTime?: number;
+          };
+          cache.setEntryData(key, entry.data, {
+            etag: entry.etag,
+            tags: entry.tags,
+            scope: entry.scope,
+            serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
+            staleTime: entry.staleTime,
+            hydrated: true,
+          });
+        } else {
+          cache.setEntryData(key, value, { hydrated: true });
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Ingests initial cache data from the DOM and window streaming queues.
  */
@@ -27,53 +86,15 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
   const currentWin = win ?? (typeof window !== 'undefined' ? window : undefined);
 
   if (currentDoc) {
-    const scriptEl = currentDoc.getElementById('__REKNEW_CACHE__');
-    if (scriptEl?.textContent) {
-      try {
-        const payload = JSON.parse(scriptEl.textContent);
-        if (payload && typeof payload === 'object') {
-          if ('userScope' in payload && typeof payload.userScope === 'string') {
-            cache.hydrateUserScope(payload.userScope);
-          }
-          if ('buildId' in payload && typeof payload.buildId === 'string') {
-            setClientBuildId(payload.buildId);
-            if (currentWin) {
-              currentWin.__REKNEW_BUILD_ID__ = payload.buildId;
-            }
-          }
-          const hasEntriesWrapper = 'entries' in payload;
-          const entries = hasEntriesWrapper
-            ? (payload.entries as Record<string, unknown>)
-            : (payload as Record<string, unknown>);
-
-          for (const [key, value] of Object.entries(entries)) {
-            if (!hasEntriesWrapper && (key === 'userScope' || key === 'buildId')) {
-              continue;
-            }
-            if (value && typeof value === 'object' && 'data' in value) {
-              const entry = value as {
-                data: unknown;
-                etag?: string;
-                tags?: string[];
-                scope?: 'public' | 'private';
-                serverRemainingTtlMs?: number;
-                serverStaleTime?: number;
-                staleTime?: number;
-              };
-              cache.setEntryData(key, entry.data, {
-                etag: entry.etag,
-                tags: entry.tags,
-                scope: entry.scope,
-                serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
-                staleTime: entry.staleTime,
-                hydrated: true,
-              });
-            } else {
-              cache.setEntryData(key, value, { hydrated: true });
-            }
-          }
-        }
-      } catch {}
+    const applied = applyCacheScriptElement(cache, currentDoc, currentWin);
+    if (!applied && currentDoc.readyState === 'loading') {
+      currentDoc.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          applyCacheScriptElement(cache, currentDoc, currentWin);
+        },
+        { once: true },
+      );
     }
   }
 
@@ -153,12 +174,6 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
     return { cache };
   }
 
-  const root = hydrateRoot(
-    container,
-    <DataCacheProvider cache={cache}>{options.element}</DataCacheProvider>,
-  );
-
-  const durationMs = typeof performance !== 'undefined' ? performance.now() - startTime : 0;
   const pathname =
     options.pathname ??
     (typeof window !== 'undefined' && window.location?.pathname ? window.location.pathname : '/');
@@ -179,6 +194,13 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
       cache.trackHoistedKeys(hoistedKeys);
     }
   }
+
+  const root = hydrateRoot(
+    container,
+    <DataCacheProvider cache={cache}>{options.element}</DataCacheProvider>,
+  );
+
+  const durationMs = typeof performance !== 'undefined' ? performance.now() - startTime : 0;
 
   if (
     typeof import.meta !== 'undefined' &&
