@@ -12,6 +12,7 @@ import type {
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag } from '../etag';
 import type { ServerAction } from '../loader-action';
+import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
@@ -51,14 +52,11 @@ export async function handleAction(
   }
 
   const origin = request.headers.get('origin');
-  const host =
-    request.headers.get('host') ??
-    request.headers.get('x-forwarded-host') ??
-    new URL(request.url).host;
-  if (origin && host) {
+  const expectedHost = request.headers.get('host') ?? new URL(request.url).host;
+  if (origin && expectedHost) {
     try {
       const originHost = new URL(origin).host;
-      if (originHost !== host) {
+      if (originHost !== expectedHost) {
         return new Response('Forbidden: Origin mismatch', { status: 403 });
       }
     } catch {
@@ -151,12 +149,15 @@ export async function handleAction(
   }
 
   const invalidatedTags = Array.from(ctx.invalidatedTags);
+  const invalidatedKeys = Array.from(ctx.invalidatedKeys);
 
-  if (invalidatedTags.length > 0 && options.memoryCache) {
-    await options.memoryCache.invalidateTags(invalidatedTags);
-    for (const tag of invalidatedTags) {
-      if (tag.includes(':')) {
-        await options.memoryCache.delete(tag);
+  if (options.memoryCache) {
+    if (invalidatedTags.length > 0) {
+      await options.memoryCache.invalidateTags(invalidatedTags);
+    }
+    for (const key of invalidatedKeys) {
+      if (key.includes(':')) {
+        await options.memoryCache.delete(key);
       }
     }
   }
@@ -174,7 +175,7 @@ export async function handleAction(
   > = {};
   const debugLoaderEntries: DebugLoaderLogEntry[] = [];
 
-  if (invalidatedTags.length > 0 && options.loaders) {
+  if ((invalidatedTags.length > 0 || invalidatedKeys.length > 0) && options.loaders) {
     const privateRefetchCtx = createRequestContext({
       ...options.contextInit,
       currentScope: 'private',
@@ -187,7 +188,9 @@ export async function handleAction(
       return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
     };
     const tagSet = new Set(invalidatedTags);
+    const keySet = new Set(invalidatedKeys);
     const scheduledKeys = new Set<string>();
+    const scheduledValidatedKeys = new Set<string>();
     const matchedTasks: Array<{
       key: string;
       loader: AnyServerLoader;
@@ -204,11 +207,12 @@ export async function handleAction(
       if (matchedTasks.length >= 10) {
         return;
       }
-      const key = `${loader.id}:${canonicalJson(rawArgs)}`;
+      const key = buildLoaderCacheKey(loader.id, rawArgs);
       if (scheduledKeys.has(key)) {
         return;
       }
       scheduledKeys.add(key);
+      scheduledValidatedKeys.add(buildLoaderCacheKey(loader.id, loaderArgs));
       matchedTasks.push({ key, loader, loaderArgs, tags });
     };
 
@@ -293,29 +297,20 @@ export async function handleAction(
           continue;
         }
 
-        let loaderArgs = active.args;
-        if (loader.options.schema) {
-          try {
-            loaderArgs = loader.options.schema.parse(active.args);
-          } catch {
-            continue;
-          }
+        const parsed = parseLoaderArgsSafe(loader, active.args);
+        if (!parsed.ok) {
+          continue;
         }
+        const loaderArgs = parsed.value;
+        const tags = evaluateLoaderTagsSafe(loader, loaderArgs);
 
-        let tags: string[] = [];
-        if (loader.options.cacheTag) {
-          try {
-            tags = loader.options.cacheTag(loaderArgs);
-          } catch {
-            continue;
-          }
-        }
-
-        const responseKey = `${loader.id}:${canonicalJson(active.args)}`;
+        const responseKey = buildLoaderCacheKey(loader.id, active.args);
+        const validatedKey = buildLoaderCacheKey(loader.id, loaderArgs);
         if (
           tags.some((tag: string) => tagSet.has(tag)) ||
-          tagSet.has(responseKey) ||
-          tagSet.has(loader.id)
+          keySet.has(responseKey) ||
+          keySet.has(validatedKey) ||
+          keySet.has(loader.id)
         ) {
           scheduleTask(loader, loaderArgs, tags, active.args);
         }
@@ -332,35 +327,35 @@ export async function handleAction(
 
       let defaultArgs: unknown = {};
       if (loader.options.schema) {
-        try {
-          defaultArgs = loader.options.schema.parse({});
-        } catch {
+        const parsedDefault = parseLoaderArgsSafe(loader, {});
+        if (parsedDefault.ok) {
+          defaultArgs = parsedDefault.value;
+        } else {
           if (!loader.acceptsZeroArgs) {
             continue;
           }
-          try {
-            defaultArgs = loader.options.schema.parse(undefined);
-          } catch {
+          const parsedUndefined = parseLoaderArgsSafe(loader, undefined);
+          if (!parsedUndefined.ok) {
             continue;
           }
+          defaultArgs = parsedUndefined.value;
         }
       } else if (!loader.acceptsZeroArgs) {
         continue;
       }
 
-      const defaultKey = `${loader.id}:${canonicalJson(defaultArgs)}`;
-      if (scheduledKeys.has(defaultKey)) {
+      const defaultKey = buildLoaderCacheKey(loader.id, defaultArgs);
+      if (scheduledKeys.has(defaultKey) || scheduledValidatedKeys.has(defaultKey)) {
         continue;
       }
 
-      let tags: string[] = [];
-      try {
-        tags = loader.options.cacheTag(defaultArgs);
-      } catch {
-        continue;
-      }
+      const tags = evaluateLoaderTagsSafe(loader, defaultArgs);
 
-      if (tags.some((tag: string) => tagSet.has(tag))) {
+      if (
+        tags.some((tag: string) => tagSet.has(tag)) ||
+        keySet.has(defaultKey) ||
+        keySet.has(loader.id)
+      ) {
         scheduleTask(loader, defaultArgs, tags);
       }
     }

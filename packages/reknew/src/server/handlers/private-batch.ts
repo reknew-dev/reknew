@@ -37,14 +37,11 @@ export async function handlePrivateBatch(
   }
 
   const origin = request.headers.get('origin');
-  const host =
-    request.headers.get('host') ??
-    request.headers.get('x-forwarded-host') ??
-    new URL(request.url).host;
-  if (origin && host) {
+  const expectedHost = request.headers.get('host') ?? new URL(request.url).host;
+  if (origin && expectedHost) {
     try {
       const originHost = new URL(origin).host;
-      if (originHost !== host) {
+      if (originHost !== expectedHost) {
         return new Response('Forbidden: Origin mismatch', { status: 403 });
       }
     } catch {

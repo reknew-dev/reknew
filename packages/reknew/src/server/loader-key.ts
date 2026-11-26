@@ -2,7 +2,7 @@ import { canonicalJson } from '../runtime/cache/canonical-json';
 import type { AnyServerLoader } from './handlers/public-loader';
 
 export function parseLoaderArgsSafe(
-  loader: Pick<AnyServerLoader, 'options'>,
+  loader: Partial<Pick<AnyServerLoader, 'options'>>,
   rawArgs: unknown,
 ): { ok: boolean; value: unknown } {
   const schema = loader.options?.schema;
@@ -21,7 +21,7 @@ export function buildLoaderCacheKey(loaderId: string, args: unknown): string {
 }
 
 export function evaluateLoaderTagsSafe(
-  loader: Pick<AnyServerLoader, 'options'>,
+  loader: Partial<Pick<AnyServerLoader, 'options'>>,
   validatedArgs: unknown,
 ): string[] {
   if (typeof loader.options?.cacheTag !== 'function') {
