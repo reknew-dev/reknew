@@ -62,10 +62,10 @@ function isUnsafeMetaRefresh(item: Record<string, unknown>): boolean {
   if (httpEquiv !== 'refresh' || !content) {
     return false;
   }
-  const trimmed = content.trim();
-  const urlMatch = trimmed.match(/[;,\s]url\s*=\s*(['"]?)(.+)$/i);
-  if (urlMatch?.[2]) {
-    const rawUrl = urlMatch[2].trim().replace(/['";\s]+$/, '');
+  const normalized = content.replace(/[\r\n]+/g, ' ').trim();
+  const match = normalized.match(/^[0-9.]+\s*[;,\s]\s*(?:url\s*=\s*)?(['"]?)(.+)$/i);
+  if (match?.[2]) {
+    const rawUrl = match[2].trim().replace(/['";\s]+$/, '');
     return !isSafeUrlScheme(rawUrl);
   }
   return false;

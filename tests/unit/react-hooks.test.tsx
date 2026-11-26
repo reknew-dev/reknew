@@ -1778,6 +1778,45 @@ describe('React runtime hooks & DataCacheProvider', () => {
     });
     expect(cache.getSnapshot<{ count: number }>('nonExecItemLoader:{}').data).toEqual({ count: 2 });
   });
+
+  it('rolls back prior optimistic overlays and resets isPending when optimistic callback throws synchronously', async () => {
+    const cache = createDataCache();
+    const itemLoader = __createLoaderProxy<Record<string, never>, { count: number }>(
+      'optThrowLoader',
+      { scope: 'private' },
+    );
+    cache.setEntryData('optThrowLoader:{}', { count: 10 }, { scope: 'private' });
+
+    const throwAction = __createActionProxy<Record<string, never>, { ok: boolean }>(
+      'optThrowAction',
+      async () => ({ ok: true }),
+    );
+    let execFn: ((args: Record<string, never>) => Promise<unknown>) | undefined;
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <OptimisticThrowHarness
+          loader={itemLoader}
+          action={throwAction}
+          onReady={(fn) => {
+            execFn = fn;
+          }}
+        />
+      </DataCacheProvider>,
+    );
+
+    expect(screen.getByTestId('opt-throw-val').textContent).toBe('10');
+    expect(screen.getByTestId('opt-throw-pending').textContent).toBe('false');
+
+    await expect(
+      act(async () => {
+        await execFn?.({});
+      }),
+    ).rejects.toThrow('optimistic boom');
+
+    expect(screen.getByTestId('opt-throw-val').textContent).toBe('10');
+    expect(screen.getByTestId('opt-throw-pending').textContent).toBe('false');
+  });
 });
 
 function SharedLoaderChild({
@@ -1874,4 +1913,29 @@ function NotesOptimisticView({
   });
   onReady(execute);
   return <div data-testid="note-text">{data.text}</div>;
+}
+
+function OptimisticThrowHarness({
+  loader,
+  action,
+  onReady,
+}: {
+  loader: LoaderClientProxy<Record<string, never>, { count: number }>;
+  action: ActionClientProxy<Record<string, never>, { ok: boolean }>;
+  onReady: (exec: (args: Record<string, never>) => Promise<unknown>) => void;
+}) {
+  const data = loader.read({});
+  const { execute, isPending } = useAction(action, {
+    optimistic: (_args, c) => {
+      c.setData(loader, {}, { count: 999 });
+      throw new Error('optimistic boom');
+    },
+  });
+  onReady(execute);
+  return (
+    <div>
+      <span data-testid="opt-throw-val">{data.count}</span>
+      <span data-testid="opt-throw-pending">{String(isPending)}</span>
+    </div>
+  );
 }

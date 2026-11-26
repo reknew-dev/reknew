@@ -168,7 +168,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
     const payload = (await response.json()) as BatchResponsePayload;
     if (requestEpoch !== externalScopeEpoch || batchSeq < lastScopeChangeBatchSeq) {
-      return { notModified: [], updated: {}, errors: {} };
+      throw new Error('Stale userScope batch discarded');
     }
     if (typeof payload.userScope === 'string') {
       if (currentUserScope === undefined) {
@@ -178,7 +178,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         clearPrivateCacheInternal(
           payload.userScope,
           false,
-          new Set(Object.keys(payload.updated ?? {})),
+          new Set([...Object.keys(payload.updated ?? {}), ...(payload.notModified ?? [])]),
         );
       }
     }
@@ -899,7 +899,9 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
           clearTimeout(timer);
           gcTimers.delete(key);
         }
-        notifySubscribers(key);
+        if (!preserveWriteGenKeys?.has(key)) {
+          notifySubscribers(key);
+        }
       }
     }
 
@@ -1206,91 +1208,130 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
 
     const fetcherPromise = rawFetchPromise.then(
       async (res) => {
-        if (inFlightPromises.get(key) === reactPromise) {
-          inFlightPromises.delete(key);
-          inFlightScopes.delete(key);
-        }
-        if (loaderScope === 'private' && requestEpoch !== externalScopeEpoch) {
-          const staleScopeErr = new Error('Stale userScope response discarded');
-          reactPromise.status = 'rejected';
-          reactPromise.reason = staleScopeErr;
-          throw staleScopeErr;
-        }
-        if (res.status === 200 && res.data !== undefined) {
-          const resolvedValue = res.data as TData;
-          reactPromise.status = 'fulfilled';
-          reactPromise.value = resolvedValue;
-          if (isControlEnvelope(res.data)) {
-            if (!options?.isPrefetch) {
-              ephemeralControlEnvelopes.set(key, {
-                envelope: res.data,
-                promise: reactPromise,
-              });
-            }
-            if (currentEntry?.isRevalidating) {
-              currentEntry.isRevalidating = false;
-              entries.delete(key);
-              notifySubscribers(key);
-            }
-          } else if ((baseWriteGen.get(key) ?? 0) === reqGen) {
-            setEntryData(key, res.data, {
-              etag: res.etag,
-              tags: res.tags,
-              serverRemainingTtlMs: res.serverRemainingTtlMs,
-              scope: loaderScope,
-              staleTime: loader.options.staleTime ?? 0,
-              gcTime: loader.options.gcTime,
-            });
-          } else {
-            return (entries.get(key)?.baseData ?? resolvedValue) as TData;
+        try {
+          if (loaderScope === 'private' && requestEpoch !== externalScopeEpoch) {
+            const staleScopeErr = new Error('Stale userScope response discarded');
+            reactPromise.status = 'rejected';
+            reactPromise.reason = staleScopeErr;
+            throw staleScopeErr;
           }
-          return resolvedValue;
-        }
-        if (res.status === 304) {
-          const latestEntry = entries.get(key);
-          if (latestEntry?.status !== 'resolved') {
-            const fallbackRes = await effectiveFetcher(loader.id, args, {
-              etag: undefined,
-              scope: loaderScope,
-              rev,
-            });
-            if (fallbackRes.status !== 200) {
-              const fallbackErr = new Error(`Fetcher returned status ${fallbackRes.status}`);
-              reactPromise.status = 'rejected';
-              reactPromise.reason = fallbackErr;
-              throw fallbackErr;
-            }
-            if (
-              fallbackRes.data !== undefined &&
-              !isControlEnvelope(fallbackRes.data) &&
-              (baseWriteGen.get(key) ?? 0) === reqGen
-            ) {
-              setEntryData(key, fallbackRes.data, {
-                etag: fallbackRes.etag,
-                tags: fallbackRes.tags,
-                serverRemainingTtlMs: fallbackRes.serverRemainingTtlMs,
+          if (res.status === 200 && res.data !== undefined) {
+            const resolvedValue = res.data as TData;
+            reactPromise.status = 'fulfilled';
+            reactPromise.value = resolvedValue;
+            if (isControlEnvelope(res.data)) {
+              if (!options?.isPrefetch) {
+                ephemeralControlEnvelopes.set(key, {
+                  envelope: res.data,
+                  promise: reactPromise,
+                });
+              }
+              if (currentEntry?.isRevalidating) {
+                currentEntry.isRevalidating = false;
+                entries.delete(key);
+                notifySubscribers(key);
+              }
+            } else if ((baseWriteGen.get(key) ?? 0) === reqGen) {
+              setEntryData(key, res.data, {
+                etag: res.etag,
+                tags: res.tags,
+                serverRemainingTtlMs: res.serverRemainingTtlMs,
                 scope: loaderScope,
                 staleTime: loader.options.staleTime ?? 0,
                 gcTime: loader.options.gcTime,
               });
+            } else {
+              return (entries.get(key)?.baseData ?? resolvedValue) as TData;
             }
-            reactPromise.status = 'fulfilled';
-            reactPromise.value = fallbackRes.data as TData;
-            return fallbackRes.data as TData;
+            return resolvedValue;
           }
-          const resolvedValue = latestEntry.baseData as TData;
-          reactPromise.status = 'fulfilled';
-          reactPromise.value = resolvedValue;
-          touchEntry(key, res.serverRemainingTtlMs);
-          return resolvedValue;
+          if (res.status === 304) {
+            const latestEntry = entries.get(key);
+            if (latestEntry?.status !== 'resolved') {
+              let fallbackRes: {
+                status: number;
+                data?: unknown;
+                etag?: string;
+                tags?: string[];
+                serverRemainingTtlMs?: number;
+              };
+              try {
+                fallbackRes = await effectiveFetcher(loader.id, args, {
+                  etag: undefined,
+                  scope: loaderScope,
+                  rev,
+                });
+              } catch (fallbackErr: unknown) {
+                const err =
+                  fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr));
+                reactPromise.status = 'rejected';
+                reactPromise.reason = err;
+                if (
+                  !(loaderScope === 'private' && requestEpoch !== externalScopeEpoch) &&
+                  (baseWriteGen.get(key) ?? 0) === reqGen
+                ) {
+                  setEntryError(key, err);
+                }
+                throw err;
+              }
+              if (loaderScope === 'private' && requestEpoch !== externalScopeEpoch) {
+                const staleScopeErr = new Error('Stale userScope response discarded');
+                reactPromise.status = 'rejected';
+                reactPromise.reason = staleScopeErr;
+                throw staleScopeErr;
+              }
+              if (fallbackRes.status !== 200) {
+                const fallbackErr = new Error(`Fetcher returned status ${fallbackRes.status}`);
+                reactPromise.status = 'rejected';
+                reactPromise.reason = fallbackErr;
+                if ((baseWriteGen.get(key) ?? 0) === reqGen) {
+                  setEntryError(key, fallbackErr);
+                }
+                throw fallbackErr;
+              }
+              if (fallbackRes.data !== undefined && isControlEnvelope(fallbackRes.data)) {
+                if (!options?.isPrefetch) {
+                  ephemeralControlEnvelopes.set(key, {
+                    envelope: fallbackRes.data,
+                    promise: reactPromise,
+                  });
+                }
+              } else if (
+                fallbackRes.data !== undefined &&
+                (baseWriteGen.get(key) ?? 0) === reqGen
+              ) {
+                setEntryData(key, fallbackRes.data, {
+                  etag: fallbackRes.etag,
+                  tags: fallbackRes.tags,
+                  serverRemainingTtlMs: fallbackRes.serverRemainingTtlMs,
+                  scope: loaderScope,
+                  staleTime: loader.options.staleTime ?? 0,
+                  gcTime: loader.options.gcTime,
+                });
+              }
+              reactPromise.status = 'fulfilled';
+              reactPromise.value = fallbackRes.data as TData;
+              return fallbackRes.data as TData;
+            }
+            const resolvedValue = latestEntry.baseData as TData;
+            reactPromise.status = 'fulfilled';
+            reactPromise.value = resolvedValue;
+            touchEntry(key, res.serverRemainingTtlMs);
+            return resolvedValue;
+          }
+          const statusErr = new Error(`Fetcher returned status ${res.status}`);
+          reactPromise.status = 'rejected';
+          reactPromise.reason = statusErr;
+          if ((baseWriteGen.get(key) ?? 0) === reqGen) {
+            setEntryError(key, statusErr);
+          }
+          throw statusErr;
+        } finally {
+          if (inFlightPromises.get(key) === reactPromise) {
+            inFlightPromises.delete(key);
+            inFlightScopes.delete(key);
+          }
         }
-        const statusErr = new Error(`Fetcher returned status ${res.status}`);
-        reactPromise.status = 'rejected';
-        reactPromise.reason = statusErr;
-        if ((baseWriteGen.get(key) ?? 0) === reqGen) {
-          setEntryError(key, statusErr);
-        }
-        throw statusErr;
       },
       (err: unknown) => {
         if (inFlightPromises.get(key) === reactPromise) {

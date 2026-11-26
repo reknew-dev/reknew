@@ -117,6 +117,8 @@ export function Image({
         localImgRef.current = null;
         if (typeof refCleanup === 'function') {
           refCleanup();
+        } else if (typeof ref === 'function') {
+          ref(null);
         } else if (ref && typeof ref === 'object') {
           (ref as { current: HTMLImageElement | null }).current = null;
         }

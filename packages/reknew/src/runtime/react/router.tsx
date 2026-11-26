@@ -452,6 +452,9 @@ export function RouterRoot({
   const navigate = useCallback(
     (to: string, options?: { replace?: boolean }) => {
       if (typeof window === 'undefined') return;
+      if (!isSafeUrlScheme(to)) {
+        return;
+      }
 
       if (isReloadRequired()) {
         window.location.href = to;
@@ -469,6 +472,9 @@ export function RouterRoot({
       }
 
       if (parsed.isNonHttp || parsed.isExternal) {
+        if (!isSafeUrlScheme(parsed.url.href)) {
+          return;
+        }
         if (options?.replace) {
           window.location.replace(parsed.url.href);
         } else {
@@ -720,6 +726,8 @@ export function Link({
         anchorRef.current = null;
         if (typeof refCleanup === 'function') {
           refCleanup();
+        } else if (typeof ref === 'function') {
+          ref(null);
         } else if (ref && 'current' in ref) {
           (ref as React.MutableRefObject<HTMLAnchorElement | null>).current = null;
         }
@@ -1010,7 +1018,8 @@ export function Link({
       event.altKey ||
       event.ctrlKey ||
       event.shiftKey ||
-      target === '_blank' ||
+      restProps.download ||
+      (target && target !== '_self') ||
       isNonHttp ||
       isExternal ||
       (isSamePathAndQuery && Boolean(targetHash))
@@ -1021,6 +1030,9 @@ export function Link({
     event.preventDefault();
 
     if (isReloadRequired()) {
+      if (!isSafeUrlScheme(to)) {
+        return;
+      }
       window.location.href = to;
       return;
     }
