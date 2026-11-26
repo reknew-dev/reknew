@@ -325,7 +325,7 @@ export interface DataCache extends CacheClient {
   setUserScope(scope: string): void;
   hydrateUserScope(scope: string): void;
   subscribeUserScope?(listener: (newScope: string, prevScope?: string) => void): () => void;
-  setSuspendOnMissing(enabled: boolean): void;
+  setSuspendOnMissing(enabled: boolean, options?: { flushPending?: boolean }): void;
   getBatchScheduler?(): BatchScheduler;
   getActionTargetKeys?(): CacheKey[];
   trackHoistedKeys?(keys: Iterable<CacheKey>): void;
