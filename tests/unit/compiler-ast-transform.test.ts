@@ -580,4 +580,41 @@ export const l = serverLoader(async () => 1, extOpts);
       transformServerCode(input, { id: '/src/entities/ext-opts.ts', ssr: false }),
     ).toThrow(/must be an inline object literal or a local top-level const object/);
   });
+
+  it('rejects spread options, dynamic id/scope, invalid serverAction options, and reknew hook value refs, while supporting exported const options', () => {
+    expect(() =>
+      transformServerCode(
+        `import { serverLoader } from 'reknew';\nconst base = { scope: 'public' };\nexport const l = serverLoader(async () => 1, { ...base });`,
+        { id: '/src/entities/spread.ts', ssr: false },
+      ),
+    ).toThrow(/cannot contain spread elements/);
+
+    expect(() =>
+      transformServerCode(
+        `import { serverLoader } from 'reknew';\nconst dyn = 'public';\nexport const l = serverLoader(async () => 1, { scope: dyn });`,
+        { id: '/src/entities/dyn-scope.ts', ssr: false },
+      ),
+    ).toThrow(/option "scope" must be a static literal/);
+
+    expect(() =>
+      transformServerCode(
+        `import { serverAction } from 'reknew';\nimport { opts } from './opts';\nexport const a = serverAction(async () => 1, opts);`,
+        { id: '/src/entities/bad-action.ts', ssr: false },
+      ),
+    ).toThrow(/must be an inline object literal or a local top-level const object/);
+
+    expect(() =>
+      transformServerCode(
+        `import { serverLoader } from 'reknew';\nexport const l = serverLoader(async () => 1);\nexport const ref = serverLoader;`,
+        { id: '/src/entities/reknew-ref.ts', ssr: false },
+      ),
+    ).toThrow(/cannot reference "serverLoader" imported from "reknew" outside a direct call/);
+
+    const exportedOptsRes = transformServerCode(
+      `import { serverLoader } from 'reknew';\nexport const sharedOpts = { scope: 'public', id: 'exportedOptsId' } as const;\nexport const l = serverLoader(async () => 1, sharedOpts);`,
+      { id: '/src/entities/exp-opts.ts', ssr: false },
+    );
+    expect(exportedOptsRes.code).toContain('__createLoaderProxy("exportedOptsId"');
+    expect(exportedOptsRes.code).toContain('"scope":"public"');
+  });
 });

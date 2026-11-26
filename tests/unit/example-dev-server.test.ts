@@ -33,6 +33,9 @@ describe('Vite dev server SSR integration for example projects', () => {
       expect(htmlHome).toContain('Latest Posts');
       expect(htmlHome).toContain('__REKNEW_CACHE__');
       const csp = resHome.headers.get('content-security-policy') ?? '';
+      expect(csp).toContain('connect-src');
+      expect(csp).toContain('ws:');
+      expect(csp).toContain('wss:');
       const nonceMatch = csp.match(/'nonce-([^']+)'/);
       if (nonceMatch?.[1]) {
         const scriptTags = (htmlHome.match(/<script\b[^>]*>/gi) ?? []).filter(
@@ -50,12 +53,15 @@ describe('Vite dev server SSR integration for example projects', () => {
         headers: { accept: 'text/html' },
       });
       expect(res404.status).toBe(404);
+      expect(res404.headers.get('cache-control')).toBe('no-cache, no-store');
 
       const resClientEntry = await fetch(
         'http://localhost:5210/@id/__x00__virtual:reknew/client-entry',
       );
       expect(resClientEntry.status).toBe(200);
-      expect(await resClientEntry.text()).toContain('hydrateClient');
+      const clientEntryText = await resClientEntry.text();
+      expect(clientEntryText).toContain('hydrateClient');
+      expect(clientEntryText).toContain('window.location.search');
 
       const resPost = await fetch('http://localhost:5210/posts/1', {
         headers: { accept: 'text/html' },

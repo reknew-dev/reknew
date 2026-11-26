@@ -164,6 +164,16 @@ describe('Environment boundary guard', () => {
           aliases: { '@': join(tempDir, 'src') },
         }),
       ).not.toThrow();
+
+      for (const query of ['?raw', '?url', '?inline', '?worker']) {
+        expect(() =>
+          assertClientBoundary(`@/entities/rpc.server${query}`, importerPath, {
+            ssr: false,
+            projectRoot: tempDir,
+            aliases: { '@': join(tempDir, 'src') },
+          }),
+        ).toThrow(/Server-only module/);
+      }
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
