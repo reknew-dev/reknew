@@ -558,4 +558,26 @@ export const l = serverLoader(async () => item.value, { scope: 'public' });
     expect(res.code).toContain('ENUM_BASE = 100');
     expect(res.code).not.toContain('shadowed-unused');
   });
+
+  it('throws compile error when reknew/server hook is referenced as a value outside call sites', () => {
+    const input = `
+import { serverLoader } from 'reknew/server';
+export const ok = serverLoader(async () => 1);
+export const leakedRef = serverLoader;
+`;
+    expect(() => transformServerCode(input, { id: '/src/entities/leak.ts', ssr: false })).toThrow(
+      /cannot reference "serverLoader" imported from "reknew\/server"/,
+    );
+  });
+
+  it('throws compile error when serverLoader options argument is non-static or external', () => {
+    const input = `
+import { serverLoader } from 'reknew';
+import { extOpts } from './opts';
+export const l = serverLoader(async () => 1, extOpts);
+`;
+    expect(() =>
+      transformServerCode(input, { id: '/src/entities/ext-opts.ts', ssr: false }),
+    ).toThrow(/must be an inline object literal or a local top-level const object/);
+  });
 });
