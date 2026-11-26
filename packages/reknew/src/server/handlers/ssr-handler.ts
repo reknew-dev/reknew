@@ -14,6 +14,7 @@ import type {
   DebugLoaderLogEntry,
   DebugLogEvent,
   DebugSsrLogEvent,
+  ErrorEnvelope,
   MatchedRoute,
   NotFoundEnvelope,
   RedirectEnvelope,
@@ -27,7 +28,6 @@ import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
 import {
   createCspHeader,
-  generateClosingHtml,
   generateCspNonce,
   generateEarlyHeadHtml,
   generatePushScript,
@@ -83,6 +83,14 @@ function isNotFoundEnvelope(value: unknown): value is NotFoundEnvelope {
     typeof value === 'object' &&
     value !== null &&
     (value as Record<string, unknown>).$type === 'notFound'
+  );
+}
+
+function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<string, unknown>).$type === 'error'
   );
 }
 
@@ -204,12 +212,12 @@ async function resolvePublicLoaderEntry(
         try {
           result = await loader(validatedArgs);
         } catch (err) {
-          if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
+          if (isRedirectEnvelope(err) || isNotFoundEnvelope(err) || isErrorEnvelope(err)) {
             throw { [SSR_CONTROL_SENTINEL]: err };
           }
           throw err;
         }
-        if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
+        if (isRedirectEnvelope(result) || isNotFoundEnvelope(result) || isErrorEnvelope(result)) {
           throw { [SSR_CONTROL_SENTINEL]: result };
         }
         const normalizedResult = normalizeLoaderData(result);
@@ -244,6 +252,18 @@ async function resolvePublicLoaderEntry(
       if (isRedirectEnvelope(data) || isNotFoundEnvelope(data)) {
         return data;
       }
+      if (isErrorEnvelope(data)) {
+        return {
+          data,
+          etag: '',
+          tags: [],
+          serverStaleTime: 0,
+          staleTime,
+          remainingTtlMs: 0,
+          status: computedInThisCall ? 'MISS' : 'HIT',
+          durationMs: performance.now() - start,
+        };
+      }
 
       return {
         data,
@@ -257,9 +277,25 @@ async function resolvePublicLoaderEntry(
       };
     } catch (err) {
       if (err && typeof err === 'object' && SSR_CONTROL_SENTINEL in err) {
-        return (err as Record<typeof SSR_CONTROL_SENTINEL, RedirectEnvelope | NotFoundEnvelope>)[
-          SSR_CONTROL_SENTINEL
-        ];
+        const sentinel = (
+          err as Record<
+            typeof SSR_CONTROL_SENTINEL,
+            RedirectEnvelope | NotFoundEnvelope | ErrorEnvelope
+          >
+        )[SSR_CONTROL_SENTINEL];
+        if (isErrorEnvelope(sentinel)) {
+          return {
+            data: sentinel,
+            etag: '',
+            tags: [],
+            serverStaleTime: 0,
+            staleTime,
+            remainingTtlMs: 0,
+            status: 'MISS',
+            durationMs: performance.now() - start,
+          };
+        }
+        return sentinel;
       }
       throw err;
     }
@@ -272,11 +308,35 @@ async function resolvePublicLoaderEntry(
     if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
       return err;
     }
+    if (isErrorEnvelope(err)) {
+      return {
+        data: err,
+        etag: '',
+        tags: [],
+        serverStaleTime: 0,
+        staleTime,
+        remainingTtlMs: 0,
+        status: 'MISS',
+        durationMs: performance.now() - start,
+      };
+    }
     throw err;
   }
   const durationMs = performance.now() - start;
   if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
     return result;
+  }
+  if (isErrorEnvelope(result)) {
+    return {
+      data: result,
+      etag: '',
+      tags: [],
+      serverStaleTime: 0,
+      staleTime,
+      remainingTtlMs: 0,
+      status: 'MISS',
+      durationMs,
+    };
   }
 
   const normalizedResult = normalizeLoaderData(result);
@@ -627,7 +687,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       shellTtlMs = minPublicStaleTime;
       const combinedPublicTags = Array.from(new Set(publicTags));
 
-      const shellDataCache = createDataCache({ suspendOnMissing: true });
+      const shellDataCache = createDataCache({ suspendOnMissing: true, disableGc: true });
       for (const [key, entry] of Object.entries(publicCache)) {
         shellDataCache.setEntryData(key, entry.data, {
           etag: entry.etag,
@@ -678,14 +738,18 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         rootId: options.rootId,
       });
 
-      const closingHtml = generateClosingHtml({
-        initialCacheJson: safeJsonSerialize({
-          ...publicCache,
-          ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
-        }),
+      const shellCacheJson = safeJsonSerialize({
+        ...publicCache,
+        ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
       });
+      const shellCacheTag = `<script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
+      const shellRootIdx = earlyHeadHtml.lastIndexOf('<div id="');
+      const shellHeadWithCache =
+        shellRootIdx !== -1
+          ? `${earlyHeadHtml.slice(0, shellRootIdx)}${shellCacheTag}\n  ${earlyHeadHtml.slice(shellRootIdx)}`
+          : `${earlyHeadHtml}${shellCacheTag}`;
 
-      shellTemplate = earlyHeadHtml + shellReactHtml + closingHtml;
+      shellTemplate = `${shellHeadWithCache}${shellReactHtml}</div>\n</body>\n</html>`;
       const shellEtag = generateWeakEtag(shellTemplate);
 
       if (minPublicStaleTime > 0) {
@@ -1204,6 +1268,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       }> = [];
 
       const serverCache = createDataCache({
+        disableGc: true,
         fetcher: async (loaderId, args) => {
           const l = getServerLoaderById(loaderId);
           if (l) {
@@ -1295,7 +1360,6 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         rootDivIdx !== -1
           ? `${earlyHeadHtml.slice(0, rootDivIdx)}${cacheScriptTag}\n  ${earlyHeadHtml.slice(rootDivIdx)}`
           : `${earlyHeadHtml}${cacheScriptTag}`;
-      const streamClosingHtml = '</div>\n</body>\n</html>';
 
       if (
         isPurePublic &&
@@ -1318,12 +1382,14 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         }
         reactHtml += decoder.decode();
 
-        const fullHtml = streamHeadHtml + reactHtml + streamClosingHtml;
         const executedDuringRender = requestContext.getExecutedLoaders?.() ?? [];
         const hasUnhoistedNonPublicOrUntracked = executedDuringRender.some(
-          (item) => item.isUnhoisted && (item.scope === 'private' || item.scope === 'public'),
+          (item) => item.scope === 'private' || item.isUnhoisted,
         );
         const effectiveIsPurePublic = isPurePublic && !hasUnhoistedNonPublicOrUntracked;
+        const fullHtml = effectiveIsPurePublic
+          ? `${streamHeadHtml}${reactHtml}</div>\n</body>\n</html>`
+          : `${streamHeadHtml}${reactHtml}</div>\n${generatePushScript(nonce, '__reknew_userScope__', ssrUserScope)}${resolvedUnhoistedEntries.map((item) => generatePushScript(nonce, item.key, item.entry)).join('')}</body>\n</html>`;
 
         const headers = new Headers();
         headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -1428,7 +1494,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const encoder = new TextEncoder();
       const earlyHeadBytes = encoder.encode(streamHeadHtml);
-      const closingBytes = encoder.encode(streamClosingHtml);
+      const rootCloseBytes = encoder.encode('</div>\n');
+      const docCloseBytes = encoder.encode('</body>\n</html>');
 
       const combinedStream = new ReadableStream<Uint8Array>({
         async start(controller) {
@@ -1449,11 +1516,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             reader.releaseLock();
           }
 
+          controller.enqueue(rootCloseBytes);
+
           for (const item of resolvedUnhoistedEntries) {
             controller.enqueue(encoder.encode(generatePushScript(nonce, item.key, item.entry)));
           }
 
-          controller.enqueue(closingBytes);
+          controller.enqueue(docCloseBytes);
           controller.close();
         },
         async cancel(reason) {
