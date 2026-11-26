@@ -247,6 +247,8 @@ describe('createHead and renderHeadElements', () => {
       ],
       meta: [
         { 'http-equiv': 'refresh', content: '0;url=javascript:alert(4)' },
+        { 'http-equiv': 'refresh', content: "0; url='javascript:alert(4b)' " },
+        { 'http-equiv': 'refresh', content: '0,url=javascript:alert(4c)' },
         { 'http-equiv': 'refresh', content: '5;url=https://example.com/next' },
       ],
       preloadImages: ['javascript:alert(5)', '/images/safe.png'],

@@ -894,4 +894,118 @@ describe('DataCache core store', () => {
     cache.applyOptimistic('optUndefined:{}', () => undefined as unknown);
     expect(cache.getSnapshot('optUndefined:{}').status).toBe('pending');
   });
+
+  it('retains switched-user private-batch data, resets ErrorEnvelope via clearErrorEntries, clears ephemeral envelopes on logout, and rejects non-200 304 fallback', async () => {
+    vi.useRealTimers();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          userScope: 'user_b',
+          notModified: [],
+          updated: {
+            'switchedPrivLoader:{}': { data: { user: 'Bob' }, etag: 'W/"bob"', tags: [] },
+          },
+          errors: {},
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    try {
+      const switchCache = createDataCache({
+        userScope: 'user_a',
+        batchSchedulerOptions: { delayMs: 0 },
+      });
+      switchCache.setEntryData(
+        'switchedPrivLoader:{}',
+        { user: 'Alice' },
+        { scope: 'private', staleTime: 0 },
+      );
+      const privLoader: LoaderClientProxy<Record<string, never>, { user: string }> = {
+        id: 'switchedPrivLoader',
+        options: { scope: 'private', staleTime: 0, gcTime: 60_000 },
+        read: () => ({ user: '' }),
+      };
+
+      const val = await switchCache.fetch(privLoader, {});
+      expect(val).toEqual({ user: 'Bob' });
+      expect(switchCache.getUserScope()).toBe('user_b');
+      expect(switchCache.getData(privLoader, {})).toEqual({ user: 'Bob' });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    let attempt = 0;
+    const errCache = createDataCache({
+      fetcher: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            status: 200,
+            data: { $type: 'error', message: 'boom' },
+          };
+        }
+        return {
+          status: 200,
+          data: { ok: true },
+        };
+      },
+    });
+    const envLoader: LoaderClientProxy<Record<string, never>, { ok: boolean }> = {
+      id: 'envResetLoader',
+      options: { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
+      read: () => ({ ok: false }),
+    };
+
+    const firstRes = await errCache.fetch(envLoader, {});
+    expect((firstRes as unknown as { $type?: string }).$type).toBe('error');
+    errCache.clearErrorEntries?.('envResetLoader:');
+    const secondRes = await errCache.fetch(envLoader, {});
+    expect(secondRes).toEqual({ ok: true });
+
+    let logoutAttempt = 0;
+    const logoutCache = createDataCache({
+      userScope: 'user_a',
+      fetcher: async () => {
+        logoutAttempt += 1;
+        if (logoutAttempt === 1) {
+          return { status: 200, data: { $type: 'redirect', location: '/login', status: 302 } };
+        }
+        return { status: 200, data: { ok: true } };
+      },
+    });
+    const privEnvLoader: LoaderClientProxy<Record<string, never>, { ok: boolean }> = {
+      id: 'privEnvLogoutLoader',
+      options: { scope: 'private', staleTime: 60_000, gcTime: 60_000 },
+      read: () => ({ ok: false }),
+    };
+    const r1 = await logoutCache.fetch(privEnvLoader, {});
+    expect((r1 as unknown as { $type?: string }).$type).toBe('redirect');
+    logoutCache.clearPrivateCache('guest');
+    const r2 = await logoutCache.fetch(privEnvLoader, {});
+    expect(r2).toEqual({ ok: true });
+
+    const fallbackCache = createDataCache({
+      fetcher: async (_id, _args, opts) => {
+        if (opts.etag) {
+          return { status: 304 };
+        }
+        return { status: 500 };
+      },
+    });
+    const fbLoader: LoaderClientProxy<Record<string, never>, { ok: boolean }> = {
+      id: 'fallback500Loader',
+      options: { scope: 'public', staleTime: 0, gcTime: 60_000 },
+      read: () => ({ ok: false }),
+    };
+    fallbackCache.setEntryData(
+      'fallback500Loader:{}',
+      { ok: true },
+      { etag: 'W/"1"', scope: 'public' },
+    );
+    fallbackCache.setEntryError('fallback500Loader:{}', new Error('prev'));
+    const fbP = fallbackCache.getOrCreatePromise(fbLoader, {}, 'fallback500Loader:{}');
+    await expect(fbP).rejects.toThrow(/status 500/);
+  });
 });
