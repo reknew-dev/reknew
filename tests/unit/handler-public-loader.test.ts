@@ -772,4 +772,64 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     });
     expect(await cache.get('thrownRedirectPubLoader:{}')).toBeNull();
   });
+
+  it('emits Cache-Tag on cacheable 200/304 responses and omits it on rev bypass or control envelopes', async () => {
+    const cache = createServerMemoryCache();
+    const secrets = ['cache-tag-secret-key'];
+    const taggedLoader = serverLoader(
+      async ({ id }: { id: string }) => {
+        if (id === 'missing') {
+          return notFound();
+        }
+        return { id, title: `Post ${id}` };
+      },
+      {
+        id: 'taggedPubLoader',
+        scope: 'public',
+        schema: postSchema,
+        serverStaleTime: 60_000,
+        cacheTag: ({ id }: { id: string }) => [postTag(id)],
+      },
+    );
+
+    const res200 = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/taggedPubLoader?args={"id":"p1"}'),
+      { loaders: { taggedPubLoader: taggedLoader }, memoryCache: cache, secrets },
+    );
+    expect(res200.status).toBe(200);
+    expect(res200.headers.get('Cache-Tag')).toBe('post:p1');
+    const etag = res200.headers.get('ETag');
+    expect(etag).toBeTruthy();
+
+    const res304 = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/taggedPubLoader?args={"id":"p1"}', {
+        headers: { 'If-None-Match': etag as string },
+      }),
+      { loaders: { taggedPubLoader: taggedLoader }, memoryCache: cache, secrets },
+    );
+    expect(res304.status).toBe(304);
+    expect(res304.headers.get('Cache-Tag')).toBe('post:p1');
+
+    const revToken = await createRevisionToken({
+      tags: ['post:p1'],
+      secrets,
+    });
+    const revRes = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/taggedPubLoader?args={"id":"p1"}&rev=${encodeURIComponent(revToken)}`,
+      ),
+      { loaders: { taggedPubLoader: taggedLoader }, memoryCache: cache, secrets },
+    );
+    expect(revRes.status).toBe(200);
+    expect(revRes.headers.get('X-Reknew-Rev')).toBe('bypass');
+    expect(revRes.headers.get('Cache-Tag')).toBeNull();
+
+    const controlRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/taggedPubLoader?args={"id":"missing"}'),
+      { loaders: { taggedPubLoader: taggedLoader }, memoryCache: cache, secrets },
+    );
+    expect(controlRes.status).toBe(200);
+    expect(controlRes.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(controlRes.headers.get('Cache-Tag')).toBeNull();
+  });
 });

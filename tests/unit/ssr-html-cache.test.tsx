@@ -664,7 +664,76 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(cacheJson['rawEmptyArgsSchemaPublicLoader:{"page":1}']).toBeUndefined();
     expect(await memoryCache.get('html:/raw-schema-public')).not.toBeNull();
   });
+
+  it('emits Cache-Control, Cache-Tag, ETag, and 304 for pure public SSR in serverless mode without serverMemoryCache', async () => {
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'serverless-article',
+          pattern: '/serverless-articles/:id',
+          component: ServerlessArticlePage as React.ComponentType<Record<string, unknown>>,
+          loaders: [serverlessPublicLoader],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname.startsWith('/serverless-articles/')) {
+          const id = pathname.replace('/serverless-articles/', '');
+          const route = this.routes[0];
+          if (route) {
+            return {
+              ...route,
+              params: { id },
+            };
+          }
+        }
+        return null;
+      },
+    };
+
+    const firstRes = await handleSsr(new Request('https://example.com/serverless-articles/42'), {
+      manifest,
+    });
+
+    expect(firstRes.status).toBe(200);
+    expect(firstRes.headers.get('Cache-Control')).toBe(
+      'public, max-age=0, s-maxage=120, stale-while-revalidate=60',
+    );
+    expect(firstRes.headers.get('Cache-Tag')).toBe('article:42');
+    const etag = firstRes.headers.get('ETag');
+    expect(etag).toMatch(/^W\/".+"$/);
+
+    const revalidatedRes = await handleSsr(
+      new Request('https://example.com/serverless-articles/42', {
+        headers: {
+          'If-None-Match': etag as string,
+        },
+      }),
+      { manifest },
+    );
+
+    expect(revalidatedRes.status).toBe(304);
+    expect(revalidatedRes.headers.get('Cache-Control')).toBe(
+      'public, max-age=0, s-maxage=120, stale-while-revalidate=60',
+    );
+    expect(revalidatedRes.headers.get('Cache-Tag')).toBe('article:42');
+    expect(revalidatedRes.headers.get('ETag')).toBe(etag);
+  });
 });
+
+const serverlessPublicLoader = serverLoader(
+  async ({ id }: { id: string }) => ({ id, title: `Serverless ${id}` }),
+  {
+    id: 'serverlessPublicArticleLoader',
+    scope: 'public',
+    serverStaleTime: 120_000,
+    cacheTag: ({ id }: { id: string }) => [ArticleTag(id)],
+  },
+);
+
+function ServerlessArticlePage() {
+  const article = serverlessPublicLoader.read({ id: '42' });
+  return <div>{article.title}</div>;
+}
 
 function AttackerNoncePage() {
   return (
