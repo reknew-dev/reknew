@@ -455,17 +455,17 @@ export interface RouteManifest {
     id: string;
     pattern: string;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic route components
-    component: React.ComponentType<any>;
+    component: ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
-    layout?: React.ComponentType<any>;
+    layout?: ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic nested layout components
-    layouts?: Array<React.ComponentType<any>>;
+    layouts?: Array<ComponentType<any>>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic loading components
-    loading?: React.ComponentType<any>;
+    loading?: ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic error components
-    error?: React.ComponentType<any>;
+    error?: ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
-    notFound?: React.ComponentType<any>;
+    notFound?: ComponentType<any>;
     head?: AnyHeadDefinition;
     loaders?: AnyServerLoader[];
     preloadChunk?: () => Promise<unknown>;
@@ -612,6 +612,16 @@ export interface VerifyRevisionTokenResult {
 export interface ReknewRouteMap {}
 
 /**
- * Typed application route path derived from ReknewRouteMap when generated.
+ * Module-augmentable route path configuration generated into .reknew/routes.d.ts.
  */
-export type AppRoutePath = keyof ReknewRouteMap extends never ? string : keyof ReknewRouteMap;
+// biome-ignore lint/suspicious/noEmptyInterface: augmented by generated .reknew/routes.d.ts
+export interface ReknewRouteConfig {}
+
+/**
+ * Typed application route path derived from ReknewRouteConfig or ReknewRouteMap when generated.
+ */
+export type AppRoutePath = ReknewRouteConfig extends { validPath: infer P extends string }
+  ? P
+  : keyof ReknewRouteMap extends never
+    ? string
+    : keyof ReknewRouteMap;
