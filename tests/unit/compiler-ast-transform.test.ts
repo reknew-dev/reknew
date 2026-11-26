@@ -617,4 +617,40 @@ export const l = serverLoader(async () => 1, extOpts);
     expect(exportedOptsRes.code).toContain('__createLoaderProxy("exportedOptsId"');
     expect(exportedOptsRes.code).toContain('"scope":"public"');
   });
+
+  it('produces identical deterministic loader and action IDs across different projectRoot paths', () => {
+    const source = [
+      "import { serverAction, serverLoader } from 'reknew';",
+      "export const fetchItems = serverLoader(async () => ({ items: [] }), { scope: 'public' });",
+      'export const saveItem = serverAction(async (input: { name: string }) => input);',
+    ].join('\n');
+
+    const aliceClient = transformServerCode(source, {
+      id: '/Users/alice/app/src/a.server.ts',
+      projectRoot: '/Users/alice/app',
+      ssr: false,
+    });
+    const ciClient = transformServerCode(source, {
+      id: '/home/ci/work/src/a.server.ts',
+      projectRoot: '/home/ci/work',
+      ssr: false,
+    });
+
+    expect(aliceClient.code).toBe(ciClient.code);
+    expect(aliceClient.code).toMatch(/loader_fetchItems_[0-9a-f]{8}/);
+    expect(aliceClient.code).toMatch(/action_saveItem_[0-9a-f]{8}/);
+
+    const aliceSsr = transformServerCode(source, {
+      id: '/Users/alice/app/src/a.server.ts',
+      projectRoot: '/Users/alice/app',
+      ssr: true,
+    });
+    const ciSsr = transformServerCode(source, {
+      id: '/home/ci/work/src/a.server.ts',
+      projectRoot: '/home/ci/work',
+      ssr: true,
+    });
+
+    expect(aliceSsr.code).toBe(ciSsr.code);
+  });
 });
