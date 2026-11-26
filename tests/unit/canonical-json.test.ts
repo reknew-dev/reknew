@@ -137,4 +137,9 @@ describe('normalizeLoaderData', () => {
     expect(safeJsonSerialize(undefined)).toBe('null');
     expect(normalizeLoaderData(undefined)).toBeUndefined();
   });
+
+  it('omits function and symbol object properties and serializes them as null in arrays', () => {
+    expect(canonicalJson({ a: 1, fn: () => {}, sym: Symbol('x') })).toBe('{"a":1}');
+    expect(canonicalJson([1, () => {}, Symbol('x')])).toBe('[1,null,null]');
+  });
 });
