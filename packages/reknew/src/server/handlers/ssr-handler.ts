@@ -801,7 +801,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           ...publicCache,
           ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
         });
-        const shellCacheTag = `<script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
+        const shellCacheTag = `<script nonce="${placeholderNonce}">window.__REKNEW_PPR__ = true;</script>\n  <script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
         const shellRootIdx = earlyHeadHtml.lastIndexOf('<div id="');
         const shellHeadWithCache =
           shellRootIdx !== -1
@@ -945,6 +945,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             );
           });
 
+          controller.enqueue(
+            encoder.encode(generatePushScript(reqNonce, '__reknew_stream_end__', true)),
+          );
           controller.enqueue(suffixBytes);
           controller.close();
         },
