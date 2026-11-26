@@ -532,23 +532,28 @@ describe('handleSsr streaming SSR handler', () => {
     };
 
     const memoryCache = createServerMemoryCache();
-    const res = await handleSsr(new Request('https://example.com/ppr-head-shop'), {
-      manifest: pprManifest,
-      serverMemoryCache: memoryCache,
-    });
-    expect(res.status).toBe(200);
-    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
-    const html = await res.text();
-    const cacheMatch = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
-    const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
-    const headEntry = cacheJson['pprHeadOnlyLoader:{}'];
-    expect(headEntry).toBeDefined();
-    expect(headEntry.data).toEqual({ seoTitle: 'PPR Shop' });
-    expect(headEntry.etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
-    expect(headEntry.tags).toEqual(['ppr-head']);
-    expect(headEntry.scope).toBe('public');
-    expect(headEntry.staleTime).toBe(20_000);
-    expect(headEntry.serverStaleTime).toBe(180_000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const res = await handleSsr(new Request('https://example.com/ppr-head-shop'), {
+        manifest: pprManifest,
+        serverMemoryCache: memoryCache,
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+      const html = await res.text();
+      const cacheMatch = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+      const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
+      const headEntry = cacheJson['pprHeadOnlyLoader:{}'];
+      expect(headEntry).toBeDefined();
+      expect(headEntry.data).toEqual({ seoTitle: 'PPR Shop' });
+      expect(headEntry.etag).toMatch(/^W\/"[0-9a-f]{16}"$/);
+      expect(headEntry.tags).toEqual(['ppr-head']);
+      expect(headEntry.scope).toBe('public');
+      expect(headEntry.staleTime).toBe(20_000);
+      expect(headEntry.serverStaleTime).toBe(180_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('caches public loaders with staleTime: 0 using default serverStaleTime (300s) and injects remainingTtlMs on HIT', async () => {
