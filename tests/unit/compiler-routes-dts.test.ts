@@ -57,4 +57,31 @@ describe('routes.d.ts generator', () => {
     expect(dts).toContain('validPath: ValidRoutePath;');
     expect(dts).not.toContain('export type AppRoutePath');
   });
+
+  it('includes base and nested ValidRoutePath for optional catch-all and avoids duplicate RouteParams keys', () => {
+    const routes: RouteRecord[] = [
+      {
+        id: 'docs_[...slug]',
+        path: '/docs/*slug',
+        pageFile: 'app/docs/[...slug]/page.tsx',
+        layoutFiles: [],
+        paramNames: ['slug'],
+        isCatchAll: true,
+      },
+      {
+        id: 'docs_[[...slug]]',
+        path: '/docs/*slug?',
+        pageFile: 'app/docs/[[...slug]]/page.tsx',
+        layoutFiles: [],
+        paramNames: ['slug'],
+        isCatchAll: true,
+      },
+    ];
+
+    const dts = generateRoutesDeclaration(routes);
+    expect(dts).toContain("  | '/docs'");
+    expect(dts).toContain(['`', '/docs/', '$', '{string}', '`'].join(''));
+    expect(dts).toContain("'/docs/*slug': { slug: string };");
+    expect(dts).toContain("'/docs/*slug?': { slug?: string };");
+  });
 });

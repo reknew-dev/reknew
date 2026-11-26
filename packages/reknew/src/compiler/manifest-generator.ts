@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { canonicalJson } from '../runtime/cache/canonical-json';
 import { xxHash64 } from '../server/etag';
 import { parseModuleAst } from './ast-transform';
+import { collectTopLevelConsts, extractLoaderMeta } from './loader-meta-ast';
 
 export interface RouteRecord {
   id: string;
@@ -208,15 +209,23 @@ export function scanRouteTree(appDir: string, projectRoot: string): RouteRecord[
  */
 export function generateRoutesDeclaration(routes: RouteRecord[]): string {
   const pathTypes: string[] = [];
-  const paramsEntries: string[] = [];
+  const paramsByKey = new Map<string, string>();
 
   const stringPlaceholder = ['$', '{string}'].join('');
   for (const route of routes) {
     if (route.paramNames.length === 0) {
       pathTypes.push(`  | '${route.path}'`);
-      paramsEntries.push(`  '${route.path}': Record<string, never>;`);
+      if (!paramsByKey.has(route.path)) {
+        paramsByKey.set(route.path, 'Record<string, never>');
+      }
     } else {
       const segments = route.path.split('/');
+      const hasOptionalCatchAll = segments.some((seg) => seg.startsWith('*') && seg.endsWith('?'));
+      if (hasOptionalCatchAll) {
+        const baseSegments = segments.filter((seg) => !(seg.startsWith('*') && seg.endsWith('?')));
+        const basePath = baseSegments.join('/') || '/';
+        pathTypes.push(`  | '${basePath}'`);
+      }
       const mappedSegments = segments.map((seg) => {
         if (seg.startsWith(':')) {
           const name = seg.slice(1);
@@ -236,16 +245,18 @@ export function generateRoutesDeclaration(routes: RouteRecord[]): string {
       const pattern = mappedSegments.join('/');
       pathTypes.push(`  | \`${pattern}\``);
 
-      const cleanRoutePath = route.path.replace(/\/\*([^/?]+)\?/g, '/*$1');
       const paramsShape = route.paramNames
         .map((p) => (route.path.includes(`*${p}?`) ? `${p}?: string` : `${p}: string`))
         .join('; ');
-      paramsEntries.push(`  '${cleanRoutePath}': { ${paramsShape} };`);
+      if (!paramsByKey.has(route.path)) {
+        paramsByKey.set(route.path, `{ ${paramsShape} }`);
+      }
     }
   }
 
   const uniquePaths = Array.from(new Set(pathTypes));
   const validPaths = uniquePaths.length > 0 ? uniquePaths.join('\n') : "  | '/'";
+  const paramsEntries = Array.from(paramsByKey.entries()).map(([k, v]) => `  '${k}': ${v};`);
   const paramsBody =
     paramsEntries.length > 0 ? paramsEntries.join('\n') : "  '/': Record<string, never>;";
 
@@ -293,30 +304,6 @@ export interface ResolvedLoaderMetadata {
   revalidateOnFocus: boolean;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-function extractObjectProperties(objectNode: any): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-  if (objectNode?.type !== 'ObjectExpression' || !Array.isArray(objectNode.properties)) {
-    return result;
-  }
-
-  for (const prop of objectNode.properties) {
-    if (prop.type === 'ObjectProperty' && prop.key) {
-      const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
-      if (typeof keyName === 'string') {
-        if (
-          prop.value.type === 'StringLiteral' ||
-          prop.value.type === 'NumericLiteral' ||
-          prop.value.type === 'BooleanLiteral'
-        ) {
-          result[keyName] = prop.value.value;
-        }
-      }
-    }
-  }
-  return result;
-}
-
 const ALL_RESOLVE_EXTENSIONS = [
   '',
   '.tsx',
@@ -354,6 +341,29 @@ function findLocalServerLoaderMeta(
   localVarName: string,
   targetFile: string,
 ): ResolvedLoaderMetadata | null {
+  const topLevelConsts = collectTopLevelConsts(ast);
+  const serverLoaderNames = new Set<string>(['serverLoader']);
+  const serverLoaderNamespaces = new Set<string>();
+  for (const stmt of ast.program.body) {
+    if (
+      stmt.type === 'ImportDeclaration' &&
+      (stmt.source?.value === 'reknew' || stmt.source?.value === 'reknew/server') &&
+      Array.isArray(stmt.specifiers)
+    ) {
+      for (const spec of stmt.specifiers) {
+        if (spec.type === 'ImportSpecifier' && spec.local?.name) {
+          const importedName =
+            spec.imported?.type === 'Identifier' ? spec.imported.name : spec.imported?.value;
+          if (importedName === 'serverLoader') {
+            serverLoaderNames.add(spec.local.name);
+          }
+        } else if (spec.type === 'ImportNamespaceSpecifier' && spec.local?.name) {
+          serverLoaderNamespaces.add(spec.local.name);
+        }
+      }
+    }
+  }
+
   for (const stmt of ast.program.body) {
     const varDecl =
       stmt.type === 'VariableDeclaration'
@@ -369,26 +379,26 @@ function findLocalServerLoaderMeta(
         const init = decl.init;
         if (init?.type === 'CallExpression') {
           const callee = init.callee;
-          const calleeName = callee.type === 'Identifier' ? callee.name : callee.property?.name;
-          if (calleeName === 'serverLoader') {
+          const isServerLoaderCall =
+            callee.type === 'Identifier'
+              ? serverLoaderNames.has(callee.name)
+              : callee.type === 'MemberExpression' &&
+                callee.object?.type === 'Identifier' &&
+                serverLoaderNamespaces.has(callee.object.name) &&
+                callee.property?.name === 'serverLoader';
+          if (isServerLoaderCall) {
             const secondArg = init.arguments[1];
-            const props = extractObjectProperties(secondArg);
+            const extracted = extractLoaderMeta(secondArg, topLevelConsts);
             const cleanPath = (targetFile.split('?')[0] ?? targetFile).replace(/\\/g, '/');
             const deterministicHash = xxHash64(`${cleanPath}:${localVarName}`).slice(0, 8);
-            const explicitId = typeof props.id === 'string' ? props.id : undefined;
-            const loaderId = explicitId ?? `loader_${localVarName}_${deterministicHash}`;
-            const scope = props.scope === 'public' ? 'public' : 'private';
-            const staleTime = typeof props.staleTime === 'number' ? props.staleTime : 0;
-            const gcTime = typeof props.gcTime === 'number' ? props.gcTime : 300000;
-            const revalidateOnFocus =
-              typeof props.revalidateOnFocus === 'boolean' ? props.revalidateOnFocus : true;
+            const loaderId = extracted.id ?? `loader_${localVarName}_${deterministicHash}`;
 
             return {
               loaderId,
-              scope,
-              staleTime,
-              gcTime,
-              revalidateOnFocus,
+              scope: extracted.meta.scope,
+              staleTime: extracted.meta.staleTime ?? 0,
+              gcTime: extracted.meta.gcTime ?? 300000,
+              revalidateOnFocus: extracted.meta.revalidateOnFocus ?? true,
             };
           }
         }

@@ -1223,4 +1223,19 @@ export default function Page() {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('skips transform for non-JS/TS files such as CSS modules', () => {
+    const plugin = reknew();
+    const transformFn = plugin.transform as (
+      code: string,
+      id: string,
+      opts?: { ssr?: boolean },
+    ) => unknown;
+    expect(
+      transformFn('.cls { content: "serverLoader"; }', '/src/styles.css', { ssr: false }),
+    ).toBeNull();
+    expect(
+      transformFn('.cls { content: "serverAction"; }', '/src/styles.css?inline', { ssr: true }),
+    ).toBeNull();
+  });
 });

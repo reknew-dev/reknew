@@ -1,7 +1,14 @@
 import { parse } from '@babel/parser';
 import MagicString from 'magic-string';
 import { xxHash64 } from '../server/etag';
-import type { ClientLoaderMeta } from '../types';
+import {
+  collectTopLevelConsts,
+  extractLoaderMeta,
+  extractObjectProperties,
+  hasIdProperty,
+  unwrapTsExpression,
+  validateStaticOptionsObject,
+} from './loader-meta-ast';
 
 export interface TransformServerCodeOptions {
   id: string;
@@ -23,11 +30,6 @@ export interface SourceMapLike {
 export interface TransformResult {
   code: string;
   map?: SourceMapLike | null;
-}
-
-interface ExtractedLoaderMeta {
-  id?: string;
-  meta: ClientLoaderMeta;
 }
 
 interface ImportSpecifierInfo {
@@ -260,152 +262,6 @@ function removeStatementRange(s: MagicString, code: string, start: number, end: 
     removeEnd += 1;
   }
   s.remove(start, removeEnd);
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-function unwrapTsExpression(node: any): any {
-  let current = node;
-  while (
-    current &&
-    (current.type === 'TSAsExpression' ||
-      current.type === 'TSSatisfiesExpression' ||
-      current.type === 'TSNonNullExpression' ||
-      current.type === 'ParenthesizedExpression' ||
-      current.type === 'TSTypeAssertion')
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-function extractStaticValue(node: any): unknown {
-  const unwrapped = unwrapTsExpression(node);
-  if (!unwrapped) {
-    return undefined;
-  }
-  if (
-    unwrapped.type === 'StringLiteral' ||
-    unwrapped.type === 'NumericLiteral' ||
-    unwrapped.type === 'BooleanLiteral'
-  ) {
-    return unwrapped.value;
-  }
-  if (
-    unwrapped.type === 'TemplateLiteral' &&
-    Array.isArray(unwrapped.expressions) &&
-    unwrapped.expressions.length === 0 &&
-    Array.isArray(unwrapped.quasis) &&
-    unwrapped.quasis.length === 1
-  ) {
-    return unwrapped.quasis[0]?.value?.cooked ?? unwrapped.quasis[0]?.value?.raw;
-  }
-  return undefined;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-function collectTopLevelConsts(ast: any): Map<string, any> {
-  const consts = new Map<string, unknown>();
-  if (!Array.isArray(ast?.program?.body)) {
-    return consts;
-  }
-  for (const stmt of ast.program.body) {
-    if (stmt.type === 'VariableDeclaration' && stmt.kind === 'const') {
-      for (const dec of stmt.declarations) {
-        if (dec.id?.type === 'Identifier' && dec.init) {
-          consts.set(dec.id.name, dec.init);
-        }
-      }
-    }
-  }
-  return consts;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-function resolveOptionsNode(node: any, topLevelConsts?: Map<string, any>): any {
-  const unwrapped = unwrapTsExpression(node);
-  if (unwrapped?.type === 'Identifier' && topLevelConsts?.has(unwrapped.name)) {
-    return unwrapTsExpression(topLevelConsts.get(unwrapped.name));
-  }
-  return unwrapped;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-function hasIdProperty(objectNode: any, topLevelConsts?: Map<string, any>): boolean {
-  const resolved = resolveOptionsNode(objectNode, topLevelConsts);
-  if (resolved?.type !== 'ObjectExpression' || !Array.isArray(resolved.properties)) {
-    return false;
-  }
-  for (const prop of resolved.properties) {
-    if (prop.type === 'ObjectProperty' && prop.key) {
-      const keyName =
-        prop.key.type === 'Identifier'
-          ? prop.key.name
-          : prop.key.type === 'StringLiteral'
-            ? prop.key.value
-            : undefined;
-      if (keyName === 'id') {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function extractObjectProperties(
-  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-  objectNode: any,
-  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-  topLevelConsts?: Map<string, any>,
-): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-  const resolved = resolveOptionsNode(objectNode, topLevelConsts);
-  if (resolved?.type !== 'ObjectExpression' || !Array.isArray(resolved.properties)) {
-    return result;
-  }
-
-  for (const prop of resolved.properties) {
-    if (prop.type === 'ObjectProperty' && prop.key) {
-      const keyName =
-        prop.key.type === 'Identifier'
-          ? prop.key.name
-          : prop.key.type === 'StringLiteral'
-            ? prop.key.value
-            : undefined;
-      if (typeof keyName === 'string') {
-        const val = extractStaticValue(prop.value);
-        if (val !== undefined) {
-          result[keyName] = val;
-        }
-      }
-    }
-  }
-  return result;
-}
-
-function extractLoaderMeta(
-  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-  optionsNode: any,
-  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
-  topLevelConsts?: Map<string, any>,
-): ExtractedLoaderMeta {
-  const props = extractObjectProperties(optionsNode, topLevelConsts);
-  const id = typeof props.id === 'string' ? props.id : undefined;
-  const scope = props.scope === 'public' ? 'public' : 'private';
-  const staleTime = typeof props.staleTime === 'number' ? props.staleTime : 0;
-  const gcTime = typeof props.gcTime === 'number' ? props.gcTime : 300000;
-  const revalidateOnFocus =
-    typeof props.revalidateOnFocus === 'boolean' ? props.revalidateOnFocus : true;
-
-  return {
-    id,
-    meta: {
-      scope,
-      staleTime,
-      gcTime,
-      revalidateOnFocus,
-    },
-  };
 }
 
 interface DirectReknewBinding {
@@ -965,14 +821,11 @@ export function transformServerCode(
         hasTransformedLoader = true;
         transformedRanges.push({ start: node.start, end: node.end });
         const secondArg = node.arguments[1];
-        if (
-          secondArg &&
-          resolveOptionsNode(secondArg, topLevelConsts)?.type !== 'ObjectExpression'
-        ) {
-          throw new Error(
-            `[reknew] serverLoader options in "${cleanId}" must be an inline object literal or a local top-level const object.`,
-          );
-        }
+        validateStaticOptionsObject(
+          secondArg,
+          topLevelConsts,
+          `serverLoader options in "${cleanId}"`,
+        );
         const extracted = extractLoaderMeta(secondArg, topLevelConsts);
         const varName = extractCallVarName(node, parent, 'loader');
         const deterministicId = allocateDeterministicId('loader', varName, cleanId, usedIds);
@@ -984,7 +837,13 @@ export function transformServerCode(
       if (match?.kind === 'action') {
         hasTransformedAction = true;
         transformedRanges.push({ start: node.start, end: node.end });
-        const props = extractObjectProperties(node.arguments[1], topLevelConsts);
+        const secondArg = node.arguments[1];
+        validateStaticOptionsObject(
+          secondArg,
+          topLevelConsts,
+          `serverAction options in "${cleanId}"`,
+        );
+        const props = extractObjectProperties(secondArg, topLevelConsts);
         const explicitId = typeof props.id === 'string' ? props.id : undefined;
         const varName = extractCallVarName(node, parent, 'action');
         const deterministicId = allocateDeterministicId('action', varName, cleanId, usedIds);
@@ -1231,6 +1090,14 @@ export function transformServerCode(
     }
     if (remainingSpecs.length === 0) {
       removeStatementRange(s, code, importDecl.start, importDecl.end);
+    }
+  }
+
+  for (const binding of directBindings.values()) {
+    if (binding.source === 'reknew' && outsideReferences.has(binding.localName)) {
+      throw new Error(
+        `[reknew] Client code in "${cleanId}" cannot reference "${binding.localName}" imported from "reknew" outside a direct call.`,
+      );
     }
   }
 
