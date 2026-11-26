@@ -1,4 +1,3 @@
-import { canonicalJson } from '../runtime/cache/canonical-json';
 import { __createLoaderProxy } from '../runtime/react/use-loader-data';
 import type {
   CacheTag,
@@ -9,6 +8,7 @@ import type {
   ServerActionOptions,
   ServerLoader,
 } from '../types';
+import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from './loader-key';
 import type { RequestContextData } from './request-context';
 
 export type { ServerAction, ServerActionOptions, ServerLoader };
@@ -95,25 +95,41 @@ export function invalidate(target: unknown, args?: unknown): void {
   ) {
     const loader = target as {
       id: string;
+      acceptsZeroArgs?: boolean;
       options?: {
-        cacheTag?: (a: unknown) => string[];
+        cacheTag?: (a: unknown) => CacheTag[];
         schema?: { parse: (a: unknown) => unknown };
       };
     };
-    const key = args !== undefined ? `${loader.id}:${canonicalJson(args)}` : loader.id;
-    ctx.invalidatedTags.add(key);
-    if (typeof loader.options?.cacheTag === 'function') {
-      try {
-        const parsedArgs = loader.options.schema ? loader.options.schema.parse(args) : args;
-        const evaluated = loader.options.cacheTag(parsedArgs);
-        if (Array.isArray(evaluated)) {
-          for (const t of evaluated) {
-            if (typeof t === 'string') {
-              ctx.invalidatedTags.add(t);
-            }
+    const loaderRef = {
+      options: loader.options as Parameters<typeof parseLoaderArgsSafe>[0]['options'],
+    };
+    if (args !== undefined) {
+      ctx.invalidatedKeys.add(buildLoaderCacheKey(loader.id, args));
+      const parsed = parseLoaderArgsSafe(loaderRef, args);
+      if (parsed.ok) {
+        ctx.invalidatedKeys.add(buildLoaderCacheKey(loader.id, parsed.value));
+        for (const t of evaluateLoaderTagsSafe(loaderRef, parsed.value)) {
+          ctx.invalidatedTags.add(t);
+        }
+      }
+    } else {
+      ctx.invalidatedKeys.add(loader.id);
+      if (loader.options?.schema) {
+        let parsed = parseLoaderArgsSafe(loaderRef, {});
+        if (!parsed.ok) {
+          parsed = parseLoaderArgsSafe(loaderRef, undefined);
+        }
+        if (parsed.ok) {
+          for (const t of evaluateLoaderTagsSafe(loaderRef, parsed.value)) {
+            ctx.invalidatedTags.add(t);
           }
         }
-      } catch {}
+      } else if (loader.acceptsZeroArgs === true) {
+        for (const t of evaluateLoaderTagsSafe(loaderRef, undefined)) {
+          ctx.invalidatedTags.add(t);
+        }
+      }
     }
   } else if (typeof target === 'function') {
     const tag = (target as (a?: unknown) => unknown)(args);

@@ -237,7 +237,8 @@ describe('serverLoader, serverAction, and server control helpers', () => {
 
     await runWithRequestContext(ctx, async () => {
       invalidate(targetLoader, { id: '42' });
-      expect(ctx.invalidatedTags.has('invalidateTargetLoader:{"id":"42"}')).toBe(true);
+      expect(ctx.invalidatedKeys.has('invalidateTargetLoader:{"id":"42"}')).toBe(true);
+      expect(ctx.invalidatedTags.has('invalidateTargetLoader:{"id":"42"}')).toBe(false);
     });
   });
 });

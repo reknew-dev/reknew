@@ -16,12 +16,14 @@ export interface RequestContextOptions {
   headers?: Headers;
   sessionUser?: unknown;
   invalidatedTags?: Set<string>;
+  invalidatedKeys?: Set<string>;
 }
 
 export interface RequestContextData {
   requestId: string;
   currentScope?: 'public' | 'private';
   invalidatedTags: Set<string>;
+  invalidatedKeys: Set<string>;
   memoizeLoader<T>(loaderId: string, args: unknown, executor: () => Promise<T>): Promise<T>;
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
   getCookies(): Record<string, string>;
@@ -144,6 +146,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   const headers = init?.headers ?? new Headers();
   const sessionUser = init?.sessionUser;
   const invalidatedTags = init?.invalidatedTags ?? new Set<string>();
+  const invalidatedKeys = init?.invalidatedKeys ?? new Set<string>();
 
   const loaderCache = new Map<string, Promise<unknown>>();
   const fetchCache = new Map<string, Promise<CachedResponseData>>();
@@ -341,6 +344,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     requestId,
     currentScope,
     invalidatedTags,
+    invalidatedKeys,
     memoizeLoader,
     fetch: memoizedFetch,
     getCookies,

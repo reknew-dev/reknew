@@ -39,6 +39,8 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   const inFlightMap = new Map<CacheKey, Promise<ServerCacheEntry>>();
   const deletedKeySeq = new Map<CacheKey, number>();
   const invalidatedTagSeq = new Map<string, number>();
+  let evictedDelSeqFloor = 0;
+  let evictedTagSeqFloor = 0;
   let mutationSeq = 0;
   let clearSeq = 0;
   let totalBytes = 0;
@@ -127,14 +129,16 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     if (storeAdapter) {
       const startSeq = mutationSeq;
       const startClearSeq = clearSeq;
-      const startDelSeq = deletedKeySeq.get(key) ?? 0;
+      const startDelSeq = deletedKeySeq.get(key) ?? evictedDelSeqFloor;
       const adapterEntry = await storeAdapter.get(key);
       if (adapterEntry) {
         if (now < adapterEntry.createdAt + adapterEntry.ttlMs) {
           const isStaleByMutation =
             clearSeq !== startClearSeq ||
-            (deletedKeySeq.get(key) ?? 0) > startDelSeq ||
-            adapterEntry.tags.some((t) => (invalidatedTagSeq.get(t) ?? 0) > startSeq);
+            (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startDelSeq ||
+            adapterEntry.tags.some(
+              (t) => (invalidatedTagSeq.get(t) ?? evictedTagSeqFloor) > startSeq,
+            );
           if (useLocalCache && !isStaleByMutation) {
             setMemoryEntry(key, adapterEntry);
           }
@@ -158,20 +162,26 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
 
   const MAX_SEQ_TRACK_ENTRIES = 5_000;
 
-  function setBoundedSeq(map: Map<string, number>, key: string, seq: number): void {
+  function setBoundedSeq(map: Map<string, number>, key: string, seq: number): number {
     map.delete(key);
     map.set(key, seq);
     if (map.size > MAX_SEQ_TRACK_ENTRIES) {
       const oldest = map.keys().next().value;
       if (oldest !== undefined) {
+        const evictedSeq = map.get(oldest) ?? 0;
         map.delete(oldest);
+        return evictedSeq;
       }
     }
+    return 0;
   }
 
   async function remove(key: CacheKey): Promise<void> {
     mutationSeq += 1;
-    setBoundedSeq(deletedKeySeq, key, mutationSeq);
+    evictedDelSeqFloor = Math.max(
+      evictedDelSeqFloor,
+      setBoundedSeq(deletedKeySeq, key, mutationSeq),
+    );
     inFlightMap.delete(key);
     if (useLocalCache) {
       deleteMemoryEntry(key);
@@ -184,7 +194,10 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   async function invalidateTags(tags: string[]): Promise<void> {
     mutationSeq += 1;
     for (const tag of tags) {
-      setBoundedSeq(invalidatedTagSeq, tag, mutationSeq);
+      evictedTagSeqFloor = Math.max(
+        evictedTagSeqFloor,
+        setBoundedSeq(invalidatedTagSeq, tag, mutationSeq),
+      );
     }
     if (tags.length > 0) {
       inFlightMap.clear();
@@ -222,7 +235,7 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
 
     const startSeq = mutationSeq;
     const startClearSeq = clearSeq;
-    const startDelSeq = deletedKeySeq.get(key) ?? 0;
+    const startDelSeq = deletedKeySeq.get(key) ?? evictedDelSeqFloor;
 
     let promise!: Promise<ServerCacheEntry>;
     promise = (async () => {
@@ -234,8 +247,8 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
         const result = await compute();
         const isStale =
           clearSeq !== startClearSeq ||
-          (deletedKeySeq.get(key) ?? 0) > startDelSeq ||
-          result.tags.some((t) => (invalidatedTagSeq.get(t) ?? 0) > startSeq);
+          (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startDelSeq ||
+          result.tags.some((t) => (invalidatedTagSeq.get(t) ?? evictedTagSeqFloor) > startSeq);
         if (!isStale) {
           await set(key, result);
         }
@@ -267,6 +280,8 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     inFlightMap.clear();
     deletedKeySeq.clear();
     invalidatedTagSeq.clear();
+    evictedDelSeqFloor = 0;
+    evictedTagSeqFloor = 0;
     totalBytes = 0;
   }
 
