@@ -1050,4 +1050,177 @@ export default function Page() {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('preserves query string in virtual:reknew/client-entry initialPath', () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-client-entry-query-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      'export default function Home() { return null; }',
+    );
+
+    try {
+      const plugin = reknew();
+      (plugin.configResolved as (config: { root: string; mode?: string }) => void)({
+        root: tempDir,
+        mode: 'development',
+      });
+      const code = (plugin.load as (id: string) => string)('\0virtual:reknew/client-entry');
+      expect(code).toContain('window.location.pathname + window.location.search');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('appends connect-src ws/wss to default CSP without connect-src, handles UTF-8 chunk split, deletes content-length, disables 404 cache, and normalizes //evil.com', async () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-dev-hardening-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'evil.com', 'path'), { recursive: true });
+    writeFileSync(join(appDir, 'page.tsx'), 'export default function Home() { return null; }');
+    writeFileSync(
+      join(appDir, 'evil.com', 'path', 'page.tsx'),
+      'export default function EvilPath() { return null; }',
+    );
+    writeFileSync(
+      join(appDir, 'not-found.tsx'),
+      'export default function NotFound() { return null; }',
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: {
+            statusCode: number;
+            statusMessage: string;
+            setHeader: (k: string, v: string) => void;
+            write: (chunk: unknown) => void;
+            end: (chunk?: unknown) => void;
+          },
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      let captured404DisableHtmlCache: boolean | undefined;
+      let capturedRequestUrl = '';
+      const koreanBytes = Buffer.from(
+        '<!DOCTYPE html><html><head><title>한글테스트</title></head><body>안녕</body></html>',
+        'utf8',
+      );
+      const splitIdx = koreanBytes.indexOf(Buffer.from('한글', 'utf8')) + 1;
+
+      const mockServer = {
+        middlewares: {
+          use: (fn: (typeof middlewares)[number]) => middlewares.push(fn),
+        },
+        watcher: { on: () => {} },
+        transformIndexHtml: async (_url: string, html: string) =>
+          html.replace('<head>', '<head><script type="module" src="/@vite/client"></script>'),
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            return {
+              handleRpcRequest: async () => null,
+              getAllServerLoaders: () => new Map(),
+              getAllServerActions: () => new Map(),
+              handleSsr: async (req: Request, opts: { disableHtmlCache?: boolean }) => {
+                capturedRequestUrl = req.url;
+                if (new URL(req.url).pathname === '/does-not-exist') {
+                  captured404DisableHtmlCache = opts.disableHtmlCache;
+                  return new Response('<html>404</html>', {
+                    status: 200,
+                    headers: {
+                      'content-type': 'text/html',
+                      'cache-control': 'public, s-maxage=300',
+                      etag: '"404-etag"',
+                    },
+                  });
+                }
+                const stream = new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    controller.enqueue(koreanBytes.subarray(0, splitIdx));
+                    controller.enqueue(koreanBytes.subarray(splitIdx));
+                    controller.close();
+                  },
+                });
+                return new Response(stream, {
+                  status: 200,
+                  headers: {
+                    'content-type': 'text/html; charset=utf-8',
+                    'content-length': '1234',
+                    'content-security-policy': "default-src 'self'",
+                  },
+                });
+              },
+            };
+          }
+          return { default: () => null };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const headers200 = new Map<string, string>();
+      const chunks200: Buffer[] = [];
+      await middleware?.(
+        {
+          url: '//evil.com/path?a=1',
+          method: 'GET',
+          headers: { accept: 'text/html', host: 'localhost:5173' },
+        },
+        {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: (k, v) => headers200.set(k.toLowerCase(), v),
+          write: (c) => chunks200.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))),
+          end: (c) => {
+            if (c) chunks200.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+          },
+        },
+        () => {},
+      );
+
+      expect(capturedRequestUrl).toBe('http://localhost:5173/evil.com/path?a=1');
+      expect(headers200.has('content-length')).toBe(false);
+      expect(headers200.get('content-security-policy')).toContain("connect-src 'self' ws: wss:");
+      const outHtml = Buffer.concat(chunks200).toString('utf8');
+      expect(outHtml).toContain('한글테스트');
+      expect(outHtml).toContain('/@vite/client');
+      expect(outHtml.indexOf('<!DOCTYPE html>')).toBe(0);
+
+      const headers404 = new Map<string, string>();
+      await middleware?.(
+        {
+          url: '/does-not-exist',
+          method: 'GET',
+          headers: { accept: 'text/html', host: 'localhost:5173' },
+        },
+        {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: (k, v) => headers404.set(k.toLowerCase(), v),
+          write: () => {},
+          end: () => {},
+        },
+        () => {},
+      );
+      expect(captured404DisableHtmlCache).toBe(true);
+      expect(headers404.get('cache-control')).toBe('no-cache, no-store');
+      expect(headers404.has('etag')).toBe(false);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

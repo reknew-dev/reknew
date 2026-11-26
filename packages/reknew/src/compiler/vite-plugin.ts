@@ -43,6 +43,10 @@ export interface ReknewPluginOptions {
     preventPublicLoaderCrossSite?: boolean;
     requireReknewRequest?: boolean;
   };
+  dev?: {
+    getSessionUser?: (req: Request) => Promise<unknown> | unknown;
+    resolveUserScope?: (req: Request) => Promise<string> | string;
+  };
 }
 
 export type ViteAliasConfig =
@@ -128,10 +132,27 @@ function parseCookieHeader(cookieHeader: string | null): Record<string, string> 
   return cookies;
 }
 
+function normalizeRequestUrlPath(rawUrl: string | undefined): string {
+  if (!rawUrl || rawUrl.length === 0) {
+    return '/';
+  }
+  if (rawUrl.startsWith('//')) {
+    return `/${rawUrl.replace(/^\/+/, '')}`;
+  }
+  return rawUrl;
+}
+
+function extractDebugFlag(opt: ReknewPluginOptions['debug']): boolean | ReknewDebugOptions {
+  if (typeof opt === 'object' && opt !== null && 'print' in opt) {
+    return opt.debug ?? true;
+  }
+  return (opt as boolean | ReknewDebugOptions) ?? true;
+}
+
 async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
   const protocol = (req.socket as { encrypted?: boolean })?.encrypted ? 'https' : 'http';
   const host = req.headers.host || 'localhost';
-  const url = new URL(req.url || '/', `${protocol}://${host}`);
+  const url = new URL(normalizeRequestUrlPath(req.url), `${protocol}://${host}`);
 
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
@@ -199,6 +220,9 @@ function allowDevWsInCsp(headers: Headers): Headers {
         : `connect-src ${val}`;
     });
     nextHeaders.set('content-security-policy', updated);
+  } else {
+    const trimmed = csp.trim().replace(/;$/, '');
+    nextHeaders.set('content-security-policy', `${trimmed}; connect-src 'self' ws: wss:;`);
   }
   return nextHeaders;
 }
@@ -230,6 +254,9 @@ async function sendStreamingDevHtmlResponse(
   devHeadScripts: string,
 ): Promise<void> {
   const headers = allowDevWsInCsp(webResponse.headers);
+  if (devHeadScripts) {
+    headers.delete('content-length');
+  }
   res.statusCode = webResponse.status;
   res.statusMessage = webResponse.statusText;
   copyWebResponseHeaders(res, headers);
@@ -252,23 +279,53 @@ async function sendStreamingDevHtmlResponse(
   }
 
   const reader = webResponse.body.getReader();
-  const decoder = new TextDecoder();
+  const pendingChunks: Buffer[] = [];
+  let totalLen = 0;
+  const maxProbeBytes = 16_384;
   let injected = false;
+  const headNeedle = Buffer.from('<head>', 'ascii');
+
+  function writeInjectedBuffer(rawBuf: Buffer): void {
+    const headByteIdx = rawBuf.indexOf(headNeedle);
+    if (headByteIdx !== -1) {
+      res.write(rawBuf.subarray(0, headByteIdx + headNeedle.length));
+      res.write(Buffer.from(devHeadScripts, 'utf8'));
+      res.write(rawBuf.subarray(headByteIdx + headNeedle.length));
+      return;
+    }
+    const asciiPrefix = rawBuf.subarray(0, Math.min(rawBuf.length, 64)).toString('ascii');
+    const doctypeMatch = asciiPrefix.match(/^<!DOCTYPE[^>]*>/i);
+    if (doctypeMatch) {
+      const endByteIdx = doctypeMatch[0].length;
+      res.write(rawBuf.subarray(0, endByteIdx));
+      res.write(Buffer.from(devHeadScripts, 'utf8'));
+      res.write(rawBuf.subarray(endByteIdx));
+      return;
+    }
+    res.write(Buffer.from(devHeadScripts, 'utf8'));
+    res.write(rawBuf);
+  }
+
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      if (!injected) {
-        const text = decoder.decode(value, { stream: true });
-        const headIdx = text.indexOf('<head>');
-        if (headIdx !== -1) {
+      if (done) {
+        if (!injected && pendingChunks.length > 0) {
+          writeInjectedBuffer(Buffer.concat(pendingChunks));
           injected = true;
-          const patched = `${text.slice(0, headIdx + 6)}${devHeadScripts}${text.slice(headIdx + 6)}`;
-          res.write(patched);
-          continue;
         }
-        injected = true;
-        res.write(`${devHeadScripts}${text}`);
+        break;
+      }
+      if (!injected) {
+        const chunkBuf = Buffer.from(value);
+        pendingChunks.push(chunkBuf);
+        totalLen += chunkBuf.length;
+        const combined = Buffer.concat(pendingChunks);
+        if (combined.includes(headNeedle) || totalLen >= maxProbeBytes) {
+          injected = true;
+          writeInjectedBuffer(combined);
+          pendingChunks.length = 0;
+        }
         continue;
       }
       res.write(value);
@@ -738,6 +795,9 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               rpcRoutesLoaded = true;
             }
             const webReq = await nodeRequestToWebRequest(req);
+            const devUserScope = options?.dev?.resolveUserScope
+              ? await options.dev.resolveUserScope(webReq)
+              : undefined;
             const rpcRes = await effectiveHandleRpc(webReq, {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
@@ -746,10 +806,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                 cookies: parseCookieHeader(webReq.headers.get('cookie')),
                 headers: webReq.headers,
               },
+              userScope: devUserScope,
               secrets: resolvedSecrets ?? ['reknew-dev-secret'],
               preventCrossSite: resolvedPreventCrossSite,
               requireReknewRequest: resolvedRequireReknewRequest,
-              debug: resolvedDebug ?? true,
+              debug: extractDebugFlag(resolvedDebug),
             });
             if (rpcRes) {
               await sendWebResponse(res, rpcRes);
@@ -765,7 +826,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         }
 
         try {
-          const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+          const url = new URL(
+            normalizeRequestUrlPath(req.url),
+            `http://${req.headers.host || 'localhost'}`,
+          );
           const pathname = url.pathname;
 
           if (!currentManifest) {
@@ -828,12 +892,19 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               serverMemoryCache: devMemoryCache,
               userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
               getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
-              debug: resolvedDebug ?? true,
+              getSessionUser: options?.dev?.getSessionUser,
+              resolveUserScope: options?.dev?.resolveUserScope,
+              disableHtmlCache: true,
+              debug: extractDebugFlag(resolvedDebug),
             });
+            const nfHeaders = new Headers(nfResponse.headers);
+            nfHeaders.set('Cache-Control', 'no-cache, no-store');
+            nfHeaders.delete('ETag');
+            nfHeaders.delete('Cache-Tag');
             const nfWith404 = new Response(nfResponse.body, {
               status: 404,
               statusText: 'Not Found',
-              headers: nfResponse.headers,
+              headers: nfHeaders,
             });
             await sendWebResponse(res, nfWith404);
             return;
@@ -947,7 +1018,9 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             serverMemoryCache: devMemoryCache,
             userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
             getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
-            debug: resolvedDebug ?? true,
+            getSessionUser: options?.dev?.getSessionUser,
+            resolveUserScope: options?.dev?.resolveUserScope,
+            debug: extractDebugFlag(resolvedDebug),
           });
 
           const contentType = ssrResponse.headers.get('content-type') ?? '';
@@ -1030,7 +1103,7 @@ async function bootstrap() {
     pathname: window.location.pathname,
     element: React.createElement(RouterRoot, {
       manifest,
-      initialPath: window.location.pathname,
+      initialPath: window.location.pathname + window.location.search,
     }),
   });
 }

@@ -964,7 +964,16 @@ export function transformServerCode(
       if (match?.kind === 'loader') {
         hasTransformedLoader = true;
         transformedRanges.push({ start: node.start, end: node.end });
-        const extracted = extractLoaderMeta(node.arguments[1], topLevelConsts);
+        const secondArg = node.arguments[1];
+        if (
+          secondArg &&
+          resolveOptionsNode(secondArg, topLevelConsts)?.type !== 'ObjectExpression'
+        ) {
+          throw new Error(
+            `[reknew] serverLoader options in "${cleanId}" must be an inline object literal or a local top-level const object.`,
+          );
+        }
+        const extracted = extractLoaderMeta(secondArg, topLevelConsts);
         const varName = extractCallVarName(node, parent, 'loader');
         const deterministicId = allocateDeterministicId('loader', varName, cleanId, usedIds);
         const id = extracted.id ?? deterministicId;
@@ -1207,13 +1216,13 @@ export function transformServerCode(
             ? sp.imported.name
             : sp.imported.value
           : undefined;
+      const localName = sp.local?.name;
       const isTransformedHook =
         (hasTransformedLoader && importedName === 'serverLoader') ||
         (hasTransformedAction && importedName === 'serverAction');
-      if (isTransformedHook) {
+      if (isTransformedHook && !(localName && outsideReferences.has(localName))) {
         continue;
       }
-      const localName = sp.local?.name;
       if (localName && outsideReferences.has(localName)) {
         throw new Error(
           `[reknew] Client code in "${cleanId}" cannot reference "${localName}" imported from "reknew/server".`,
