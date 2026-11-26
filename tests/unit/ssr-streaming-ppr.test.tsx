@@ -927,4 +927,43 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     await reader?.read();
     await expect(reader?.cancel('client-abort')).resolves.toBeUndefined();
   });
+
+  it('pushes __reknew_userScope__ in serverless streaming SSR when a zero-hoisted route runs an unhoisted private loader', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/serverless-unhoisted') {
+          return {
+            id: 'serverless-unhoisted',
+            pattern: '^/serverless-unhoisted$',
+            params: {},
+            component: ServerlessUnhoistedPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/serverless-unhoisted'), {
+      manifest,
+      getSessionUser: () => ({ id: 'u_alice' }),
+      userScopeSecret: 'serverless-secret',
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Role: <!-- -->member');
+    expect(html).toContain('__reknew_userScope__');
+    expect(html).toContain('serverlessUnhoistedPrivLoader:{}');
+  });
 });
+
+const serverlessUnhoistedPrivLoader = serverLoader(async () => ({ role: 'member' }), {
+  id: 'serverlessUnhoistedPrivLoader',
+  scope: 'private',
+});
+
+function ServerlessUnhoistedPage() {
+  const data = serverlessUnhoistedPrivLoader.read({});
+  return <div>Role: {data.role}</div>;
+}
