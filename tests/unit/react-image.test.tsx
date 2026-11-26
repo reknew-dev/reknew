@@ -260,4 +260,22 @@ describe('<Image> component', () => {
     unmount();
     expect(refCleanup).toHaveBeenCalledTimes(1);
   });
+
+  it('invokes callback ref(null) on unmount when ref callback returns no cleanup', () => {
+    const refCalls: Array<HTMLImageElement | null> = [];
+    const { unmount } = render(
+      <Image
+        src="/images/plain.jpg"
+        alt="Plain"
+        width={320}
+        ref={(node) => {
+          refCalls.push(node);
+        }}
+      />,
+    );
+
+    expect(refCalls[0]).not.toBeNull();
+    unmount();
+    expect(refCalls[refCalls.length - 1]).toBeNull();
+  });
 });

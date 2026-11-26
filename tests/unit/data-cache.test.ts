@@ -808,8 +808,7 @@ describe('DataCache core store', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
       );
-      const firstResult = await firstBatch;
-      expect(firstResult.status).toBe(404);
+      await expect(firstBatch).rejects.toThrow('Stale userScope batch discarded');
       expect(batchCache.getUserScope()).toBe('user_b');
     } finally {
       globalThis.fetch = originalFetch;
@@ -1007,5 +1006,140 @@ describe('DataCache core store', () => {
     fallbackCache.setEntryError('fallback500Loader:{}', new Error('prev'));
     const fbP = fallbackCache.getOrCreatePromise(fbLoader, {}, 'fallback500Loader:{}');
     await expect(fbP).rejects.toThrow(/status 500/);
+  });
+
+  it('handles 304 fallback failure, logout race, notModified scope switch, and out-of-order batch rejection', async () => {
+    vi.useRealTimers();
+    const errFallbackCache = createDataCache({
+      fetcher: async (_id, _args, opts) => {
+        if (opts.etag) {
+          return { status: 304 };
+        }
+        throw new Error('fallback network failure');
+      },
+    });
+    const errFbLoader: LoaderClientProxy<Record<string, never>, { ok: boolean }> = {
+      id: 'errFbLoader',
+      options: { scope: 'public', staleTime: 0, gcTime: 60_000 },
+      read: () => ({ ok: false }),
+    };
+    errFallbackCache.setEntryData(
+      'errFbLoader:{}',
+      { ok: true },
+      { etag: 'W/"1"', scope: 'public' },
+    );
+    errFallbackCache.setEntryError('errFbLoader:{}', new Error('prev'));
+    await expect(
+      errFallbackCache.getOrCreatePromise(errFbLoader, {}, 'errFbLoader:{}'),
+    ).rejects.toThrow('fallback network failure');
+    expect(errFallbackCache.getSnapshot('errFbLoader:{}').status).toBe('error');
+
+    let resolveFallback!: (v: { status: number; data: { user: string } }) => void;
+    const logoutRaceCache = createDataCache({
+      fetcher: (_id, _args, opts) => {
+        if (opts.etag) {
+          return Promise.resolve({ status: 304 });
+        }
+        return new Promise((resolve) => {
+          resolveFallback = resolve;
+        });
+      },
+    });
+    logoutRaceCache.setUserScope('u_alice');
+    const privFbLoader: LoaderClientProxy<Record<string, never>, { user: string }> = {
+      id: 'privFbLogoutLoader',
+      options: { scope: 'private', staleTime: 0, gcTime: 60_000 },
+      read: () => ({ user: '' }),
+    };
+    logoutRaceCache.setEntryData(
+      'privFbLogoutLoader:{}',
+      { user: 'alice' },
+      { etag: 'W/"a"', scope: 'private' },
+    );
+    logoutRaceCache.setEntryError('privFbLogoutLoader:{}', new Error('force-fallback'));
+    const raceP = logoutRaceCache.getOrCreatePromise(privFbLoader, {}, 'privFbLogoutLoader:{}');
+    await new Promise((r) => setTimeout(r, 10));
+    logoutRaceCache.clearPrivateCache('guest');
+    resolveFallback({ status: 200, data: { user: 'alice' } });
+    await expect(raceP).rejects.toThrow('Stale userScope response discarded');
+    expect(logoutRaceCache.getSnapshot('privFbLogoutLoader:{}').data).toBeUndefined();
+
+    const originalFetch = globalThis.fetch;
+    try {
+      let callIndex = 0;
+      let resolveFirst!: (res: Response) => void;
+      globalThis.fetch = vi.fn(() => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        if (callIndex === 2) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                userScope: 'u_bob',
+                notModified: ['nmLoader:{}'],
+                updated: {},
+                errors: {},
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              userScope: 'u_bob',
+              notModified: [],
+              updated: { 'nmLoader:{}': { data: { name: 'bob' }, etag: 'W/"b"', tags: [] } },
+              errors: {},
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }) as unknown as typeof fetch;
+
+      const batchCache = createDataCache({
+        batchSchedulerOptions: { delayMs: 0 },
+      });
+      batchCache.setUserScope('u_alice');
+      const nmLoaderA: LoaderClientProxy<Record<string, never>, { name: string }> = {
+        id: 'nmLoaderA',
+        options: { scope: 'private', staleTime: 0, gcTime: 60_000 },
+        read: () => ({ name: '' }),
+      };
+      const nmLoader: LoaderClientProxy<Record<string, never>, { name: string }> = {
+        id: 'nmLoader',
+        options: { scope: 'private', staleTime: 0, gcTime: 60_000 },
+        read: () => ({ name: '' }),
+      };
+
+      const p1 = batchCache.fetch(nmLoaderA, {});
+      await new Promise((r) => setTimeout(r, 5));
+      const p2 = batchCache.fetch(nmLoader, {});
+      const r2 = await p2;
+      expect(r2).toEqual({ name: 'bob' });
+
+      resolveFirst(
+        new Response(
+          JSON.stringify({
+            userScope: 'u_alice',
+            notModified: [],
+            updated: { 'nmLoaderA:{}': { data: { name: 'alice' }, etag: 'W/"a"', tags: [] } },
+            errors: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      await expect(p1).rejects.toThrow('Stale userScope batch discarded');
+      expect(batchCache.getSnapshot('nmLoader:{}').data).toEqual({ name: 'bob' });
+      expect(batchCache.getSnapshot('nmLoaderA:{}').error?.message).toBe(
+        'Stale userScope batch discarded',
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -1336,6 +1336,66 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
     });
     expect(holder.isNavigating).toBe(false);
   });
+
+  it('blocks unsafe URL schemes in navigate, allows Link download/target="_top", and invokes callback ref(null) on unmount', async () => {
+    const holder: { navigate?: (to: string) => void } = {};
+    const assignSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign: assignSpy },
+    });
+
+    try {
+      const secManifest: RouteManifest = {
+        routes: [],
+        match: () => ({
+          id: 'sec',
+          pattern: '/sec',
+          params: {},
+          component: () => <RelativeNavProbe holder={holder} />,
+        }),
+      };
+      const linkRefCalls: Array<HTMLAnchorElement | null> = [];
+      const linkCbRef = (node: HTMLAnchorElement | null) => {
+        linkRefCalls.push(node);
+      };
+
+      const { Link } = await import('../../packages/reknew/src/runtime/react/router');
+      const { unmount } = render(
+        <DataCacheProvider>
+          <RouterRoot manifest={secManifest} initialPath="/sec">
+            <Link to="/file.pdf" download data-testid="dl-link" ref={linkCbRef}>
+              Download
+            </Link>
+            <Link to="/top" target="_top" data-testid="top-link">
+              Top
+            </Link>
+          </RouterRoot>
+        </DataCacheProvider>,
+      );
+
+      holder.navigate?.('javascript:alert(1)');
+      expect(assignSpy).not.toHaveBeenCalled();
+
+      const dlClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      screen.getByTestId('dl-link').dispatchEvent(dlClick);
+      expect(dlClick.defaultPrevented).toBe(false);
+
+      const topClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      screen.getByTestId('top-link').dispatchEvent(topClick);
+      expect(topClick.defaultPrevented).toBe(false);
+
+      unmount();
+      expect(linkRefCalls[0]).not.toBeNull();
+      expect(linkRefCalls[linkRefCalls.length - 1]).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      });
+    }
+  });
 });
 
 function SameRouteProbe({
