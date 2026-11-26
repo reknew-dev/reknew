@@ -1467,8 +1467,8 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
   it('uses resolvePostActionContext for post-action loader refetches, rev token, and userScope', async () => {
     const profileTag = createTag(() => 'profile:me');
     const profileLoader = serverLoader(
-      async (_args: Record<string, never>, ctx) => ({
-        user: ctx?.sessionUser ?? 'anonymous',
+      async () => ({
+        user: getRequestContext()?.getSessionUser<string>() ?? 'anonymous',
       }),
       {
         id: 'postCtxProfileLoader',
