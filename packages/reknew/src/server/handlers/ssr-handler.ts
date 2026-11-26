@@ -24,6 +24,7 @@ import type {
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { getServerLoaderById } from '../loader-action';
+import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
 import {
@@ -416,11 +417,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const ttlSeconds = Math.max(0, Math.round(remainingHtmlTtlMs / 1000));
       const debugLoaders: DebugLoaderLogEntry[] = await Promise.all(
         (matchedRoute.loaders ?? []).map(async (loader) => {
-          const resolvedArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-          const tags = loader.options?.cacheTag ? loader.options.cacheTag(resolvedArgs) : [];
+          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+          const validatedArgs = parseLoaderArgsSafe(loader, rawArgs).value;
+          const tags = evaluateLoaderTagsSafe(loader, validatedArgs);
           let loaderTtlSeconds = ttlSeconds;
           if (options.serverMemoryCache) {
-            const loaderKey = `${loader.id}:${canonicalJson(resolvedArgs)}`;
+            const loaderKey = buildLoaderCacheKey(loader.id, validatedArgs);
             const cachedLoader = await options.serverMemoryCache.get(loaderKey);
             if (cachedLoader) {
               const loaderRemainingMs = Math.max(
@@ -433,7 +435,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           return {
             scope: (loader.options?.scope ?? loader.scope ?? 'public') as 'public' | 'private',
             name: loader.id || loader.name || 'loader',
-            args: resolvedArgs as Record<string, unknown>,
+            args: validatedArgs as Record<string, unknown>,
             status: 'HIT' as const,
             durationMs: 0.0,
             ttlSeconds: loaderTtlSeconds,
@@ -512,11 +514,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       );
       shellTtlMs = remainingShellTtlMs;
       for (const loader of loaderClassification.publicLoaders) {
-        const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-        const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+        const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+        const args = parseLoaderArgsSafe(loader, rawArgs).value;
+        const tags = evaluateLoaderTagsSafe(loader, args);
         let loaderTtlSeconds = Math.max(0, Math.round(remainingShellTtlMs / 1000));
         if (options.serverMemoryCache) {
-          const loaderKey = `${loader.id}:${canonicalJson(args)}`;
+          const loaderKey = buildLoaderCacheKey(loader.id, args);
           const cachedLoader = await options.serverMemoryCache.get(loaderKey);
           if (cachedLoader) {
             const loaderRemainingMs = Math.max(
@@ -594,7 +597,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             headLoaderData = entry.data;
-            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            const validatedHeadArgs = parseLoaderArgsSafe(loader, args).value;
+            const cacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
             resolvedHeadPublicByKey.set(cacheKey, entry);
             publicCache[cacheKey] = {
               data: entry.data,
@@ -644,7 +648,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const publicLoaderResults = await Promise.all(
         loaderClassification.publicLoaders.map(async (loader) => {
           const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-          const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+          const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+          const cacheKey = buildLoaderCacheKey(loader.id, validatedArgs);
           const reused = resolvedHeadPublicByKey.get(cacheKey);
           const entry =
             reused ??
@@ -837,7 +842,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           await Promise.allSettled(
             loaderClassification.privateLoaders.map(async (loader) => {
               const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-              const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+              const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+              const cacheKey = buildLoaderCacheKey(loader.id, validatedArgs);
               const staleTime = loader.options?.staleTime ?? 0;
 
               let entryMeta: {
@@ -864,13 +870,14 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                   const normalized = normalizeLoaderData(result);
                   const jsonStr = canonicalJson(normalized);
                   const etag = generateWeakEtag(jsonStr);
-                  const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+                  const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+                  const tags = evaluateLoaderTagsSafe(loader, validatedArgs);
                   const serverStaleTime =
                     loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
                   entryMeta = {
                     data: normalized,
                     etag,
-                    tags: Array.isArray(tags) ? tags : [],
+                    tags,
                     scope: 'private',
                     serverStaleTime,
                     staleTime,
@@ -913,8 +920,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     });
 
     for (const loader of loaderClassification.privateLoaders) {
-      const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-      const tags = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
+      const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+      const args = parseLoaderArgsSafe(loader, rawArgs).value;
+      const tags = evaluateLoaderTagsSafe(loader, args);
       debugLoaders.push({
         scope: 'private',
         name: loader.id || loader.name || 'loader',
@@ -975,10 +983,18 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const effectiveMemoryCache = options.disableHtmlCache ? undefined : options.serverMemoryCache;
 
-      const hoistedKeys = (matchedRoute.loaders ?? []).map(
-        (l) =>
-          `${l.id}:${canonicalJson(resolveLoaderArgs(l, matchedRoute.params, url.searchParams))}`,
-      );
+      const hoistedKeys: string[] = [];
+      for (const l of matchedRoute.loaders ?? []) {
+        const rawArgs = resolveLoaderArgs(l, matchedRoute.params, url.searchParams);
+        hoistedKeys.push(buildLoaderCacheKey(l.id, rawArgs));
+        const parsed = parseLoaderArgsSafe(l, rawArgs);
+        if (parsed.ok) {
+          const validatedKey = buildLoaderCacheKey(l.id, parsed.value);
+          if (validatedKey !== hoistedKeys[hoistedKeys.length - 1]) {
+            hoistedKeys.push(validatedKey);
+          }
+        }
+      }
       if (matchedRoute.head?.loader) {
         const headArgs = matchedRoute.head.getArgs
           ? matchedRoute.head.getArgs({
@@ -986,7 +1002,17 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               searchParams: url.searchParams,
             })
           : undefined;
-        hoistedKeys.push(`${matchedRoute.head.loader.id}:${canonicalJson(headArgs)}`);
+        hoistedKeys.push(buildLoaderCacheKey(matchedRoute.head.loader.id, headArgs));
+        const parsedHead = parseLoaderArgsSafe(matchedRoute.head.loader, headArgs);
+        if (parsedHead.ok) {
+          const validatedHeadKey = buildLoaderCacheKey(
+            matchedRoute.head.loader.id,
+            parsedHead.value,
+          );
+          if (!hoistedKeys.includes(validatedHeadKey)) {
+            hoistedKeys.push(validatedHeadKey);
+          }
+        }
       }
       requestContext.trackHoistedKeys?.(hoistedKeys);
 
@@ -1039,7 +1065,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             headLoaderData = entry.data;
-            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            const validatedHeadArgs = parseLoaderArgsSafe(loader, args).value;
+            const cacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
             resolvedHeadEntries.set(cacheKey, { kind: 'public', entry });
             initialCache[cacheKey] = {
               data: entry.data,
@@ -1082,8 +1109,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const cacheKey = `${loader.id}:${canonicalJson(args)}`;
             const headJsonStr = canonicalJson(normalizedHeadData);
             const headEtag = generateWeakEtag(headJsonStr);
-            const headTagsRaw = loader.options?.cacheTag ? loader.options.cacheTag(args) : [];
-            const headTags = Array.isArray(headTagsRaw) ? headTagsRaw : [];
+            const headTags = evaluateLoaderTagsSafe(
+              loader,
+              parseLoaderArgsSafe(loader, args).value,
+            );
             const headServerStaleTime =
               loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
             const headStaleTime = loader.options?.staleTime ?? 0;
@@ -1140,7 +1169,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const scope =
               (loader.options?.scope ?? loader.scope) === 'public' ? 'public' : 'private';
             const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-            const cacheKey = `${loader.id}:${canonicalJson(args)}`;
+            const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+            const cacheKey = buildLoaderCacheKey(loader.id, validatedArgs);
             const headReused = resolvedHeadEntries.get(cacheKey);
 
             if (headReused) {
@@ -1256,9 +1286,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const normalizedResult = normalizeLoaderData(task.result);
             const jsonStr = canonicalJson(normalizedResult);
             const etag = generateWeakEtag(jsonStr);
-            const tags = task.loader.options?.cacheTag
-              ? task.loader.options.cacheTag(task.args)
-              : [];
+            const tags = evaluateLoaderTagsSafe(
+              task.loader,
+              parseLoaderArgsSafe(task.loader, task.args).value,
+            );
             const serverStaleTime =
               task.loader.options?.serverStaleTime ?? task.loader.options?.staleTime ?? 300_000;
             const staleTime = task.loader.options?.staleTime ?? 0;
@@ -1337,8 +1368,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const data = await runWithRequestContext(requestContext, () => l(args));
             const normalized = normalizeLoaderData(data);
             const etag = generateWeakEtag(canonicalJson(normalized));
-            const tagsRaw = l.options?.cacheTag ? l.options.cacheTag(args) : [];
-            const tags = Array.isArray(tagsRaw) ? tagsRaw : [];
+            const tags = evaluateLoaderTagsSafe(l, parseLoaderArgsSafe(l, args).value);
             const serverStaleTime = l.options?.serverStaleTime ?? l.options?.staleTime ?? 300_000;
             const staleTime = l.options?.staleTime ?? 0;
             resolvedUnhoistedEntries.push({
@@ -1427,9 +1457,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         reactHtml += decoder.decode();
 
         const executedDuringRender = requestContext.getExecutedLoaders?.() ?? [];
-        const hasUnhoistedNonPublicOrUntracked = executedDuringRender.some(
-          (item) => item.scope === 'private' || item.isUnhoisted,
-        );
+        const hasUnhoistedNonPublicOrUntracked =
+          executedDuringRender.some((item) => item.scope === 'private' || item.isUnhoisted) ||
+          resolvedUnhoistedEntries.length > 0;
         const effectiveIsPurePublic = isPurePublic && !hasUnhoistedNonPublicOrUntracked;
         const fullHtml = effectiveIsPurePublic
           ? `${streamHeadHtml}${reactHtml}</div>\n</body>\n</html>`
@@ -1564,6 +1594,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
 
           controller.enqueue(rootCloseBytes);
+
+          const hasUnhoistedPrivate =
+            resolvedUnhoistedEntries.some((item) => item.entry.scope === 'private') ||
+            (requestContext.getExecutedLoaders?.() ?? []).some((item) => item.scope === 'private');
+          if (isPurePublic && hasUnhoistedPrivate) {
+            controller.enqueue(
+              encoder.encode(generatePushScript(nonce, '__reknew_userScope__', ssrUserScope)),
+            );
+          }
 
           for (const item of resolvedUnhoistedEntries) {
             controller.enqueue(encoder.encode(generatePushScript(nonce, item.key, item.entry)));
