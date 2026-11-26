@@ -235,4 +235,28 @@ describe('createHead and renderHeadElements', () => {
     expect(html).not.toContain('optional');
     expect(html).not.toContain('href=""');
   });
+
+  it('blocks dangerous URL schemes in links, preloadImages, and meta refresh', () => {
+    const html = renderHeadElements({
+      links: [
+        { rel: 'canonical', href: 'javascript:alert(1)' },
+        { rel: 'icon', href: '  j\u0000avascript:alert(2)' },
+        { rel: 'preload', as: 'image', imagesrcset: 'vbscript:msgbox(1) 1x' },
+        { rel: 'stylesheet', href: 'data:text/html,<script>alert(3)</script>' },
+        { rel: 'canonical', href: 'https://example.com/safe' },
+      ],
+      meta: [
+        { 'http-equiv': 'refresh', content: '0;url=javascript:alert(4)' },
+        { 'http-equiv': 'refresh', content: '5;url=https://example.com/next' },
+      ],
+      preloadImages: ['javascript:alert(5)', '/images/safe.png'],
+    });
+
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('vbscript:');
+    expect(html).not.toContain('data:text/html');
+    expect(html).toContain('href="https://example.com/safe"');
+    expect(html).toContain('content="5;url=https://example.com/next"');
+    expect(html).toContain('href="/images/safe.png"');
+  });
 });

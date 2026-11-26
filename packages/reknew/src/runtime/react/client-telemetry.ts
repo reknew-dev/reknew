@@ -21,7 +21,11 @@ export function recordLoadedChunks(chunks: string[]): void {
 /**
  * Partitions chunks into HIT and MISS groups and records newly loaded chunks.
  */
-export function partitionChunks(chunks: string[], missDurationMs = 0): DebugChunkLogGroup[] {
+export function partitionChunks(
+  chunks: string[],
+  missDurationMs = 0,
+  options?: { recordLoaded?: boolean },
+): DebugChunkLogGroup[] {
   const hit: string[] = [];
   const miss: string[] = [];
 
@@ -47,7 +51,9 @@ export function partitionChunks(chunks: string[], missDurationMs = 0): DebugChun
       names: miss,
       durationMs: missDurationMs,
     });
-    recordLoadedChunks(miss);
+    if (options?.recordLoaded !== false) {
+      recordLoadedChunks(miss);
+    }
   }
 
   return groups;
@@ -83,15 +89,19 @@ export function createLoaderDebugEntry(
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (!statusOverride) {
       if (entry && entry.status === 'resolved') {
-        const isStale = now > (entry.staleAt ?? 0);
+        const isStale = now >= (entry.staleAt ?? 0);
         status = isStale ? 'SWR' : 'HIT';
       } else {
         status = 'MISS';
       }
     }
     if (entry) {
-      if (typeof entry.staleAt === 'number' && entry.staleAt > 0) {
-        ttlSeconds = Math.max(0, Math.ceil((entry.staleAt - now) / 1000));
+      if (typeof entry.staleAt === 'number') {
+        if (entry.staleAt === 0) {
+          ttlSeconds = 0;
+        } else if (entry.staleAt > 0) {
+          ttlSeconds = Math.max(0, Math.ceil((entry.staleAt - now) / 1000));
+        }
       }
       if (entry.tags && entry.tags.length > 0) {
         tags = entry.tags;

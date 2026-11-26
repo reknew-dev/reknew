@@ -1210,6 +1210,111 @@ function ErrorRecoveryPage({
   return <div data-testid="recovered-value">{data.status}</div>;
 }
 
+describe('Router navigation, lazy head, and URL edge cases', () => {
+  afterEach(() => {
+    cleanup();
+    document.title = '';
+  });
+
+  it('syncs document.title after lazy route resolution exposes matched.head', async () => {
+    let headReady = false;
+    const LazyPage = React.lazy(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+      headReady = true;
+      return {
+        default: function ResolvedLazyView() {
+          return <div data-testid="lazy-head-ready">Ready</div>;
+        },
+      };
+    });
+
+    const lazyManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/lazy-head') {
+          return {
+            id: 'lazy-head',
+            pattern: '^/lazy-head$',
+            params: {},
+            component: LazyPage,
+            get head() {
+              return headReady ? createHead(() => ({ title: 'Lazy Resolved Title' })) : undefined;
+            },
+          };
+        }
+        return null;
+      },
+    };
+
+    await act(async () => {
+      render(
+        <DataCacheProvider>
+          <RouterRoot manifest={lazyManifest} initialPath="/lazy-head" />
+        </DataCacheProvider>,
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lazy-head-ready').textContent).toBe('Ready');
+      expect(document.title).toBe('Lazy Resolved Title');
+    });
+  });
+
+  it('delegates external URLs and same-page hash links to browser without pushState errors and resolves relative paths', async () => {
+    const holder: { navigate?: (to: string) => void } = {};
+
+    const navManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => ({
+        id: pathname,
+        pattern: pathname,
+        params: {},
+        component: () => <RelativeNavProbe holder={holder} />,
+      }),
+    };
+
+    const { Link } = await import('../../packages/reknew/src/runtime/react/router');
+    render(
+      <DataCacheProvider>
+        <RouterRoot manifest={navManifest} initialPath="/docs/intro">
+          <Link to="https://external.example/out" data-testid="external-link">
+            External
+          </Link>
+          <Link to="#section-2" data-testid="hash-link">
+            Section 2
+          </Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const extClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    screen.getByTestId('external-link').dispatchEvent(extClick);
+    expect(extClick.defaultPrevented).toBe(false);
+
+    const hashClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    screen.getByTestId('hash-link').dispatchEvent(hashClick);
+    expect(hashClick.defaultPrevented).toBe(false);
+
+    await act(async () => {
+      holder.navigate?.('next');
+    });
+    expect(screen.getByTestId('rel-path').textContent).toBe('/docs/next');
+  });
+});
+
+function RelativeNavProbe({ holder }: { holder: { navigate?: (to: string) => void } }) {
+  const { navigate, pathname } = useRouter();
+  holder.navigate = navigate;
+  return (
+    <div>
+      <span data-testid="rel-path">{pathname}</span>
+      <a data-testid="ext-wrap" href="https://external.example/docs">
+        Ext
+      </a>
+    </div>
+  );
+}
+
 function InitialQueryProbe() {
   const { pathname, searchParams } = useRouter();
   return (

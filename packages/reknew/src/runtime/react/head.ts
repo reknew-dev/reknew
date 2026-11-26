@@ -18,15 +18,77 @@ export function escapeHtml(str: string): string {
 const VALID_ATTR_NAME_REGEX = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
 const EVENT_HANDLER_ATTR_REGEX = /^on/i;
 
+export function isSafeUrlScheme(url: string): boolean {
+  let normalized = '';
+  for (let i = 0; i < url.length; i += 1) {
+    const code = url.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      continue;
+    }
+    normalized += url.charAt(i).toLowerCase();
+  }
+  if (
+    normalized.startsWith('javascript:') ||
+    normalized.startsWith('vbscript:') ||
+    normalized.startsWith('data:text/html')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isSafeSrcset(srcset: string): boolean {
+  const candidates = srcset.split(',');
+  for (const candidate of candidates) {
+    const urlPart = candidate.trim().split(/\s+/)[0];
+    if (urlPart && !isSafeUrlScheme(urlPart)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isUnsafeMetaRefresh(item: Record<string, unknown>): boolean {
+  let httpEquiv: string | undefined;
+  let content: string | undefined;
+  for (const [k, v] of Object.entries(item)) {
+    const lower = k.toLowerCase();
+    if (lower === 'http-equiv' && v !== undefined && v !== null) {
+      httpEquiv = String(v).trim().toLowerCase();
+    } else if (lower === 'content' && v !== undefined && v !== null) {
+      content = String(v);
+    }
+  }
+  if (httpEquiv !== 'refresh' || !content) {
+    return false;
+  }
+  const urlMatch = content.match(/;\s*url\s*=\s*(['"]?)(.+)\1$/i);
+  if (urlMatch?.[2]) {
+    return !isSafeUrlScheme(urlMatch[2]);
+  }
+  return false;
+}
+
 function formatAttributes(item: Record<string, unknown>): string {
   return Object.entries(item)
-    .filter(
-      ([k, v]) =>
-        v !== undefined &&
-        v !== null &&
-        VALID_ATTR_NAME_REGEX.test(k) &&
-        !EVENT_HANDLER_ATTR_REGEX.test(k),
-    )
+    .filter(([k, v]) => {
+      if (
+        v === undefined ||
+        v === null ||
+        !VALID_ATTR_NAME_REGEX.test(k) ||
+        EVENT_HANDLER_ATTR_REGEX.test(k)
+      ) {
+        return false;
+      }
+      const lower = k.toLowerCase();
+      if (lower === 'href' && !isSafeUrlScheme(String(v))) {
+        return false;
+      }
+      if (lower === 'imagesrcset' && !isSafeSrcset(String(v))) {
+        return false;
+      }
+      return true;
+    })
     .map(([k, v]) => `${k}="${escapeHtml(String(v))}"`)
     .join(' ');
 }
@@ -40,6 +102,9 @@ export function renderHeadElements(metadata: HeadMetadata): string {
 
   if (metadata.meta) {
     for (const item of metadata.meta) {
+      if (isUnsafeMetaRefresh(item)) {
+        continue;
+      }
       const attrs = formatAttributes(item);
       if (attrs) {
         parts.push(`<meta ${attrs}/>`);
@@ -58,7 +123,7 @@ export function renderHeadElements(metadata: HeadMetadata): string {
 
   if (metadata.preloadImages) {
     for (const url of metadata.preloadImages) {
-      if (typeof url === 'string' && url.length > 0) {
+      if (typeof url === 'string' && url.length > 0 && isSafeUrlScheme(url)) {
         parts.push(
           `<link rel="preload" as="image" href="${escapeHtml(url)}" fetchpriority="high"/>`,
         );
