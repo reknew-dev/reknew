@@ -426,4 +426,98 @@ describe('ServerMemoryCache and stampede coalescing', () => {
     expect(result.etag).toBe('W/"ok"');
     expect(await cache.get('bounded:after-clear')).not.toBeNull();
   });
+
+  it('does not falsely mark unrelated fetchOrSet stale after 5005 deletes, guards storeAdapter TTL on set, and supports deleteByPrefix', async () => {
+    const cache = createServerMemoryCache();
+    for (let i = 0; i < 5005; i += 1) {
+      await cache.delete(`old:key:${i}`);
+    }
+
+    let resolveSlow!: (entry: {
+      jsonPayload: string;
+      etag: string;
+      tags: string[];
+      createdAt: number;
+      ttlMs: number;
+    }) => void;
+    const slowPromise = cache.fetchOrSet(
+      'target:key',
+      () =>
+        new Promise((resolve) => {
+          resolveSlow = resolve;
+        }),
+    );
+
+    await cache.delete('unrelated:key');
+    resolveSlow({
+      jsonPayload: '{"data":"ok"}',
+      etag: 'W/"target"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    const res = await slowPromise;
+    expect(res.etag).toBe('W/"target"');
+    expect(await cache.get('target:key')).not.toBeNull();
+
+    const adapterSetSpy = vi.fn(async () => {});
+    const adapterDeleteSpy = vi.fn(async () => {});
+    const adapterDeleteByPrefixSpy = vi.fn(async () => {});
+    const adapterCache = createServerMemoryCache({
+      enableLocalCache: true,
+      storeAdapter: {
+        get: async () => null,
+        set: adapterSetSpy,
+        delete: adapterDeleteSpy,
+        deleteByPrefix: adapterDeleteByPrefixSpy,
+        invalidateTags: async () => {},
+      },
+    });
+
+    await adapterCache.set('expired:ttl', {
+      jsonPayload: '{"ok":false}',
+      etag: 'W/"exp"',
+      tags: [],
+      createdAt: Date.now() - 10_000,
+      ttlMs: 1_000,
+    });
+    await adapterCache.set('zero:ttl', {
+      jsonPayload: '{"ok":false}',
+      etag: 'W/"zero"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 0,
+    });
+    expect(adapterSetSpy).not.toHaveBeenCalled();
+    expect(adapterDeleteSpy).toHaveBeenCalledWith('expired:ttl');
+    expect(adapterDeleteSpy).toHaveBeenCalledWith('zero:ttl');
+
+    await adapterCache.set('postLoader:{"id":"1"}', {
+      jsonPayload: '{"id":"1"}',
+      etag: 'W/"p1"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await adapterCache.set('postLoader:{"id":"2"}', {
+      jsonPayload: '{"id":"2"}',
+      etag: 'W/"p2"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await adapterCache.set('userLoader:{}', {
+      jsonPayload: '{"user":"a"}',
+      etag: 'W/"u1"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    await adapterCache.deleteByPrefix('postLoader:');
+    expect(await adapterCache.get('postLoader:{"id":"1"}')).toBeNull();
+    expect(await adapterCache.get('postLoader:{"id":"2"}')).toBeNull();
+    expect(await adapterCache.get('userLoader:{}')).not.toBeNull();
+    expect(adapterDeleteByPrefixSpy).toHaveBeenCalledWith('postLoader:');
+  });
 });
