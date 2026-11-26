@@ -1386,4 +1386,138 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     expect(deleteSpy).toHaveBeenCalledWith(validatedKey);
     expect(await memoryCache.get(validatedKey)).toBeNull();
   });
+
+  it('returns 413 Payload Too Large when request body exceeds maxBodyBytes', async () => {
+    const simpleAction = serverAction(async (args: { text: string }) => ({ ok: args.text }), {
+      id: 'boundedAction',
+    });
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/boundedAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: { text: 'x'.repeat(200) } }),
+      }),
+      {
+        actions: { boundedAction: simpleAction },
+        maxBodyBytes: 128,
+      },
+    );
+
+    expect(res.status).toBe(413);
+  });
+
+  it('deletes prefix entries from memoryCache and includes invalidatedKeys when bare loader is invalidated', async () => {
+    const memoryCache = createServerMemoryCache();
+    const bareLoader = serverLoader(async ({ id }: { id: string }) => ({ id, v: 2 }), {
+      id: 'barePrefixLoader',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+
+    await memoryCache.set('barePrefixLoader:{"id":"1"}', {
+      jsonPayload: JSON.stringify({ data: { id: '1', v: 1 }, etag: 'W/"1"', tags: [] }),
+      etag: 'W/"1"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await memoryCache.set('barePrefixLoader:{"id":"2"}', {
+      jsonPayload: JSON.stringify({ data: { id: '2', v: 1 }, etag: 'W/"2"', tags: [] }),
+      etag: 'W/"2"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    const act = serverAction(
+      async () => {
+        invalidate(bareLoader);
+        return { done: true };
+      },
+      { id: 'invalidateBareLoaderAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/invalidateBareLoaderAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {} }),
+      }),
+      {
+        actions: { invalidateBareLoaderAction: act },
+        loaders: { barePrefixLoader: bareLoader },
+        memoryCache,
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { invalidatedKeys?: string[] };
+    expect(body.invalidatedKeys).toEqual(['barePrefixLoader']);
+    expect(await memoryCache.get('barePrefixLoader:{"id":"1"}')).toBeNull();
+    expect(await memoryCache.get('barePrefixLoader:{"id":"2"}')).toBeNull();
+  });
+
+  it('uses resolvePostActionContext for post-action loader refetches, rev token, and userScope', async () => {
+    const profileTag = createTag(() => 'profile:me');
+    const profileLoader = serverLoader(
+      async (_args: Record<string, never>, ctx) => ({
+        user: ctx?.sessionUser ?? 'anonymous',
+      }),
+      {
+        id: 'postCtxProfileLoader',
+        scope: 'private',
+        cacheTag: () => [profileTag()],
+      },
+    );
+
+    const loginAction = serverAction(
+      async () => {
+        invalidate(profileTag());
+        return { loggedIn: true };
+      },
+      { id: 'loginPostCtxAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/loginPostCtxAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          args: {},
+          activeLoaders: [{ loaderId: 'postCtxProfileLoader', args: {} }],
+        }),
+      }),
+      {
+        actions: { loginPostCtxAction: loginAction },
+        loaders: { postCtxProfileLoader: profileLoader },
+        userScope: 'guest',
+        contextInit: { sessionUser: 'anonymous' },
+        secrets: ['post-ctx-secret'],
+        resolvePostActionContext: async () => ({
+          userScope: 'hmac_new',
+          contextInit: { sessionUser: 'alice' },
+        }),
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      userScope?: string;
+      updatedLoaders?: Record<string, { data: { user: string } }>;
+      rev?: string;
+    };
+    expect(body.userScope).toBe('hmac_new');
+    expect(body.updatedLoaders?.['postCtxProfileLoader:{}']?.data).toEqual({ user: 'alice' });
+    expect(body.rev).toBeTruthy();
+  });
 });
