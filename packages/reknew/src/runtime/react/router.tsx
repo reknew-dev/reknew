@@ -40,7 +40,7 @@ import {
   partitionChunks,
 } from './client-telemetry';
 import { DataCacheContext } from './context';
-import { isSafeUrlScheme } from './head';
+import { isSafeUrlScheme, isUnsafeMetaRefresh, sanitizeHeadAttributes } from './head';
 import { createPrefetchQueue } from './prefetch-queue';
 
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
@@ -253,6 +253,77 @@ export interface RouterRootProps {
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
   children?: ReactNode;
+}
+
+function syncHeadTags(meta: HeadMetadata): void {
+  if (meta.title) {
+    document.title = meta.title;
+  }
+  if (typeof document === 'undefined' || !document.head) {
+    return;
+  }
+  for (const el of document.head.querySelectorAll('[data-reknew-head="1"]')) {
+    el.remove();
+  }
+  if (meta.meta) {
+    for (const item of meta.meta) {
+      if (isUnsafeMetaRefresh(item)) {
+        continue;
+      }
+      const attrs = sanitizeHeadAttributes(item);
+      if (attrs.length === 0) {
+        continue;
+      }
+      let nameVal: string | undefined;
+      let propVal: string | undefined;
+      for (const [k, v] of attrs) {
+        const lower = k.toLowerCase();
+        if (lower === 'name') {
+          nameVal = v;
+        } else if (lower === 'property') {
+          propVal = v;
+        }
+      }
+      if (nameVal !== undefined || propVal !== undefined) {
+        for (const existing of document.head.querySelectorAll('meta')) {
+          if (
+            (nameVal !== undefined && existing.getAttribute('name') === nameVal) ||
+            (propVal !== undefined && existing.getAttribute('property') === propVal)
+          ) {
+            existing.remove();
+          }
+        }
+      }
+      const el = document.createElement('meta');
+      for (const [k, v] of attrs) {
+        el.setAttribute(k, v);
+      }
+      el.setAttribute('data-reknew-head', '1');
+      document.head.appendChild(el);
+    }
+  }
+  if (meta.links) {
+    for (const item of meta.links) {
+      const attrs = sanitizeHeadAttributes(item);
+      if (attrs.length === 0) {
+        continue;
+      }
+      const isCanonical = attrs.some(([k, v]) => k.toLowerCase() === 'rel' && v === 'canonical');
+      if (isCanonical) {
+        for (const existing of document.head.querySelectorAll('link')) {
+          if (existing.getAttribute('rel') === 'canonical') {
+            existing.remove();
+          }
+        }
+      }
+      const el = document.createElement('link');
+      for (const [k, v] of attrs) {
+        el.setAttribute(k, v);
+      }
+      el.setAttribute('data-reknew-head', '1');
+      document.head.appendChild(el);
+    }
+  }
 }
 
 export function RouterRoot({
@@ -558,8 +629,8 @@ export function RouterRoot({
       }
       resolvedMetaPromise
         .then((meta) => {
-          if (!cancelled && callId === latestCallId && meta?.title) {
-            document.title = meta.title;
+          if (!cancelled && callId === latestCallId && meta) {
+            syncHeadTags(meta);
           }
         })
         .catch(() => {});
