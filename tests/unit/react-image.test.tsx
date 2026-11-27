@@ -278,4 +278,20 @@ describe('<Image> component', () => {
     unmount();
     expect(refCalls[refCalls.length - 1]).toBeNull();
   });
+
+  it('skips built-in srcset generation for data: and blob: URLs while preserving src', () => {
+    const { container } = render(
+      <div>
+        <Image src="data:image/png;base64,AAA" alt="Data Image" width={200} />
+        <Image src="blob:https://example.com/123" alt="Blob Image" width={200} />
+      </div>,
+    );
+
+    const imgs = container.querySelectorAll('img');
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0]?.getAttribute('src')).toBe('data:image/png;base64,AAA');
+    expect(imgs[0]?.getAttribute('srcset')).toBeNull();
+    expect(imgs[1]?.getAttribute('src')).toBe('blob:https://example.com/123');
+    expect(imgs[1]?.getAttribute('srcset')).toBeNull();
+  });
 });
