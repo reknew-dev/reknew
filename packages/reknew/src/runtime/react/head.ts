@@ -48,7 +48,7 @@ function isSafeSrcset(srcset: string): boolean {
   return true;
 }
 
-function isUnsafeMetaRefresh(item: Record<string, unknown>): boolean {
+export function isUnsafeMetaRefresh(item: Record<string, unknown>): boolean {
   let httpEquiv: string | undefined;
   let content: string | undefined;
   for (const [k, v] of Object.entries(item)) {
@@ -71,27 +71,32 @@ function isUnsafeMetaRefresh(item: Record<string, unknown>): boolean {
   return false;
 }
 
+export function sanitizeHeadAttributes(item: Record<string, unknown>): Array<[string, string]> {
+  const result: Array<[string, string]> = [];
+  for (const [k, v] of Object.entries(item)) {
+    if (
+      v === undefined ||
+      v === null ||
+      !VALID_ATTR_NAME_REGEX.test(k) ||
+      EVENT_HANDLER_ATTR_REGEX.test(k)
+    ) {
+      continue;
+    }
+    const lower = k.toLowerCase();
+    if (lower === 'href' && !isSafeUrlScheme(String(v))) {
+      continue;
+    }
+    if (lower === 'imagesrcset' && !isSafeSrcset(String(v))) {
+      continue;
+    }
+    result.push([k, String(v)]);
+  }
+  return result;
+}
+
 function formatAttributes(item: Record<string, unknown>): string {
-  return Object.entries(item)
-    .filter(([k, v]) => {
-      if (
-        v === undefined ||
-        v === null ||
-        !VALID_ATTR_NAME_REGEX.test(k) ||
-        EVENT_HANDLER_ATTR_REGEX.test(k)
-      ) {
-        return false;
-      }
-      const lower = k.toLowerCase();
-      if (lower === 'href' && !isSafeUrlScheme(String(v))) {
-        return false;
-      }
-      if (lower === 'imagesrcset' && !isSafeSrcset(String(v))) {
-        return false;
-      }
-      return true;
-    })
-    .map(([k, v]) => `${k}="${escapeHtml(String(v))}"`)
+  return sanitizeHeadAttributes(item)
+    .map(([k, v]) => `${k}="${escapeHtml(v)}"`)
     .join(' ');
 }
 
