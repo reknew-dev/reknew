@@ -18,6 +18,8 @@ export function escapeHtml(str: string): string {
 const VALID_ATTR_NAME_REGEX = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
 const EVENT_HANDLER_ATTR_REGEX = /^on/i;
 
+const SAFE_URL_SCHEMES = new Set(['http', 'https', 'mailto', 'tel']);
+
 export function isSafeUrlScheme(url: string): boolean {
   let normalized = '';
   for (let i = 0; i < url.length; i += 1) {
@@ -27,12 +29,10 @@ export function isSafeUrlScheme(url: string): boolean {
     }
     normalized += url.charAt(i).toLowerCase();
   }
-  if (
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('vbscript:') ||
-    normalized.startsWith('data:text/html')
-  ) {
-    return false;
+  const schemeMatch = normalized.match(/^([a-z][a-z0-9+.-]*):/);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1];
+    return scheme !== undefined && SAFE_URL_SCHEMES.has(scheme);
   }
   return true;
 }

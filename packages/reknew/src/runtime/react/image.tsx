@@ -141,14 +141,17 @@ export function Image({
     setReused(found ? { forSrc: src, url: found } : null);
   }, [placeholder, isLoaded, src]);
 
+  const isNonTransformableSrc = /^(?:data:|blob:)/i.test(src.trim());
   let srcset: string | undefined;
 
-  if (sizes) {
-    srcset = breakpoints
-      .map((bp) => `${buildImageUrl(src, bp, quality, loader)} ${bp}w`)
-      .join(', ');
-  } else if (typeof width === 'number') {
-    srcset = `${buildImageUrl(src, width, quality, loader)} 1x, ${buildImageUrl(src, width * 2, quality, loader)} 2x`;
+  if (!(loader === 'built-in' && isNonTransformableSrc)) {
+    if (sizes) {
+      srcset = breakpoints
+        .map((bp) => `${buildImageUrl(src, bp, quality, loader)} ${bp}w`)
+        .join(', ');
+    } else if (typeof width === 'number') {
+      srcset = `${buildImageUrl(src, width, quality, loader)} 1x, ${buildImageUrl(src, width * 2, quality, loader)} 2x`;
+    }
   }
 
   if (priority) {

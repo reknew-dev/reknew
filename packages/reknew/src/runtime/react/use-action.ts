@@ -91,6 +91,7 @@ export function useAction<TArgs, TResult>(
   const [data, setData] = useState<TResult | undefined>(undefined);
   const [error, setError] = useState<Error | undefined>(undefined);
   const pendingCountRef = useRef(0);
+  const callSeqRef = useRef(0);
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
@@ -99,6 +100,7 @@ export function useAction<TArgs, TResult>(
       ...callArgs: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]
     ): Promise<TResult> => {
       const args = callArgs[0] as TArgs;
+      const callId = ++callSeqRef.current;
       pendingCountRef.current += 1;
       setIsPending(true);
       setError(undefined);
@@ -233,7 +235,9 @@ export function useAction<TArgs, TResult>(
           }
         }
 
-        setData(result);
+        if (callId === callSeqRef.current) {
+          setData(result);
+        }
         optionsRef.current.onSuccess?.(result);
         return result;
       } catch (err: unknown) {
@@ -241,7 +245,9 @@ export function useAction<TArgs, TResult>(
           rollbacks[i]?.();
         }
         const errorObj = err instanceof Error ? err : new Error(String(err));
-        setError(errorObj);
+        if (callId === callSeqRef.current) {
+          setError(errorObj);
+        }
         optionsRef.current.onError?.(errorObj);
         throw errorObj;
       } finally {
@@ -253,6 +259,7 @@ export function useAction<TArgs, TResult>(
   );
 
   const reset = useCallback(() => {
+    callSeqRef.current += 1;
     setIsPending(false);
     setData(undefined);
     setError(undefined);

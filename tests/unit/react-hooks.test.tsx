@@ -1817,7 +1817,78 @@ describe('React runtime hooks & DataCacheProvider', () => {
     expect(screen.getByTestId('opt-throw-val').textContent).toBe('10');
     expect(screen.getByTestId('opt-throw-pending').textContent).toBe('false');
   });
+
+  it('keeps latest call data when concurrent useAction calls resolve out of order and ignores late responses after reset()', async () => {
+    const resolvers: Array<(val: { step: number }) => void> = [];
+    const orderedAction: ActionClientProxy<{ step: number }, { step: number }> = Object.assign(
+      (_args: { step: number }) =>
+        new Promise<{ step: number }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+      { id: 'orderedUseAction' },
+    );
+
+    let execFn: ((args: { step: number }) => Promise<{ step: number }>) | undefined;
+    let resetFn: (() => void) | undefined;
+
+    const cache = createDataCache();
+    render(
+      <DataCacheProvider cache={cache}>
+        <OrderedActionHarness
+          action={orderedAction}
+          onReady={(exec, reset) => {
+            execFn = exec;
+            resetFn = reset;
+          }}
+        />
+      </DataCacheProvider>,
+    );
+
+    let p1!: Promise<{ step: number }>;
+    let p2!: Promise<{ step: number }>;
+    await act(async () => {
+      p1 = execFn?.({ step: 1 }) as Promise<{ step: number }>;
+      p2 = execFn?.({ step: 2 }) as Promise<{ step: number }>;
+    });
+
+    await act(async () => {
+      resolvers[1]?.({ step: 2 });
+      await p2;
+    });
+    expect(screen.getByTestId('ordered-data').textContent).toBe('2');
+
+    await act(async () => {
+      resolvers[0]?.({ step: 1 });
+      await p1;
+    });
+    expect(screen.getByTestId('ordered-data').textContent).toBe('2');
+
+    let p3!: Promise<{ step: number }>;
+    await act(async () => {
+      p3 = execFn?.({ step: 3 }) as Promise<{ step: number }>;
+      resetFn?.();
+    });
+    expect(screen.getByTestId('ordered-data').textContent).toBe('undefined');
+
+    await act(async () => {
+      resolvers[2]?.({ step: 3 });
+      await p3;
+    });
+    expect(screen.getByTestId('ordered-data').textContent).toBe('undefined');
+  });
 });
+
+function OrderedActionHarness({
+  action,
+  onReady,
+}: {
+  action: ActionClientProxy<{ step: number }, { step: number }>;
+  onReady: (exec: (args: { step: number }) => Promise<{ step: number }>, reset: () => void) => void;
+}) {
+  const { execute, data, reset } = useAction(action);
+  onReady(execute, reset);
+  return <span data-testid="ordered-data">{data ? String(data.step) : 'undefined'}</span>;
+}
 
 function SharedLoaderChild({
   loader,

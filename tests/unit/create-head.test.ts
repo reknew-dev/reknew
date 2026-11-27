@@ -264,4 +264,24 @@ describe('createHead and renderHeadElements', () => {
     expect(html).toContain('content="5;url=https://example.com/next"');
     expect(html).toContain('href="/images/safe.png"');
   });
+
+  it('enforces an explicit URL scheme allowlist and blocks dangerous data: sub-types', () => {
+    const html = renderHeadElements({
+      links: [
+        { rel: 'icon', href: 'data:image/svg+xml,<svg onload=alert(1)>' },
+        { rel: 'alternate', href: 'data:application/xhtml+xml,<html/>' },
+        { rel: 'preload', as: 'script', href: 'data:text/javascript,alert(1)' },
+        { rel: 'canonical', href: 'https://example.com/ok' },
+        { rel: 'author', href: 'mailto:admin@example.com' },
+        { rel: 'alternate', href: '/posts/12:30' },
+      ],
+    });
+
+    expect(html).not.toContain('data:image/svg+xml');
+    expect(html).not.toContain('data:application/xhtml+xml');
+    expect(html).not.toContain('data:text/javascript');
+    expect(html).toContain('href="https://example.com/ok"');
+    expect(html).toContain('href="mailto:admin@example.com"');
+    expect(html).toContain('href="/posts/12:30"');
+  });
 });
