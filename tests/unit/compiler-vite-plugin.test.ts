@@ -1238,4 +1238,89 @@ export default function Page() {
       transformFn('.cls { content: "serverAction"; }', '/src/styles.css?inline', { ssr: true }),
     ).toBeNull();
   });
+
+  it('precompiles route RegExps in virtual:reknew/routes and serves dot-containing dynamic dev routes via SSR', async () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-dot-route-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(join(tempDir, 'app', 'users', '[username]'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'users', '[username]', 'page.tsx'),
+      'export default function UserPage() { return null; }\n',
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (c: { root: string }) => Promise<void>)?.({ root: tempDir });
+
+      const loadFn = plugin.load as (id: string) => Promise<string | null> | string | null;
+      const virtualRoutes = await loadFn('\0virtual:reknew/routes');
+      expect(typeof virtualRoutes).toBe('string');
+      expect(virtualRoutes).toContain('regex: new RegExp(');
+      const matchFnBody = virtualRoutes?.split('function match(pathname)')[1] ?? '';
+      expect(matchFnBody).not.toContain('new RegExp');
+
+      const middlewares: Array<
+        (req: unknown, res: unknown, next: () => void) => Promise<void> | void
+      > = [];
+      let nextCalled = false;
+      const mockServer = {
+        middlewares: {
+          use: (fn: (req: unknown, res: unknown, next: () => void) => Promise<void> | void) => {
+            middlewares.push(fn);
+          },
+        },
+        ws: { send: () => {} },
+        moduleGraph: { getModuleById: () => undefined, invalidateModule: () => {} },
+        transformIndexHtml: async (_url: string, html: string) => html,
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            return {
+              handleRpcRequest: async () => new Response('Not Found', { status: 404 }),
+              getAllServerLoaders: () => ({}),
+              getAllServerActions: () => ({}),
+              handleSsr: async () =>
+                new Response('<html><body>User OK</body></html>', {
+                  status: 200,
+                  headers: { 'content-type': 'text/html; charset=utf-8' },
+                }),
+            };
+          }
+          return { default: () => null };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+      const chunks: Buffer[] = [];
+      let statusCode = 0;
+      await middleware?.(
+        {
+          url: '/users/john.doe',
+          method: 'GET',
+          headers: { accept: 'text/html', host: 'localhost:5173' },
+        },
+        {
+          statusCode: 0,
+          statusMessage: '',
+          setHeader: () => {},
+          write: (c: unknown) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))),
+          end: (c?: unknown) => {
+            statusCode = 200;
+            if (c) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+          },
+        },
+        () => {
+          nextCalled = true;
+        },
+      );
+
+      expect(nextCalled).toBe(false);
+      expect(statusCode).toBe(200);
+      expect(Buffer.concat(chunks).toString('utf8')).toContain('User OK');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
