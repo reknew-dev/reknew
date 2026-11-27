@@ -1414,14 +1414,12 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
         {
           id: 'home',
           pattern: '^/$',
-          paramNames: [],
           component: () => <div>Home</div>,
           loaders: [],
         },
         {
           id: 'next',
           pattern: '^/next$',
-          paramNames: [],
           component: () => <div>Next</div>,
           loaders: [],
           head: createHead(() => ({
@@ -1433,7 +1431,6 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
         {
           id: 'third',
           pattern: '^/third$',
-          paramNames: [],
           component: () => <div>Third</div>,
           loaders: [],
           head: createHead(() => ({
