@@ -1396,6 +1396,109 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       });
     }
   });
+
+  it('syncs meta and link tags on CSR navigation without duplicating SSR tags and cleans up previous CSR tags', async () => {
+    const ssrMeta = document.createElement('meta');
+    ssrMeta.setAttribute('name', 'description');
+    ssrMeta.setAttribute('content', 'SSR');
+    const ssrCanonical = document.createElement('link');
+    ssrCanonical.setAttribute('rel', 'canonical');
+    ssrCanonical.setAttribute('href', 'https://example.com/');
+    document.head.appendChild(ssrMeta);
+    document.head.appendChild(ssrCanonical);
+
+    window.history.replaceState(null, '', '/');
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'home',
+          pattern: '^/$',
+          paramNames: [],
+          component: () => <div>Home</div>,
+          loaders: [],
+        },
+        {
+          id: 'next',
+          pattern: '^/next$',
+          paramNames: [],
+          component: () => <div>Next</div>,
+          loaders: [],
+          head: createHead(() => ({
+            title: 'Next',
+            meta: [{ name: 'description', content: 'Next Desc' }],
+            links: [{ rel: 'canonical', href: 'https://example.com/next' }],
+          })),
+        },
+        {
+          id: 'third',
+          pattern: '^/third$',
+          paramNames: [],
+          component: () => <div>Third</div>,
+          loaders: [],
+          head: createHead(() => ({
+            title: 'Third',
+            meta: [{ property: 'og:title', content: 'Third OG' }],
+          })),
+        },
+      ],
+      match(pathname: string) {
+        for (const r of this.routes) {
+          if (new RegExp(r.pattern).test(pathname)) {
+            return { ...r, params: {} };
+          }
+        }
+        return null;
+      },
+    };
+
+    try {
+      const cache = createDataCache();
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/" />
+        </DataCacheProvider>,
+      );
+
+      expect(document.head.querySelectorAll('meta[name="description"]')).toHaveLength(1);
+
+      act(() => {
+        window.history.pushState(null, '', '/next');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await waitFor(() => {
+        expect(document.title).toBe('Next');
+      });
+
+      const descMetas = document.head.querySelectorAll('meta[name="description"]');
+      expect(descMetas).toHaveLength(1);
+      expect(descMetas[0]?.getAttribute('content')).toBe('Next Desc');
+
+      const canonicals = document.head.querySelectorAll('link[rel="canonical"]');
+      expect(canonicals).toHaveLength(1);
+      expect(canonicals[0]?.getAttribute('href')).toBe('https://example.com/next');
+
+      act(() => {
+        window.history.pushState(null, '', '/third');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await waitFor(() => {
+        expect(document.title).toBe('Third');
+      });
+
+      expect(document.head.querySelectorAll('meta[name="description"]')).toHaveLength(0);
+      expect(document.head.querySelectorAll('link[rel="canonical"]')).toHaveLength(0);
+      const ogMetas = document.head.querySelectorAll('meta[property="og:title"]');
+      expect(ogMetas).toHaveLength(1);
+      expect(ogMetas[0]?.getAttribute('content')).toBe('Third OG');
+    } finally {
+      ssrMeta.remove();
+      ssrCanonical.remove();
+      for (const el of document.head.querySelectorAll('[data-reknew-head="1"]')) {
+        el.remove();
+      }
+    }
+  });
 });
 
 function SameRouteProbe({
