@@ -954,41 +954,71 @@ export function transformServerCode(
       }
     }
 
+    const declRanges = topLevelDecls.map((d) => ({ start: d.start, end: d.end }));
+    const reachableNames = new Set<string>();
+    for (const ref of candidateReferences) {
+      if (
+        !isInsideRanges(ref.start, ref.end, excludedRanges) &&
+        !isInsideRanges(ref.start, ref.end, declRanges)
+      ) {
+        reachableNames.add(ref.name);
+      }
+    }
+
+    const reachableDecls = new Set<number>();
     let changed = true;
     while (changed) {
       changed = false;
-      for (const decl of topLevelDecls) {
-        if (decl.removed) {
+      for (let i = 0; i < topLevelDecls.length; i++) {
+        if (reachableDecls.has(i)) {
           continue;
         }
-        let isReferencedOutside = false;
-        for (const ref of candidateReferences) {
-          if (ref.start >= decl.start && ref.end <= decl.end) {
-            continue;
-          }
-          if (isInsideRanges(ref.start, ref.end, excludedRanges)) {
-            continue;
-          }
-          if (decl.declaredNames.has(ref.name)) {
-            isReferencedOutside = true;
+        const decl = topLevelDecls[i];
+        if (!decl) {
+          continue;
+        }
+        let isReachable = false;
+        for (const name of decl.declaredNames) {
+          if (reachableNames.has(name)) {
+            isReachable = true;
             break;
           }
         }
-        if (!isReferencedOutside) {
-          decl.removed = true;
-          excludedRanges.push({ start: decl.start, end: decl.end });
-          if (decl.isDeclaratorOnly && decl.parentStmt) {
-            const target = decl.parentStmt.declarators.find(
-              (d) => d.start === decl.start && d.end === decl.end,
-            );
-            if (target) {
-              target.removed = true;
-            }
-          } else {
-            removeStatementRange(s, code, decl.start, decl.end);
-          }
+        if (isReachable) {
+          reachableDecls.add(i);
           changed = true;
+          for (const ref of candidateReferences) {
+            if (
+              ref.start >= decl.start &&
+              ref.end <= decl.end &&
+              !isInsideRanges(ref.start, ref.end, excludedRanges)
+            ) {
+              reachableNames.add(ref.name);
+            }
+          }
         }
+      }
+    }
+
+    for (let i = 0; i < topLevelDecls.length; i++) {
+      if (reachableDecls.has(i)) {
+        continue;
+      }
+      const decl = topLevelDecls[i];
+      if (!decl) {
+        continue;
+      }
+      decl.removed = true;
+      excludedRanges.push({ start: decl.start, end: decl.end });
+      if (decl.isDeclaratorOnly && decl.parentStmt) {
+        const target = decl.parentStmt.declarators.find(
+          (d) => d.start === decl.start && d.end === decl.end,
+        );
+        if (target) {
+          target.removed = true;
+        }
+      } else {
+        removeStatementRange(s, code, decl.start, decl.end);
       }
     }
 
