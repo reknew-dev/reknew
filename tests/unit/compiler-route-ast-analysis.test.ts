@@ -177,4 +177,32 @@ export const helper = (v: unknown) => <string>v;
 `;
     expect(() => analyzeRouteModule(tsCode, 'src/shared/helper.ts')).not.toThrow();
   });
+
+  it('hoists useLoaderData calls and searchParams.get() argument mappings', () => {
+    const code = `
+import { useLoaderData } from 'reknew';
+import { postLoader, searchLoader } from '../entities/post.server';
+
+export default function Page({ params, searchParams }: { params: { id: string }; searchParams: URLSearchParams }) {
+  const post = useLoaderData(postLoader, { postId: params.id });
+  const results = searchLoader.read({ q: searchParams.get('q') });
+  return <div>{post.title}{results.length}</div>;
+}
+`;
+    const analysis = analyzeRouteModule(code, 'app/posts/[id]/page.tsx');
+    expect(analysis.hoistedLoaders).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          loaderName: 'postLoader',
+          argsSource: 'params',
+          paramKeyMap: { postId: 'id' },
+        }),
+        expect.objectContaining({
+          loaderName: 'searchLoader',
+          argsSource: 'searchParams',
+          searchParamKeyMap: { q: 'q' },
+        }),
+      ]),
+    );
+  });
 });
