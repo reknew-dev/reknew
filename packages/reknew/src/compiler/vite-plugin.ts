@@ -763,12 +763,32 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         const reqPath = req.url.split('?')[0] ?? req.url;
         const hasStaticExt = /\.[a-z0-9]+$/i.test(reqPath);
         const isReknewRoute = reqPath.startsWith('/_reknew/');
+        const acceptsHtml =
+          req.headers.accept?.includes('text/html') ||
+          req.headers['sec-fetch-dest'] === 'document' ||
+          req.headers.accept?.includes('*/*');
+        let allowDotDynamicRoute = false;
+        if (
+          hasStaticExt &&
+          req.headers.accept?.includes('text/html') &&
+          currentManifest &&
+          matchRoute(currentManifest, reqPath)
+        ) {
+          const relReqPath = reqPath.replace(/^\/+/, '');
+          const rootCandidate = resolve(projectRoot, relReqPath);
+          const publicCandidate = resolve(projectRoot, 'public', relReqPath);
+          const isRootFile = isUnderDir(rootCandidate, projectRoot) && existsSync(rootCandidate);
+          const isPublicFile =
+            isUnderDir(publicCandidate, resolve(projectRoot, 'public')) &&
+            existsSync(publicCandidate);
+          if (!isRootFile && !isPublicFile) {
+            allowDotDynamicRoute = true;
+          }
+        }
         const isHtml =
           (req.method === 'GET' || req.method === 'HEAD') &&
-          !hasStaticExt &&
-          (req.headers.accept?.includes('text/html') ||
-            req.headers['sec-fetch-dest'] === 'document' ||
-            req.headers.accept?.includes('*/*'));
+          (!hasStaticExt || allowDotDynamicRoute) &&
+          acceptsHtml;
 
         if (!isReknewRoute && !isHtml) {
           return next();
@@ -949,10 +969,14 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             : {};
 
           const layoutComponents: Array<React.ComponentType<unknown>> = [];
+          const layoutModules: Array<Record<string, unknown>> = [];
           if (server.ssrLoadModule && matchedEntry.layoutFiles.length > 0) {
             for (const layoutFile of matchedEntry.layoutFiles) {
               if (layoutFile) {
                 const mod = await server.ssrLoadModule(resolve(projectRoot, layoutFile));
+                if (mod) {
+                  layoutModules.push(mod);
+                }
                 if (mod?.default) {
                   layoutComponents.push(mod.default as React.ComponentType<unknown>);
                 }
@@ -1002,7 +1026,16 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             }
           }
 
-          const headDef = pageMod.head as AnyHeadDefinition | undefined;
+          let headDef = pageMod.head as AnyHeadDefinition | undefined;
+          if (!headDef) {
+            for (let i = layoutModules.length - 1; i >= 0; i--) {
+              const lHead = layoutModules[i]?.head as AnyHeadDefinition | undefined;
+              if (lHead) {
+                headDef = lHead;
+                break;
+              }
+            }
+          }
 
           const runtimeManifest = {
             routes: [
@@ -1216,6 +1249,7 @@ bootstrap();
           routeEntries.push(`  {
     id: ${JSON.stringify(route.id)},
     pattern: ${JSON.stringify(route.pattern)},
+    regex: new RegExp(${JSON.stringify(route.pattern)}),
     paramNames: ${JSON.stringify(route.paramNames)},
     component: ${pageRef},
     layout: ${layoutRef},
@@ -1227,7 +1261,14 @@ bootstrap();
     chunks: ${JSON.stringify(route.chunks ?? [])},
     layoutChunks: ${JSON.stringify(route.layoutChunks ?? [])},
     get head() {
-      return ${pageRef}?.getModule?.()?.head ?? null;
+      const pageHead = ${pageRef}?.getModule?.()?.head;
+      if (pageHead) return pageHead;
+      const layoutList = [${layoutRefs.join(', ')}];
+      for (let i = layoutList.length - 1; i >= 0; i--) {
+        const lh = layoutList[i]?.getModule?.()?.head;
+        if (lh) return lh;
+      }
+      return null;
     },
     preloadChunk: () => Promise.all([${chunkComponents.map((c) => `${c}?.preload?.()`).join(', ')}].filter(Boolean)),
     preload: function() { return this.preloadChunk(); },
@@ -1293,8 +1334,7 @@ function tryDecodeParam(value) {
 function match(pathname) {
   const normalized = pathname.startsWith('/') ? pathname : '/' + pathname;
   for (const r of routes) {
-    const reg = new RegExp(r.pattern);
-    const m = reg.exec(normalized);
+    const m = r.regex.exec(normalized);
     if (m) {
       const params = {};
       for (let i = 0; i < r.paramNames.length; i++) {

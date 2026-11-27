@@ -1266,6 +1266,7 @@ export default function Page() {
       > = [];
       let nextCalled = false;
       const mockServer = {
+        watcher: { on: () => {} },
         middlewares: {
           use: (fn: (req: unknown, res: unknown, next: () => void) => Promise<void> | void) => {
             middlewares.push(fn);
@@ -1305,10 +1306,13 @@ export default function Page() {
           statusCode: 0,
           statusMessage: '',
           setHeader: () => {},
-          write: (c: unknown) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c))),
+          write: (c: unknown) =>
+            chunks.push(c instanceof Uint8Array ? Buffer.from(c) : Buffer.from(String(c))),
           end: (c?: unknown) => {
             statusCode = 200;
-            if (c) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(String(c)));
+            if (c) {
+              chunks.push(c instanceof Uint8Array ? Buffer.from(c) : Buffer.from(String(c)));
+            }
           },
         },
         () => {

@@ -1319,6 +1319,8 @@ function tryDecodeURIComponent(value: string): string {
   }
 }
 
+const compiledPatternCache = new Map<string, RegExp>();
+
 /**
  * Matches a URL pathname against a compiled RouteManifest.
  */
@@ -1326,7 +1328,11 @@ export function matchRoute(manifest: RouteManifest, pathname: string): RouteMatc
   const normalizedPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
 
   for (const route of manifest.routes) {
-    const regex = new RegExp(route.pattern);
+    let regex = compiledPatternCache.get(route.pattern);
+    if (!regex) {
+      regex = new RegExp(route.pattern);
+      compiledPatternCache.set(route.pattern, regex);
+    }
     const match = regex.exec(normalizedPath);
     if (match) {
       const params: Record<string, string> = {};
