@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
@@ -395,4 +395,71 @@ describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
     expect(loaderNames).toContain('cartLoader');
     expect(loaderNames).not.toContain('productListLoader');
   });
+
+  it('records async Suspense unhoisted loader in DYNAMIC streaming SSR telemetry after stream completes', async () => {
+    const logs: DebugLogEvent[] = [];
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/async-suspense-unhoisted') {
+          return {
+            id: 'async_suspense_unhoisted',
+            pattern: '^/async-suspense-unhoisted$',
+            params: {},
+            component: AsyncSuspenseUnhoistedPage,
+            loaders: [asyncHoistedGateLoader as unknown as AnyServerLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('http://localhost/async-suspense-unhoisted'), {
+      manifest,
+      debug: true,
+      onLog: (event) => logs.push(event),
+    });
+
+    expect(res.status).toBe(200);
+    await res.text();
+
+    const ssrEvent = logs.find((e) => e.kind === 'ssr');
+    expect(ssrEvent).toBeDefined();
+    if (ssrEvent && ssrEvent.kind === 'ssr') {
+      const unhoistedEntry = ssrEvent.loaders?.find(
+        (l) => l.name === 'asyncSuspenseUnhoistedLoader',
+      );
+      expect(unhoistedEntry).toBeDefined();
+      expect(unhoistedEntry?.waterfall).toBe('unhoisted');
+    }
+  });
 });
+
+const asyncHoistedGateLoader = serverLoader(async () => ({ ready: true }), {
+  id: 'asyncHoistedGateLoader',
+  scope: 'private',
+});
+
+const asyncSuspenseUnhoistedLoader = serverLoader(
+  async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    return { delayed: 'ok' };
+  },
+  {
+    id: 'asyncSuspenseUnhoistedLoader',
+    scope: 'private',
+  },
+);
+
+function AsyncSuspenseChild() {
+  const data = asyncSuspenseUnhoistedLoader.read({});
+  return <div>{data.delayed}</div>;
+}
+
+function AsyncSuspenseUnhoistedPage() {
+  return (
+    <Suspense fallback={<div>Loading...</div>}>
+      <AsyncSuspenseChild />
+    </Suspense>
+  );
+}

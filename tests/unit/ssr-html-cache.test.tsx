@@ -718,7 +718,69 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(revalidatedRes.headers.get('Cache-Tag')).toBe('article:42');
     expect(revalidatedRes.headers.get('ETag')).toBe(etag);
   });
+
+  it('canonicalizes query parameter ordering and respects cacheQueryIgnore in SSR HTML cache keys', async () => {
+    queryRenderCount = 0;
+    const memoryCache = createServerMemoryCache();
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'query-page',
+          pattern: '^/search$',
+          component: QueryRenderCountPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [],
+        },
+      ],
+      match(pathname: string) {
+        if (pathname === '/search') {
+          return {
+            ...(this.routes[0] as RouteManifest['routes'][number]),
+            params: {},
+          };
+        }
+        return null;
+      },
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/search?b=2&a=1'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res1.status).toBe(200);
+    expect(queryRenderCount).toBe(1);
+
+    const res2 = await handleSsr(new Request('https://example.com/search?a=1&b=2'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res2.status).toBe(200);
+    expect(queryRenderCount).toBe(1);
+
+    const res3 = await handleSsr(new Request('https://example.com/search?utm_source=x'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      cacheQueryIgnore: ['utm_source', 'fbclid'],
+    });
+    expect(res3.status).toBe(200);
+    expect(queryRenderCount).toBe(2);
+
+    const res4 = await handleSsr(new Request('https://example.com/search?fbclid=y'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      cacheQueryIgnore: ['utm_source', 'fbclid'],
+    });
+    expect(res4.status).toBe(200);
+    expect(queryRenderCount).toBe(2);
+  });
 });
+
+let queryRenderCount = 0;
+
+function QueryRenderCountPage() {
+  queryRenderCount += 1;
+  return <div>Render {queryRenderCount}</div>;
+}
 
 const serverlessPublicLoader = serverLoader(
   async ({ id }: { id: string }) => ({ id, title: `Serverless ${id}` }),
