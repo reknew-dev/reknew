@@ -84,8 +84,41 @@ export interface SsrHandlerOptions {
   disablePpr?: boolean;
   /** Maximum wait time in milliseconds for HYBRID PPR shell rendering before falling back to DYNAMIC SSR. Default: 1000. */
   pprShellTimeoutMs?: number;
+  /** Optional allowlist of query parameter keys included in SSR HTML/shell cache keys. */
+  cacheQueryAllowlist?: string[];
+  /** Optional list of query parameter keys excluded from SSR HTML/shell cache keys (e.g. tracking params). */
+  cacheQueryIgnore?: string[];
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
+}
+
+function buildCanonicalSearchSuffix(
+  searchParams: URLSearchParams,
+  options: SsrHandlerOptions,
+): string {
+  const allowSet = options.cacheQueryAllowlist ? new Set(options.cacheQueryAllowlist) : null;
+  const ignoreSet = options.cacheQueryIgnore ? new Set(options.cacheQueryIgnore) : null;
+  const entries = Array.from(searchParams.entries()).filter(([k]) => {
+    if (allowSet && !allowSet.has(k)) {
+      return false;
+    }
+    if (ignoreSet?.has(k)) {
+      return false;
+    }
+    return true;
+  });
+  if (entries.length === 0) {
+    return '';
+  }
+  entries.sort((a, b) => {
+    if (a[0] < b[0]) return -1;
+    if (a[0] > b[0]) return 1;
+    if (a[1] < b[1]) return -1;
+    if (a[1] > b[1]) return 1;
+    return 0;
+  });
+  const normalized = new URLSearchParams(entries).toString();
+  return normalized ? `?${normalized}` : '';
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
@@ -409,7 +442,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
   const isPurePublic = isPurePublicRoute(matchedRoute);
   const isGetOrHead = request.method === 'GET' || request.method === 'HEAD';
-  const cacheKey = `html:${url.pathname}${url.search}`;
+  const searchSuffix = buildCanonicalSearchSuffix(url.searchParams, options);
+  const cacheKey = `html:${url.pathname}${searchSuffix}`;
 
   if (isPurePublic && isGetOrHead && options.serverMemoryCache && !options.disableHtmlCache) {
     const cached = await options.serverMemoryCache.get(cacheKey);
@@ -502,7 +536,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     options.serverMemoryCache &&
     !options.disablePpr
   ) {
-    const shellCacheKey = `shell:${url.pathname}${url.search}`;
+    const shellCacheKey = `shell:${url.pathname}${searchSuffix}`;
     let shellTemplate: string | null = null;
     let shellTtlMs: number | undefined;
     let fallbackToDynamic = false;
@@ -842,8 +876,34 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       headers.set('X-Reknew-PPR', '1');
 
       if (request.method === 'HEAD') {
+        for (const loader of loaderClassification.privateLoaders) {
+          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+          const args = parseLoaderArgsSafe(loader, rawArgs).value;
+          const tags = evaluateLoaderTagsSafe(loader, args);
+          debugLoaders.push({
+            scope: 'private',
+            name: loader.id || loader.name || 'loader',
+            args: args as Record<string, unknown>,
+            status: 'MISS',
+            tags,
+          });
+        }
+        const headDurationMs = performance.now() - ssrStartTime;
+        emitDebugLog({
+          kind: 'ssr',
+          mode: 'HYBRID',
+          path: url.pathname,
+          shellStatus: cachedShell ? 'HIT' : 'MISS',
+          shellDurationMs: headDurationMs,
+          totalDurationMs: headDurationMs,
+          ttlSeconds:
+            shellTtlMs !== undefined ? Math.max(0, Math.round(shellTtlMs / 1000)) : undefined,
+          loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
+        });
         return new Response(null, { status: 200, headers });
       }
+
+      const shellDurationMs = performance.now() - ssrStartTime;
 
       const sessionUser = options.getSessionUser
         ? await options.getSessionUser(request)
@@ -870,12 +930,19 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             encoder.encode(generatePushScript(reqNonce, '__reknew_userScope__', ssrUserScope)),
           );
 
+          const privateDebugEntries: DebugLoaderLogEntry[] = new Array(
+            loaderClassification.privateLoaders.length,
+          );
+
           await runWithRequestContext(requestContext, async () => {
             await Promise.allSettled(
-              loaderClassification.privateLoaders.map(async (loader) => {
+              loaderClassification.privateLoaders.map(async (loader, idx) => {
                 const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
                 const cacheKey = buildLoaderCacheKey(loader.id, args);
                 const staleTime = loader.options?.staleTime ?? 0;
+                const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+                const loaderStart = performance.now();
+                let resolvedTags = evaluateLoaderTagsSafe(loader, validatedArgs);
 
                 let entryMeta: {
                   data: unknown;
@@ -901,8 +968,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                     const normalized = normalizeLoaderData(result);
                     const jsonStr = canonicalJson(normalized);
                     const etag = generateWeakEtag(jsonStr);
-                    const validatedArgs = parseLoaderArgsSafe(loader, args).value;
                     const tags = evaluateLoaderTagsSafe(loader, validatedArgs);
+                    resolvedTags = tags;
                     const serverStaleTime =
                       loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
                     entryMeta = {
@@ -939,10 +1006,37 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                   }
                 }
 
+                privateDebugEntries[idx] = {
+                  scope: 'private',
+                  name: loader.id || loader.name || 'loader',
+                  args: validatedArgs as Record<string, unknown>,
+                  status: 'MISS',
+                  durationMs: performance.now() - loaderStart,
+                  tags: resolvedTags,
+                };
+
                 const pushScript = generatePushScript(reqNonce, cacheKey, entryMeta);
                 controller.enqueue(encoder.encode(pushScript));
               }),
             );
+          });
+
+          for (const entry of privateDebugEntries) {
+            if (entry) {
+              debugLoaders.push(entry);
+            }
+          }
+
+          emitDebugLog({
+            kind: 'ssr',
+            mode: 'HYBRID',
+            path: url.pathname,
+            shellStatus: cachedShell ? 'HIT' : 'MISS',
+            shellDurationMs,
+            totalDurationMs: performance.now() - ssrStartTime,
+            ttlSeconds:
+              shellTtlMs !== undefined ? Math.max(0, Math.round(shellTtlMs / 1000)) : undefined,
+            loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
           });
 
           controller.enqueue(
@@ -951,32 +1045,6 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           controller.enqueue(suffixBytes);
           controller.close();
         },
-      });
-
-      for (const loader of loaderClassification.privateLoaders) {
-        const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-        const args = parseLoaderArgsSafe(loader, rawArgs).value;
-        const tags = evaluateLoaderTagsSafe(loader, args);
-        debugLoaders.push({
-          scope: 'private',
-          name: loader.id || loader.name || 'loader',
-          args: args as Record<string, unknown>,
-          status: 'MISS',
-          tags,
-        });
-      }
-
-      const shellDurationMs = performance.now() - ssrStartTime;
-      emitDebugLog({
-        kind: 'ssr',
-        mode: 'HYBRID',
-        path: url.pathname,
-        shellStatus: cachedShell ? 'HIT' : 'MISS',
-        shellDurationMs,
-        totalDurationMs: shellDurationMs,
-        ttlSeconds:
-          shellTtlMs !== undefined ? Math.max(0, Math.round(shellTtlMs / 1000)) : undefined,
-        loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
       });
 
       return new Response(pprStream, {
@@ -1646,6 +1714,37 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             controller.enqueue(encoder.encode(generatePushScript(nonce, item.key, item.entry)));
           }
 
+          if (requestContext.getExecutedLoaders) {
+            const unhoisted = requestContext.getExecutedLoaders().filter((l) => l.isUnhoisted);
+            for (const item of unhoisted) {
+              debugLoaders.push({
+                scope: item.scope,
+                name: item.loaderId,
+                args:
+                  typeof item.args === 'object' && item.args !== null
+                    ? (item.args as Record<string, unknown>)
+                    : {},
+                status: item.status,
+                durationMs: item.durationMs,
+                tags: item.tags,
+                ttlSeconds: item.ttlSeconds,
+                waterfall: 'unhoisted',
+              });
+            }
+          }
+
+          emitDebugLog({
+            kind: 'ssr',
+            mode: loaderClassification.isPurePublic ? 'STATIC' : 'DYNAMIC',
+            path: url.pathname,
+            status: loaderClassification.isPurePublic ? 'MISS' : undefined,
+            durationMs: performance.now() - ssrStartTime,
+            ttlSeconds: loaderClassification.isPurePublic
+              ? Math.max(0, Math.round(minServerStaleTime / 1000))
+              : undefined,
+            loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
+          });
+
           controller.enqueue(docCloseBytes);
           controller.close();
         },
@@ -1658,38 +1757,6 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             await reactStream.cancel(reason).catch(() => {});
           }
         },
-      });
-
-      if (requestContext.getExecutedLoaders) {
-        const unhoisted = requestContext.getExecutedLoaders().filter((l) => l.isUnhoisted);
-        for (const item of unhoisted) {
-          debugLoaders.push({
-            scope: item.scope,
-            name: item.loaderId,
-            args:
-              typeof item.args === 'object' && item.args !== null
-                ? (item.args as Record<string, unknown>)
-                : {},
-            status: item.status,
-            durationMs: item.durationMs,
-            tags: item.tags,
-            ttlSeconds: item.ttlSeconds,
-            waterfall: 'unhoisted',
-          });
-        }
-      }
-
-      const totalDurationMs = performance.now() - ssrStartTime;
-      emitDebugLog({
-        kind: 'ssr',
-        mode: loaderClassification.isPurePublic ? 'STATIC' : 'DYNAMIC',
-        path: url.pathname,
-        status: loaderClassification.isPurePublic ? 'MISS' : undefined,
-        durationMs: totalDurationMs,
-        ttlSeconds: loaderClassification.isPurePublic
-          ? Math.max(0, Math.round(minServerStaleTime / 1000))
-          : undefined,
-        loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
       });
 
       return new Response(combinedStream, {

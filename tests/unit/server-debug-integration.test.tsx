@@ -154,6 +154,7 @@ describe('SSR and Action debug logging integration', () => {
       onLog,
     });
     expect(res.status).toBe(200);
+    await res.text();
 
     expect(logs.length).toBe(1);
     const hybridLog = logs[0] as DebugSsrLogEvent;
@@ -205,6 +206,7 @@ describe('SSR and Action debug logging integration', () => {
       onLog,
     });
     expect(res.status).toBe(200);
+    await res.text();
 
     expect(logs.length).toBe(1);
     const dynamicLog = logs[0] as DebugSsrLogEvent;
