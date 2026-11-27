@@ -1820,10 +1820,13 @@ describe('React runtime hooks & DataCacheProvider', () => {
 
   it('keeps latest call data when concurrent useAction calls resolve out of order and ignores late responses after reset()', async () => {
     const resolvers: Array<(val: { step: number }) => void> = [];
-    const orderedAction = (_args: { step: number }) =>
-      new Promise<{ step: number }>((resolve) => {
-        resolvers.push(resolve);
-      });
+    const orderedAction: ActionClientProxy<{ step: number }, { step: number }> = Object.assign(
+      (_args: { step: number }) =>
+        new Promise<{ step: number }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+      { id: 'orderedUseAction' },
+    );
 
     let execFn: ((args: { step: number }) => Promise<{ step: number }>) | undefined;
     let resetFn: (() => void) | undefined;
@@ -1879,7 +1882,7 @@ function OrderedActionHarness({
   action,
   onReady,
 }: {
-  action: (args: { step: number }) => Promise<{ step: number }>;
+  action: ActionClientProxy<{ step: number }, { step: number }>;
   onReady: (exec: (args: { step: number }) => Promise<{ step: number }>, reset: () => void) => void;
 }) {
   const { execute, data, reset } = useAction(action);
