@@ -628,6 +628,18 @@ function parseHoistableArgsNode(
           allParams = false;
           allSearchParams = false;
         }
+      } else if (
+        val.type === 'CallExpression' &&
+        val.callee?.type === 'MemberExpression' &&
+        val.callee.object?.type === 'Identifier' &&
+        val.callee.object.name === 'searchParams' &&
+        val.callee.property?.type === 'Identifier' &&
+        val.callee.property.name === 'get' &&
+        val.arguments?.[0]?.type === 'StringLiteral'
+      ) {
+        allLiteral = false;
+        searchParamMap[keyName] = val.arguments[0].value;
+        allParams = false;
       } else if (val.type === 'Identifier' && destructuredParams?.has(val.name)) {
         allLiteral = false;
         paramMap[keyName] = destructuredParams.get(val.name) as string;
@@ -873,7 +885,7 @@ export function analyzeRouteModule(
       let loaderArgsNode = node.arguments[0];
       if (
         callee.type === 'Identifier' &&
-        callee.name === 'useCache' &&
+        (callee.name === 'useLoaderData' || callee.name === 'useCache') &&
         node.arguments[0]?.type === 'Identifier'
       ) {
         loaderName = node.arguments[0].name;

@@ -653,4 +653,24 @@ export const l = serverLoader(async () => 1, extOpts);
 
     expect(aliceSsr.code).toBe(ciSsr.code);
   });
+
+  it('eliminates mutually recursive server-only helper functions and their server imports via mark-and-sweep DCE', () => {
+    const source = [
+      "import { serverLoader } from 'reknew';",
+      "import { db } from './db.server';",
+      'function helperA(): unknown { return helperB(); }',
+      'function helperB(): unknown { return db.query() || helperA(); }',
+      "export const myLoader = serverLoader(async () => helperA(), { scope: 'public' });",
+    ].join('\n');
+
+    const result = transformServerCode(source, {
+      id: '/src/mutually-recursive.ts',
+      ssr: false,
+    });
+
+    expect(result.code).toContain('__createLoaderProxy');
+    expect(result.code).not.toContain('helperA');
+    expect(result.code).not.toContain('helperB');
+    expect(result.code).not.toContain('./db.server');
+  });
 });
