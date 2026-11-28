@@ -14,6 +14,7 @@ import { generateWeakEtag } from '../etag';
 import { invokeValidatedAction, invokeValidatedLoader, type ServerAction } from '../loader-action';
 import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
+import { readTextWithLimit } from '../read-body';
 import {
   createRequestContext,
   mergeContextResponseHeaders,
@@ -96,18 +97,11 @@ export async function handleAction(
     options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
 
   const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
-  const contentLengthHeader = request.headers.get('content-length');
-  if (contentLengthHeader !== null) {
-    const declaredBytes = Number(contentLengthHeader);
-    if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
-      return new Response('Payload Too Large', { status: 413 });
-    }
-  }
-
-  const rawBody = await request.text();
-  if (new TextEncoder().encode(rawBody).length > maxBodyBytes) {
+  const bodyRead = await readTextWithLimit(request, maxBodyBytes);
+  if (!bodyRead.ok) {
     return new Response('Payload Too Large', { status: 413 });
   }
+  const rawBody = bodyRead.text;
   let payload: {
     args?: unknown;
     activeLoaders?: Array<{ loaderId: string; args: unknown }>;
