@@ -45,6 +45,21 @@ describe('canonicalJson', () => {
     expect(canonicalJson(true)).toBe('true');
     expect(canonicalJson(false)).toBe('false');
   });
+
+  it('invokes toJSON on Date, URL, and custom objects with sorted keys', () => {
+    const d1 = new Date('2026-01-01T00:00:00.000Z');
+    const d2 = new Date('2020-01-01T00:00:00.000Z');
+    expect(canonicalJson(d1)).toBe('"2026-01-01T00:00:00.000Z"');
+    expect(canonicalJson(d2)).toBe('"2020-01-01T00:00:00.000Z"');
+    expect(canonicalJson(d1)).not.toBe(canonicalJson(d2));
+
+    expect(canonicalJson(new URL('https://example.com/a'))).toBe('"https://example.com/a"');
+
+    const custom = {
+      toJSON: () => ({ b: 2, a: 1 }),
+    };
+    expect(canonicalJson(custom)).toBe('{"a":1,"b":2}');
+  });
 });
 
 describe('safeJsonSerialize', () => {
