@@ -24,7 +24,7 @@ import type {
 } from '../../types';
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
-import { getServerLoaderById } from '../loader-action';
+import { getServerLoaderById, invokeValidatedLoader } from '../loader-action';
 import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
 import { createRequestContext, runWithRequestContext } from '../request-context';
@@ -250,12 +250,17 @@ async function resolvePublicLoaderEntry(
   loader: AnyServerLoader,
   args: unknown,
   memoryCache?: ServerMemoryCache,
+  preValidated?: { value: unknown },
 ): Promise<ResolvedPublicLoaderEntry | RedirectEnvelope | NotFoundEnvelope> {
   const publicContext = createRequestContext({
     currentScope: 'public',
   });
   return runWithRequestContext(publicContext, async () => {
-    const validatedArgs = loader.options?.schema ? loader.options.schema.parse(args) : args;
+    const validatedArgs = preValidated
+      ? preValidated.value
+      : loader.options?.schema
+        ? loader.options.schema.parse(args)
+        : args;
     const cacheKey = `${loader.id}:${canonicalJson(validatedArgs)}`;
     const serverStaleTime = Math.max(0, loader.options?.serverStaleTime ?? 300_000);
     const staleTime = loader.options?.staleTime ?? 0;
@@ -268,7 +273,7 @@ async function resolvePublicLoaderEntry(
           computedInThisCall = true;
           let result: unknown;
           try {
-            result = await loader(validatedArgs);
+            result = await invokeValidatedLoader(loader, validatedArgs);
           } catch (err) {
             if (isRedirectEnvelope(err) || isNotFoundEnvelope(err) || isErrorEnvelope(err)) {
               throw { [SSR_CONTROL_SENTINEL]: err };
@@ -361,7 +366,7 @@ async function resolvePublicLoaderEntry(
 
     let result: unknown;
     try {
-      result = await loader(validatedArgs);
+      result = await invokeValidatedLoader(loader, validatedArgs);
     } catch (err) {
       if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
         return err;
@@ -987,7 +992,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 };
 
                 try {
-                  const result = await loader(args);
+                  const result = await invokeValidatedLoader(loader, validatedArgs);
                   if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
                     entryMeta = {
                       data: normalizeLoaderData(result),
@@ -1127,10 +1132,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const effectiveMemoryCache = shellCacheMode === 'off' ? undefined : options.serverMemoryCache;
 
       const hoistedKeys: string[] = [];
+      const preParsedRouteLoaders = new Map<
+        AnyServerLoader,
+        ReturnType<typeof parseLoaderArgsSafe>
+      >();
       for (const l of matchedRoute.loaders ?? []) {
         const rawArgs = resolveLoaderArgs(l, matchedRoute.params, url.searchParams);
         hoistedKeys.push(buildLoaderCacheKey(l.id, rawArgs));
         const parsed = parseLoaderArgsSafe(l, rawArgs);
+        preParsedRouteLoaders.set(l, parsed);
         if (parsed.ok) {
           const validatedKey = buildLoaderCacheKey(l.id, parsed.value);
           if (validatedKey !== hoistedKeys[hoistedKeys.length - 1]) {
@@ -1227,7 +1237,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             allStaleTimes.push(entry.remainingTtlMs);
           } else {
             const headPrivStart = performance.now();
-            const result = await loader(args);
+            const validatedHeadPrivArgs = loader.options?.schema
+              ? loader.options.schema.parse(args)
+              : args;
+            const result = await invokeValidatedLoader(loader, validatedHeadPrivArgs);
             const headPrivDuration = performance.now() - headPrivStart;
 
             if (isRedirectEnvelope(result)) {
@@ -1312,7 +1325,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const scope =
               (loader.options?.scope ?? loader.scope) === 'public' ? 'public' : 'private';
             const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-            const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+            const preParsed =
+              preParsedRouteLoaders.get(loader) ?? parseLoaderArgsSafe(loader, args);
+            const validatedArgs = preParsed.value;
             const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedArgs);
             const cacheKey = buildLoaderCacheKey(loader.id, args);
             const headReused = resolvedHeadEntries.get(validatedCacheKey);
@@ -1322,14 +1337,32 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             if (scope === 'public') {
-              const entry = await resolvePublicLoaderEntry(loader, args, effectiveMemoryCache);
+              const entry = await resolvePublicLoaderEntry(
+                loader,
+                args,
+                effectiveMemoryCache,
+                preParsed.ok ? { value: validatedArgs } : undefined,
+              );
               return { loader, scope, args, cacheKey, entry, result: undefined };
             }
 
             const privLoaderStart = performance.now();
-            const result = await loader(args);
+            const validatedPrivArgs = preParsed.ok
+              ? validatedArgs
+              : loader.options?.schema
+                ? loader.options.schema.parse(args)
+                : args;
+            const result = await invokeValidatedLoader(loader, validatedPrivArgs);
             const privDuration = performance.now() - privLoaderStart;
-            return { loader, scope, args, cacheKey, result, privDuration };
+            return {
+              loader,
+              scope,
+              args,
+              validatedArgs: validatedPrivArgs,
+              cacheKey,
+              result,
+              privDuration,
+            };
           }),
         );
 
@@ -1430,10 +1463,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const normalizedResult = normalizeLoaderData(task.result);
             const jsonStr = canonicalJson(normalizedResult);
             const etag = generateWeakEtag(jsonStr);
-            const tags = evaluateLoaderTagsSafe(
-              task.loader,
-              parseLoaderArgsSafe(task.loader, task.args).value,
-            );
+            const tags = evaluateLoaderTagsSafe(task.loader, task.validatedArgs);
             const serverStaleTime =
               task.loader.options?.serverStaleTime ?? task.loader.options?.staleTime ?? 300_000;
             const staleTime = task.loader.options?.staleTime ?? 0;
@@ -1509,10 +1539,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               return { status: 200, data: entry.data };
             }
 
-            const data = await runWithRequestContext(requestContext, () => l(args));
+            const validatedUnhoistedArgs = l.options?.schema ? l.options.schema.parse(args) : args;
+            const data = await runWithRequestContext(requestContext, () =>
+              invokeValidatedLoader(l, validatedUnhoistedArgs),
+            );
             const normalized = normalizeLoaderData(data);
             const etag = generateWeakEtag(canonicalJson(normalized));
-            const tags = evaluateLoaderTagsSafe(l, parseLoaderArgsSafe(l, args).value);
+            const tags = evaluateLoaderTagsSafe(l, validatedUnhoistedArgs);
             const serverStaleTime = l.options?.serverStaleTime ?? l.options?.staleTime ?? 300_000;
             const staleTime = l.options?.staleTime ?? 0;
             resolvedUnhoistedEntries.push({

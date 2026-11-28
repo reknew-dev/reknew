@@ -363,4 +363,60 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
     });
     expect(json.updated['nonStringEtagPrivLoader:{}']?.data).toEqual({ ok: true });
   });
+
+  it('invokes transforming schema.parse exactly once per private batch item', async () => {
+    let parseCount = 0;
+    const transformSchema = {
+      parse: (raw: unknown): { id: number } => {
+        parseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id');
+        }
+        return { id: Number(obj.id) };
+      },
+    };
+
+    const transformPrivLoader = serverLoader(
+      async (args: { id: number }) => ({
+        parsedId: args.id,
+        isNumber: typeof args.id === 'number',
+      }),
+      {
+        id: 'transformPrivLoader',
+        scope: 'private',
+        schema: transformSchema,
+      },
+    );
+
+    const res = await handlePrivateBatch(
+      new Request('https://example.com/_reknew/private-batch', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          Origin: 'https://example.com',
+          Host: 'example.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          loaders: [{ loaderId: 'transformPrivLoader', args: { id: '42' } }],
+        }),
+      }),
+      {
+        loaders: { transformPrivLoader },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      errors?: Record<string, unknown>;
+      updated: Record<string, { data: { parsedId: number; isNumber: boolean } }>;
+    };
+    expect(json.errors).toBeUndefined();
+    expect(json.updated['transformPrivLoader:{"id":"42"}']?.data).toEqual({
+      parsedId: 42,
+      isNumber: true,
+    });
+    expect(parseCount).toBe(1);
+  });
 });

@@ -139,6 +139,32 @@ export function invalidate(target: unknown, args?: unknown): void {
   }
 }
 
+const EXECUTE_VALIDATED_SYMBOL = Symbol.for('reknew.executeValidated');
+
+export function invokeValidatedLoader<TData = unknown>(
+  loader: ((args: never) => Promise<TData>) | ((args: unknown) => Promise<TData>),
+  validatedArgs: unknown,
+): Promise<TData> {
+  const exec = (loader as unknown as Record<symbol, unknown>)[EXECUTE_VALIDATED_SYMBOL] as
+    | ((args: unknown) => Promise<TData>)
+    | undefined;
+  return typeof exec === 'function'
+    ? exec(validatedArgs)
+    : (loader as (args: unknown) => Promise<TData>)(validatedArgs);
+}
+
+export function invokeValidatedAction<TResult = unknown>(
+  action: ((args: never) => Promise<TResult>) | ((args: unknown) => Promise<TResult>),
+  validatedArgs: unknown,
+): Promise<TResult> {
+  const exec = (action as unknown as Record<symbol, unknown>)[EXECUTE_VALIDATED_SYMBOL] as
+    | ((args: unknown) => Promise<TResult>)
+    | undefined;
+  return typeof exec === 'function'
+    ? exec(validatedArgs)
+    : (action as (args: unknown) => Promise<TResult>)(validatedArgs);
+}
+
 export function redirect(location: string, status = 302): RedirectEnvelope {
   return {
     $type: 'redirect',
@@ -160,8 +186,7 @@ export function serverLoader<TOutput, TData, TInput = TOutput>(
   const id = options.id ?? `loader_${++loaderCounter}`;
   const scope = options.scope ?? 'private';
 
-  const loaderFn = async (args: TInput): Promise<TData> => {
-    const validatedArgs = (options.schema ? options.schema.parse(args) : args) as TOutput;
+  const executeValidated = async (validatedArgs: TOutput): Promise<TData> => {
     const ctx = getRequestContext();
 
     if (ctx) {
@@ -184,6 +209,17 @@ export function serverLoader<TOutput, TData, TInput = TOutput>(
 
     return handler(validatedArgs);
   };
+
+  const loaderFn = async (args: TInput): Promise<TData> => {
+    const validatedArgs = (options.schema ? options.schema.parse(args) : args) as TOutput;
+    return executeValidated(validatedArgs);
+  };
+
+  Object.defineProperty(loaderFn, EXECUTE_VALIDATED_SYMBOL, {
+    value: executeValidated,
+    writable: false,
+    enumerable: false,
+  });
 
   Object.defineProperty(loaderFn, 'id', {
     value: id,
@@ -237,10 +273,20 @@ export function serverAction<TOutput, TResult, TInput = TOutput>(
 ): ServerAction<TInput, TResult, TOutput> {
   const id = options?.id ?? `action_${++actionCounter}`;
 
-  const actionFn = async (args: TInput): Promise<TResult> => {
-    const validatedArgs = (options?.schema ? options.schema.parse(args) : args) as TOutput;
+  const executeValidated = async (validatedArgs: TOutput): Promise<TResult> => {
     return await handler(validatedArgs);
   };
+
+  const actionFn = async (args: TInput): Promise<TResult> => {
+    const validatedArgs = (options?.schema ? options.schema.parse(args) : args) as TOutput;
+    return executeValidated(validatedArgs);
+  };
+
+  Object.defineProperty(actionFn, EXECUTE_VALIDATED_SYMBOL, {
+    value: executeValidated,
+    writable: false,
+    enumerable: false,
+  });
 
   Object.defineProperty(actionFn, 'id', {
     value: id,

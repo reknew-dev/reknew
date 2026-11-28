@@ -1,7 +1,7 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import type { ServerCacheEntry } from '../../types';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
-import type { ServerLoader } from '../loader-action';
+import { invokeValidatedLoader, type ServerLoader } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
@@ -227,7 +227,9 @@ export async function handlePublicLoader(
   const compute = async () => {
     let rawData: unknown;
     try {
-      rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
+      rawData = await runWithRequestContext(ctx, () =>
+        invokeValidatedLoader(loader, validatedArgs),
+      );
     } catch (err) {
       if (isControlEnvelope(err)) {
         rawData = err;

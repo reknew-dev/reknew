@@ -1028,16 +1028,16 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             }
             if (foundLoader) {
               const targetLoader = foundLoader;
-              const wrappedLoader = Object.assign(
+              const wrappedLoader = Object.defineProperties(
                 (args?: unknown) => targetLoader(args),
-                targetLoader,
-                {
-                  argsSource: hoisted.argsSource,
-                  literalArgs: hoisted.literalArgs,
-                  paramKeyMap: hoisted.paramKeyMap,
-                  searchParamKeyMap: hoisted.searchParamKeyMap,
-                },
+                Object.getOwnPropertyDescriptors(targetLoader),
               ) as AnyServerLoader;
+              Object.assign(wrappedLoader, {
+                argsSource: hoisted.argsSource,
+                literalArgs: hoisted.literalArgs,
+                paramKeyMap: hoisted.paramKeyMap,
+                searchParamKeyMap: hoisted.searchParamKeyMap,
+              });
               routeLoaders.push(wrappedLoader);
             }
           }

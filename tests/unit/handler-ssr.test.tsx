@@ -7,6 +7,51 @@ import { createTag, redirect, serverLoader } from '../../packages/reknew/src/ser
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { RouteManifest } from '../../packages/reknew/src/types';
 
+let ssrPubTransformParseCount = 0;
+let ssrPrivTransformParseCount = 0;
+
+const ssrPubTransformLoader = serverLoader<{ id: number }, { pubId: number }, { id: string }>(
+  async (args) => ({ pubId: args.id }),
+  {
+    id: 'ssrPubTransformLoader',
+    scope: 'public',
+    schema: {
+      parse: (raw: unknown): { id: number } => {
+        ssrPubTransformParseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id');
+        }
+        return { id: Number(obj.id) };
+      },
+    },
+  },
+);
+
+const ssrPrivTransformLoader = serverLoader<{ id: number }, { privId: number }, { id: string }>(
+  async (args) => ({ privId: args.id }),
+  {
+    id: 'ssrPrivTransformLoader',
+    scope: 'private',
+    schema: {
+      parse: (raw: unknown): { id: number } => {
+        ssrPrivTransformParseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id');
+        }
+        return { id: Number(obj.id) };
+      },
+    },
+  },
+);
+
+function TransformSsrPage() {
+  const pubData = ssrPubTransformLoader.read({ id: '99' });
+  const privData = ssrPrivTransformLoader.read({ id: '55' });
+  return <div>{`PUB:${pubData.pubId}|PRIV:${privData.privId}`}</div>;
+}
+
 function PageComponent({ params }: { params: { slug?: string } }) {
   return (
     <main>
@@ -640,5 +685,53 @@ describe('handleSsr streaming SSR handler', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('invokes transforming schema.parse exactly once in SSR for public and private loaders', async () => {
+    ssrPubTransformParseCount = 0;
+    ssrPrivTransformParseCount = 0;
+
+    const wrappedPub = Object.defineProperties(
+      (a: unknown) => ssrPubTransformLoader(a as { id: string }),
+      Object.getOwnPropertyDescriptors(ssrPubTransformLoader),
+    ) as unknown as typeof ssrPubTransformLoader;
+    Object.assign(wrappedPub, { argsSource: 'literal' as const, literalArgs: { id: '99' } });
+    const wrappedPriv = Object.defineProperties(
+      (a: unknown) => ssrPrivTransformLoader(a as { id: string }),
+      Object.getOwnPropertyDescriptors(ssrPrivTransformLoader),
+    ) as unknown as typeof ssrPrivTransformLoader;
+    Object.assign(wrappedPriv, { argsSource: 'literal' as const, literalArgs: { id: '55' } });
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'transform-ssr',
+          pattern: '/transform-ssr',
+          component: TransformSsrPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [wrappedPub, wrappedPriv],
+        },
+      ],
+      match: (pathname: string) =>
+        pathname === '/transform-ssr'
+          ? {
+              id: 'transform-ssr',
+              pattern: '/transform-ssr',
+              params: {},
+              component: TransformSsrPage as React.ComponentType<Record<string, unknown>>,
+              loaders: [wrappedPub, wrappedPriv],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/transform-ssr'), {
+      manifest,
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('PUB:99|PRIV:55');
+    expect(ssrPubTransformParseCount).toBe(1);
+    expect(ssrPrivTransformParseCount).toBe(1);
   });
 });
