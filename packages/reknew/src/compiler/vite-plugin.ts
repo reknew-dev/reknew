@@ -727,8 +727,13 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             ? { ...fileConfig.images, ...options.images }
             : undefined;
       }
-      if (resolvedImages) {
-        configureImages(resolvedImages);
+      if (typeof resolvedImages?.loader === 'function') {
+        console.warn(
+          '[reknew] Custom images.loader in reknew.config cannot be serialized to the client bundle; pass loader directly to <Image> or call configureImages() in shared code to keep SSR and client URLs consistent.',
+        );
+      }
+      if (resolvedImages?.breakpoints) {
+        configureImages({ breakpoints: resolvedImages.breakpoints });
       }
     },
     buildStart() {
@@ -1305,10 +1310,16 @@ bootstrap();
   }`);
         }
 
-        return `import { getAllServerLoaders, getAllServerActions } from 'reknew/server';
+        const hasBreakpoints = Boolean(resolvedImages?.breakpoints);
+        const imageImportLine = hasBreakpoints ? "import { configureImages } from 'reknew';\n" : '';
+        const imageSetupLine = hasBreakpoints
+          ? `configureImages({ breakpoints: ${JSON.stringify(resolvedImages?.breakpoints)} });\n\n`
+          : '';
+
+        return `${imageImportLine}import { getAllServerLoaders, getAllServerActions } from 'reknew/server';
 ${staticImports.join('\n')}
 
-const allRegisteredLoaders = getAllServerLoaders();
+${imageSetupLine}const allRegisteredLoaders = getAllServerLoaders();
 
 function resolveServerLoader(loaderId, mod, loaderName, meta) {
   const target = (loaderId && allRegisteredLoaders.get(loaderId)) || (mod && mod[loaderName]);

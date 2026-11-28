@@ -163,4 +163,25 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(clientEntryCode).toContain('notFoundComponent: manifest.notFound');
     expect(clientEntryCode).toContain('errorComponent: manifest.error');
   });
+
+  it('injects configureImages({ breakpoints }) symmetrically into client-entry and server-manifest', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(appDir, 'page.tsx'), 'export default function HomePage() {}');
+
+    const plugin = reknew({ images: { breakpoints: [320, 640] } });
+    const configResolved = plugin.configResolved as (config: { root: string }) => void;
+    configResolved({ root: tempDir });
+
+    const buildStart = plugin.buildStart as () => void;
+    buildStart();
+
+    const load = plugin.load as (id: string) => string | null;
+    const clientEntryCode = load('\0virtual:reknew/client-entry') ?? '';
+    const serverManifestCode = load('\0virtual:reknew/server-manifest') ?? '';
+
+    expect(clientEntryCode).toContain('configureImages({ breakpoints: [320,640] })');
+    expect(serverManifestCode).toContain("import { configureImages } from 'reknew';");
+    expect(serverManifestCode).toContain('configureImages({ breakpoints: [320,640] })');
+  });
 });
