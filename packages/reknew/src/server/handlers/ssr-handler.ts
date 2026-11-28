@@ -27,7 +27,11 @@ import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { getServerLoaderById, invokeValidatedLoader } from '../loader-action';
 import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
-import { createRequestContext, runWithRequestContext } from '../request-context';
+import {
+  createRequestContext,
+  mergeContextResponseHeaders,
+  runWithRequestContext,
+} from '../request-context';
 import {
   createCspHeader,
   generateCspNonce,
@@ -1091,6 +1095,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         },
       });
 
+      mergeContextResponseHeaders(headers, requestContext);
+
       return new Response(shellStream, {
         status: 200,
         headers,
@@ -1244,11 +1250,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const headPrivDuration = performance.now() - headPrivStart;
 
             if (isRedirectEnvelope(result)) {
+              const redirectHeaders = new Headers({ Location: result.location });
+              mergeContextResponseHeaders(redirectHeaders, requestContext);
               return new Response(null, {
                 status: result.status ?? 302,
-                headers: {
-                  Location: result.location,
-                },
+                headers: redirectHeaders,
               });
             }
 
@@ -1389,11 +1395,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
           } else if (task.scope === 'private') {
             if (isRedirectEnvelope(task.result)) {
+              const redirectHeaders = new Headers({ Location: task.result.location });
+              mergeContextResponseHeaders(redirectHeaders, requestContext);
               return new Response(null, {
                 status: task.result.status ?? 302,
-                headers: {
-                  Location: task.result.location,
-                },
+                headers: redirectHeaders,
               });
             }
             if (isNotFoundEnvelope(task.result)) {
@@ -1724,6 +1730,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       headers.set('Content-Type', 'text/html; charset=utf-8');
       headers.set('Content-Security-Policy', csp);
       headers.set('Cache-Control', PERSONALIZED_HTML_CACHE_CONTROL);
+      if (!loaderClassification.isPurePublic) {
+        mergeContextResponseHeaders(headers, requestContext);
+      }
 
       if (request.method === 'HEAD') {
         streamCancelled = true;
@@ -1838,11 +1847,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       });
     } catch (error: unknown) {
       if (isRedirectEnvelope(error)) {
+        const redirectHeaders = new Headers({ Location: error.location });
+        mergeContextResponseHeaders(redirectHeaders, requestContext);
         return new Response(null, {
           status: error.status ?? 302,
-          headers: {
-            Location: error.location,
-          },
+          headers: redirectHeaders,
         });
       }
 

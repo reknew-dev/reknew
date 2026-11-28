@@ -1639,4 +1639,51 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     expect(actionParseCount).toBe(1);
     expect(loaderParseCount).toBe(1);
   });
+
+  it('propagates RequestContext setCookie and setResponseHeader into handleAction HTTP response', async () => {
+    const appendSpy = vi.spyOn(Headers.prototype, 'append');
+    try {
+      const loginAction = serverAction(
+        async () => {
+          const ctx = getRequestContext();
+          ctx?.setCookie?.('sid', 'tok123', {
+            httpOnly: true,
+            secure: true,
+            sameSite: 'Lax',
+          });
+          ctx?.setResponseHeader?.('X-Custom', '1');
+          return { loggedIn: true };
+        },
+        { id: 'loginCookieAction' },
+      );
+
+      const res = await handleAction(
+        new Request('https://example.com/_reknew/action/loginCookieAction', {
+          method: 'POST',
+          headers: {
+            'X-Reknew-Request': '1',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ args: {}, activeLoaders: [] }),
+        }),
+        { actions: { loginCookieAction: loginAction } },
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('x-custom')).toBe('1');
+      const setCookies = res.headers.getSetCookie();
+      if (setCookies.length > 0) {
+        expect(setCookies.some((c) => c.includes('sid=tok123') && c.includes('HttpOnly'))).toBe(
+          true,
+        );
+      } else {
+        expect(appendSpy).toHaveBeenCalledWith(
+          'Set-Cookie',
+          expect.stringMatching(/sid=tok123.*HttpOnly/),
+        );
+      }
+    } finally {
+      appendSpy.mockRestore();
+    }
+  });
 });

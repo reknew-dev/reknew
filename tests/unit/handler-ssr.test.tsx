@@ -3,7 +3,12 @@ import { Suspense } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
-import { createTag, redirect, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import {
+  createTag,
+  getRequestContext,
+  redirect,
+  serverLoader,
+} from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { RouteManifest } from '../../packages/reknew/src/types';
 
@@ -50,6 +55,19 @@ function TransformSsrPage() {
   const pubData = ssrPubTransformLoader.read({ id: '99' });
   const privData = ssrPrivTransformLoader.read({ id: '55' });
   return <div>{`PUB:${pubData.pubId}|PRIV:${privData.privId}`}</div>;
+}
+
+const ssrCookiePrivLoader = serverLoader(
+  async () => {
+    getRequestContext()?.setCookie?.('ssr_sid', 'val456', { httpOnly: true });
+    return { ok: true };
+  },
+  { id: 'ssrCookiePrivLoader', scope: 'private' },
+);
+
+function SsrCookiePage() {
+  const data = ssrCookiePrivLoader.read({});
+  return <div>{data.ok ? 'CookieSet' : 'No'}</div>;
 }
 
 function PageComponent({ params }: { params: { slug?: string } }) {
@@ -733,5 +751,51 @@ describe('handleSsr streaming SSR handler', () => {
     expect(html).toContain('PUB:99|PRIV:55');
     expect(ssrPubTransformParseCount).toBe(1);
     expect(ssrPrivTransformParseCount).toBe(1);
+  });
+
+  it('propagates RequestContext setCookie headers into DYNAMIC SSR response', async () => {
+    const appendSpy = vi.spyOn(Headers.prototype, 'append');
+    try {
+      const manifest: RouteManifest = {
+        routes: [
+          {
+            id: 'ssr-cookie',
+            pattern: '/ssr-cookie',
+            component: SsrCookiePage as React.ComponentType<Record<string, unknown>>,
+            loaders: [ssrCookiePrivLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/ssr-cookie'
+            ? {
+                id: 'ssr-cookie',
+                pattern: '/ssr-cookie',
+                params: {},
+                component: SsrCookiePage as React.ComponentType<Record<string, unknown>>,
+                loaders: [ssrCookiePrivLoader],
+              }
+            : null,
+      };
+
+      const res = await handleSsr(new Request('https://example.com/ssr-cookie'), {
+        manifest,
+        shellCache: 'off',
+      });
+
+      expect(res.status).toBe(200);
+      const setCookies = res.headers.getSetCookie();
+      if (setCookies.length > 0) {
+        expect(setCookies.some((c) => c.includes('ssr_sid=val456') && c.includes('HttpOnly'))).toBe(
+          true,
+        );
+      } else {
+        expect(appendSpy).toHaveBeenCalledWith(
+          'Set-Cookie',
+          expect.stringMatching(/ssr_sid=val456.*HttpOnly/),
+        );
+      }
+    } finally {
+      appendSpy.mockRestore();
+    }
   });
 });

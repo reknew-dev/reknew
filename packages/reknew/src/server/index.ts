@@ -74,6 +74,7 @@ export {
   type RequestContextData,
   type RequestContextOptions,
   runWithRequestContext,
+  type SetCookieOptions,
 } from './request-context';
 export {
   createRevisionToken,

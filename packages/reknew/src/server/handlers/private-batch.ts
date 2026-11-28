@@ -3,6 +3,7 @@ import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader } from '../loader-action';
 import {
   createRequestContext,
+  mergeContextResponseHeaders,
   type RequestContextOptions,
   runWithRequestContext,
 } from '../request-context';
@@ -164,6 +165,7 @@ export async function handlePrivateBatch(
   if (isReloadRequired) {
     headers.set('X-Reload-Required', 'true');
   }
+  mergeContextResponseHeaders(headers, ctx);
 
   const userScope = options.userScope ?? 'guest';
   const responseBody = JSON.stringify({
