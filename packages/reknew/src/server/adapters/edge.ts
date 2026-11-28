@@ -200,81 +200,94 @@ export function createRequestHandler(
   const getHeaders = options.getHeaders ?? ((req: Request) => req.headers);
 
   return async (request: Request): Promise<Response> => {
-    const loaders = mergeRegistries(
-      options.loaders,
-      getAllServerLoaders() as Map<string, AnyServerLoader>,
-    );
-    const actions = mergeRegistries(
-      options.actions,
-      getAllServerActions() as Map<string, AnyServerAction>,
-    );
+    try {
+      const loaders = mergeRegistries(
+        options.loaders,
+        getAllServerLoaders() as Map<string, AnyServerLoader>,
+      );
+      const actions = mergeRegistries(
+        options.actions,
+        getAllServerActions() as Map<string, AnyServerAction>,
+      );
 
-    const url = new URL(request.url);
-    const isRpcPath =
-      url.pathname.startsWith('/_reknew/loader/') ||
-      url.pathname === '/_reknew/private-batch' ||
-      url.pathname.startsWith('/_reknew/action/');
+      const url = new URL(request.url);
+      const isRpcPath =
+        url.pathname.startsWith('/_reknew/loader/') ||
+        url.pathname === '/_reknew/private-batch' ||
+        url.pathname.startsWith('/_reknew/action/');
 
-    if (isRpcPath) {
-      const cookies = getCookies(request);
-      const headers = getHeaders(request);
-      const sessionUser = options.getSessionUser
-        ? await options.getSessionUser(request)
-        : undefined;
-      const userScope = await deriveUserScope({
-        request,
-        resolveUserScope: options.resolveUserScope,
-        sessionUser,
-        userScopeSecret: options.secrets?.[0],
-      });
-      const contextInit: RequestContextOptions = {
-        cookies,
-        headers,
-        sessionUser,
-      };
+      if (isRpcPath) {
+        const isPublicLoaderPath = url.pathname.startsWith('/_reknew/loader/');
+        const cookies = isPublicLoaderPath ? {} : getCookies(request);
+        const headers = getHeaders(request);
+        const sessionUser =
+          !isPublicLoaderPath && options.getSessionUser
+            ? await options.getSessionUser(request)
+            : undefined;
+        const userScope = isPublicLoaderPath
+          ? undefined
+          : await deriveUserScope({
+              request,
+              resolveUserScope: options.resolveUserScope,
+              sessionUser,
+              userScopeSecret: options.secrets?.[0],
+            });
+        const contextInit: RequestContextOptions = {
+          cookies,
+          headers,
+          sessionUser,
+        };
 
-      const rpcResponse = await handleRpcRequest(request, {
-        loaders,
-        actions,
+        const rpcResponse = await handleRpcRequest(request, {
+          loaders,
+          actions,
+          buildId: options.buildId,
+          userScope,
+          memoryCache: effectiveMemoryCache,
+          contextInit,
+          secrets: options.secrets,
+          preventCrossSite: options.preventCrossSite,
+          requireReknewRequest: options.requireReknewRequest,
+          maxBodyBytes: options.maxBodyBytes,
+          resolvePostActionContext: options.resolvePostActionContext,
+          debug: options.debug,
+          onLog: options.onLog,
+        });
+
+        if (rpcResponse) {
+          return rpcResponse;
+        }
+      }
+
+      return await handleSsr(request, {
+        manifest: options.manifest,
+        bootstrapModules,
+        stylesheets,
         buildId: options.buildId,
-        userScope,
-        memoryCache: effectiveMemoryCache,
-        contextInit,
-        secrets: options.secrets,
-        preventCrossSite: options.preventCrossSite,
-        requireReknewRequest: options.requireReknewRequest,
-        maxBodyBytes: options.maxBodyBytes,
-        resolvePostActionContext: options.resolvePostActionContext,
+        lang: options.lang,
+        rootId: options.rootId,
+        cspTemplate: options.cspTemplate,
+        getCookies,
+        getHeaders,
+        getSessionUser: options.getSessionUser,
+        resolveUserScope: options.resolveUserScope,
+        userScopeSecret: options.secrets?.[0],
+        serverMemoryCache: effectiveMemoryCache,
+        shellCache: options.shellCache,
+        shellTimeoutMs: options.shellTimeoutMs,
+        cacheQueryAllowlist: options.cacheQueryAllowlist,
+        cacheQueryIgnore: options.cacheQueryIgnore,
         debug: options.debug,
         onLog: options.onLog,
       });
-
-      if (rpcResponse) {
-        return rpcResponse;
-      }
+    } catch {
+      return new Response('Internal Server Error', {
+        status: 500,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+        },
+      });
     }
-
-    return handleSsr(request, {
-      manifest: options.manifest,
-      bootstrapModules,
-      stylesheets,
-      buildId: options.buildId,
-      lang: options.lang,
-      rootId: options.rootId,
-      cspTemplate: options.cspTemplate,
-      getCookies,
-      getHeaders,
-      getSessionUser: options.getSessionUser,
-      resolveUserScope: options.resolveUserScope,
-      userScopeSecret: options.secrets?.[0],
-      serverMemoryCache: effectiveMemoryCache,
-      shellCache: options.shellCache,
-      shellTimeoutMs: options.shellTimeoutMs,
-      cacheQueryAllowlist: options.cacheQueryAllowlist,
-      cacheQueryIgnore: options.cacheQueryIgnore,
-      debug: options.debug,
-      onLog: options.onLog,
-    });
   };
 }
 

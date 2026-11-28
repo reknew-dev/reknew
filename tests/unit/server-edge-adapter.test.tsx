@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createEdgeHandler,
   resolveBootstrapAssets,
@@ -301,5 +301,40 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     expect(actionRes.status).toBe(200);
     const actionPayload = (await actionRes.json()) as { userScope?: string };
     expect(actionPayload.userScope).toBe(ssrPayload.userScope);
+  });
+
+  it('skips getSessionUser on public loader RPC and catches unhandled handler exceptions with 500', async () => {
+    const getSessionUser = vi.fn(() => ({ id: 'u1' }));
+    const crashingAction = serverAction(
+      async () => {
+        throw new Error('Unhandled action crash');
+      },
+      { id: 'edgeCrashingAction' },
+    );
+
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [],
+        match: () => {
+          throw new Error('Unhandled manifest crash');
+        },
+      },
+      loaders: { edgeGreetingLoader },
+      actions: { edgeCrashingAction: crashingAction },
+      getSessionUser,
+      secrets: ['edge-secret'],
+    });
+
+    const pubRes = await handler.fetch(
+      new Request(
+        `https://edge.example.com/_reknew/loader/edgeGreetingLoader?args=${encodeURIComponent('{}')}`,
+      ),
+    );
+    expect(pubRes.status).toBe(200);
+    expect(getSessionUser).toHaveBeenCalledTimes(0);
+
+    const errRes = await handler.fetch(new Request('https://edge.example.com/boom'));
+    expect(errRes.status).toBe(500);
+    expect(await errRes.text()).toBe('Internal Server Error');
   });
 });

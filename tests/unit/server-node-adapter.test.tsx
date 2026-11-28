@@ -260,4 +260,55 @@ describe('Node.js production HTTP and static asset adapter', () => {
       });
     }
   });
+
+  it('returns 404 immediately for dotfiles like /.vite/manifest.json and /.env even with a catch-all SSR route', async () => {
+    const catchAllHandler = createNodeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'catch-all',
+            pattern: '.*',
+            component: () => React.createElement('div', null, 'Catch-All SSR'),
+            loaders: [],
+          },
+        ],
+        match: () => ({
+          id: 'catch-all',
+          pattern: '.*',
+          params: {},
+          component: () => React.createElement('div', null, 'Catch-All SSR'),
+          loaders: [],
+        }),
+      },
+      loaders: {},
+      actions: {},
+      clientDistDir,
+      secrets: ['node-catchall-secret'],
+    });
+
+    const catchAllServer = createServer((req, res) => {
+      void catchAllHandler(req, res);
+    });
+
+    const catchAllPort = await new Promise<number>((resolve) => {
+      catchAllServer.listen(0, '127.0.0.1', () => {
+        const addr = catchAllServer.address();
+        resolve(addr && typeof addr === 'object' ? addr.port : 0);
+      });
+    });
+
+    try {
+      const viteRes = await sendHttpRequest(catchAllPort, '/.vite/manifest.json');
+      expect(viteRes.statusCode).toBe(404);
+      expect(viteRes.body).not.toContain('Catch-All SSR');
+
+      const envRes = await sendHttpRequest(catchAllPort, '/.env');
+      expect(envRes.statusCode).toBe(404);
+      expect(envRes.body).not.toContain('Catch-All SSR');
+    } finally {
+      await new Promise<void>((resolve) => {
+        catchAllServer.close(() => resolve());
+      });
+    }
+  });
 });

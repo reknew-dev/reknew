@@ -97,14 +97,31 @@ function nodeRequestToWebRequest(req: IncomingMessage, trustProxy: boolean): Req
 
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
+      let settled = false;
       req.on('data', (chunk: Buffer | string) => {
+        if (settled) return;
         const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : new Uint8Array(chunk);
         controller.enqueue(bytes);
       });
       req.on('end', () => {
+        if (settled) return;
+        settled = true;
         controller.close();
       });
+      req.on('aborted', () => {
+        if (settled) return;
+        settled = true;
+        controller.error(new Error('Request aborted'));
+      });
+      req.on('close', () => {
+        if (!settled && !req.complete) {
+          settled = true;
+          controller.error(new Error('Request closed prematurely'));
+        }
+      });
       req.on('error', (err) => {
+        if (settled) return;
+        settled = true;
         controller.error(err);
       });
     },
@@ -215,7 +232,9 @@ function tryServeStaticAsset(
       .filter(Boolean)
       .some((seg) => seg.startsWith('.') && seg !== '.well-known')
   ) {
-    return false;
+    res.statusCode = 404;
+    res.end('Not Found');
+    return true;
   }
 
   const relativeUrlPath = decodedPath.replace(/^\/+/, '');
