@@ -1217,6 +1217,8 @@ ${imageSetup}async function bootstrap() {
     element: React.createElement(RouterRoot, {
       manifest,
       initialPath: window.location.pathname + window.location.search,
+      notFoundComponent: manifest.notFound,
+      errorComponent: manifest.error,
     }),
   });
 }
@@ -1231,6 +1233,9 @@ bootstrap();
         const routes = currentManifest?.routes ?? [];
 
         const uniqueFiles = new Set<string>();
+        if (currentManifest?.rootLayoutFile) uniqueFiles.add(currentManifest.rootLayoutFile);
+        if (currentManifest?.rootNotFoundFile) uniqueFiles.add(currentManifest.rootNotFoundFile);
+        if (currentManifest?.rootErrorFile) uniqueFiles.add(currentManifest.rootErrorFile);
         for (const route of routes) {
           if (route.pageFile) uniqueFiles.add(route.pageFile);
           for (const lf of route.layoutFiles) {
@@ -1371,6 +1376,9 @@ function match(pathname) {
 export const manifest = {
   routes,
   match,
+  rootLayout: ${currentManifest?.rootLayoutFile ? `${fileVarMap.get(currentManifest.rootLayoutFile) ?? 'undefined'}?.default` : 'undefined'},
+  notFound: ${currentManifest?.rootNotFoundFile ? `${fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined'}?.default` : 'undefined'},
+  error: ${currentManifest?.rootErrorFile ? `${fileVarMap.get(currentManifest.rootErrorFile) ?? 'undefined'}?.default` : 'undefined'},
 };
 
 export function getLoaders() {
@@ -1395,6 +1403,9 @@ export default {
         const routes = currentManifest?.routes ?? [];
 
         const uniqueFiles = new Set<string>();
+        if (currentManifest?.rootLayoutFile) uniqueFiles.add(currentManifest.rootLayoutFile);
+        if (currentManifest?.rootNotFoundFile) uniqueFiles.add(currentManifest.rootNotFoundFile);
+        if (currentManifest?.rootErrorFile) uniqueFiles.add(currentManifest.rootErrorFile);
         for (const route of routes) {
           if (route.pageFile) uniqueFiles.add(route.pageFile);
           for (const lf of route.layoutFiles) {
@@ -1581,6 +1592,9 @@ function match(pathname) {
 export default {
   routes,
   match,
+  rootLayout: ${currentManifest?.rootLayoutFile ? (fileVarMap.get(currentManifest.rootLayoutFile) ?? 'undefined') : 'undefined'},
+  notFound: ${currentManifest?.rootNotFoundFile ? (fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined') : 'undefined'},
+  error: ${currentManifest?.rootErrorFile ? (fileVarMap.get(currentManifest.rootErrorFile) ?? 'undefined') : 'undefined'},
 };
 `;
       }

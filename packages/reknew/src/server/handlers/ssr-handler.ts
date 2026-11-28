@@ -402,6 +402,72 @@ async function resolvePublicLoaderEntry(
   });
 }
 
+async function renderNotFoundHtmlResponse(
+  options: SsrHandlerOptions,
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found component
+  notFoundComp: React.ComponentType<any> | undefined,
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
+  layouts: Array<React.ComponentType<any> | undefined>,
+): Promise<Response> {
+  if (!notFoundComp) {
+    return new Response('Not Found', {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+      },
+    });
+  }
+
+  const nonce = generateCspNonce();
+  const csp = createCspHeader(nonce, options.cspTemplate);
+  const cache = createDataCache({ disableGc: true });
+  let element: React.ReactElement = React.createElement(notFoundComp);
+  for (let i = layouts.length - 1; i >= 0; i--) {
+    const Layout = layouts[i];
+    if (Layout) {
+      element = React.createElement(Layout, null, element);
+    }
+  }
+  const tree = React.createElement(DataCacheProvider, { cache }, element);
+  const reactStream = await renderToReadableStream(tree, {
+    bootstrapModules: options.bootstrapModules,
+    nonce,
+  });
+  await reactStream.allReady;
+
+  const reader = reactStream.getReader();
+  const decoder = new TextDecoder();
+  let reactHtml = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    if (value) {
+      reactHtml += decoder.decode(value, { stream: true });
+    }
+  }
+  reactHtml += decoder.decode();
+
+  const earlyHeadHtml = generateEarlyHeadHtml({
+    nonce,
+    headHtml: '',
+    stylesheets: options.stylesheets,
+    lang: options.lang,
+    rootId: options.rootId,
+  });
+  const html = `${earlyHeadHtml}${reactHtml}</div>\n</body>\n</html>`;
+
+  return new Response(html, {
+    status: 404,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store',
+      'Content-Security-Policy': csp,
+    },
+  });
+}
+
 /**
  * Handles streaming SSR request with early head flush and data cache injection.
  */
@@ -420,12 +486,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   const matchedRoute = options.manifest.match(url.pathname);
 
   if (!matchedRoute) {
-    return new Response('Not Found', {
-      status: 404,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-      },
-    });
+    return renderNotFoundHtmlResponse(options, options.manifest.notFound, [
+      options.manifest.rootLayout,
+    ]);
   }
 
   const shellCacheMode = options.shellCache ?? 'all';
@@ -616,12 +679,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             if (isNotFoundEnvelope(entry)) {
-              return new Response('Not Found', {
-                status: 404,
-                headers: {
-                  'Content-Type': 'text/plain; charset=utf-8',
-                },
-              });
+              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+              const layouts =
+                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
             }
 
             headLoaderData = entry.data;
@@ -665,12 +726,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             });
           }
           if (isNotFoundEnvelope(err)) {
-            return new Response('Not Found', {
-              status: 404,
-              headers: {
-                'Content-Type': 'text/plain; charset=utf-8',
-              },
-            });
+            const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+            const layouts =
+              matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+            return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
           }
           throw err;
         }
@@ -708,12 +767,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         }
 
         if (isNotFoundEnvelope(item.entry)) {
-          return new Response('Not Found', {
-            status: 404,
-            headers: {
-              'Content-Type': 'text/plain; charset=utf-8',
-            },
-          });
+          const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+          const layouts =
+            matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+          return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
         }
       }
 
@@ -1221,12 +1278,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             if (isNotFoundEnvelope(entry)) {
-              return new Response('Not Found', {
-                status: 404,
-                headers: {
-                  'Content-Type': 'text/plain; charset=utf-8',
-                },
-              });
+              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+              const layouts =
+                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
             }
 
             headLoaderData = entry.data;
@@ -1269,12 +1324,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             if (isNotFoundEnvelope(result)) {
-              return new Response('Not Found', {
-                status: 404,
-                headers: {
-                  'Content-Type': 'text/plain; charset=utf-8',
-                },
-              });
+              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+              const layouts =
+                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
             }
 
             const normalizedHeadData = normalizeLoaderData(result);
@@ -1396,12 +1449,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               });
             }
             if (isNotFoundEnvelope(task.entry)) {
-              return new Response('Not Found', {
-                status: 404,
-                headers: {
-                  'Content-Type': 'text/plain; charset=utf-8',
-                },
-              });
+              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+              const layouts =
+                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
             }
           } else if (task.scope === 'private') {
             if (isRedirectEnvelope(task.result)) {
@@ -1413,12 +1464,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               });
             }
             if (isNotFoundEnvelope(task.result)) {
-              return new Response('Not Found', {
-                status: 404,
-                headers: {
-                  'Content-Type': 'text/plain; charset=utf-8',
-                },
-              });
+              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+              const layouts =
+                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
             }
           }
         }
@@ -1912,12 +1961,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       }
 
       if (isNotFoundEnvelope(error)) {
-        return new Response('Not Found', {
-          status: 404,
-          headers: {
-            'Content-Type': 'text/plain; charset=utf-8',
-          },
-        });
+        const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+        const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+        return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
       }
 
       throw error;
