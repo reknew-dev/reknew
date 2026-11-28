@@ -1401,4 +1401,20 @@ describe('DataCache core store', () => {
     expect(snapshot.data).toEqual({ title: 'Stable UI' });
     unsub();
   });
+
+  it('invalidates parameterized entries via bare colon-containing loaderId in applyActionSuccess', async () => {
+    vi.useRealTimers();
+    const fetcher = vi.fn().mockResolvedValue({ status: 200, data: { id: '1', fresh: true } });
+    const c = createDataCache({ fetcher });
+    const key = 'ns:posts:{"id":"1"}';
+    c.setEntryData(key, { id: '1', fresh: false }, { scope: 'public', staleTime: 60_000 });
+    const unsub = c.subscribeKey(key, () => {});
+
+    c.applyActionSuccess({}, [], undefined, true, undefined, ['ns:posts']);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(c.getSnapshot(key).data).toEqual({ id: '1', fresh: true });
+    unsub();
+  });
 });

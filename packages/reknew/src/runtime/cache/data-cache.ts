@@ -17,7 +17,7 @@ export type { DataCache } from '../../types';
 
 import { checkReloadRequiredHeader, getClientBuildId } from '../version-skew';
 import { createBatchScheduler } from './batch-scheduler';
-import { canonicalJson, parseCacheKey } from './canonical-json';
+import { canonicalJson, isFullCacheKey, parseCacheKey } from './canonical-json';
 
 function createFulfilledThenable<T>(value: T): Promise<T> {
   const promise = Promise.resolve(value) as Promise<T> & {
@@ -856,7 +856,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       for (const k of ephemeralControlEnvelopes.keys()) {
         if (
           invalidatedKeys.some(
-            (invKey) => invKey === k || (!invKey.includes(':') && k.startsWith(`${invKey}:`)),
+            (invKey) => invKey === k || (!isFullCacheKey(invKey) && k.startsWith(`${invKey}:`)),
           )
         ) {
           ephemeralControlEnvelopes.delete(k);
@@ -878,7 +878,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         if (
           !updatedLoaders[key] &&
           invalidatedKeys.some(
-            (invKey) => invKey === key || (!invKey.includes(':') && key.startsWith(`${invKey}:`)),
+            (invKey) => invKey === key || (!isFullCacheKey(invKey) && key.startsWith(`${invKey}:`)),
           )
         ) {
           matchedEntryKeys.add(key);
