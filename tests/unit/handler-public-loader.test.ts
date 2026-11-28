@@ -832,4 +832,43 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(controlRes.headers.get('Cache-Control')).toBe('private, no-store');
     expect(controlRes.headers.get('Cache-Tag')).toBeNull();
   });
+
+  it('invokes transforming schema.parse exactly once when TInput differs from TOutput', async () => {
+    let parseCount = 0;
+    const transformSchema = {
+      parse: (raw: unknown): { id: number } => {
+        parseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id');
+        }
+        return { id: Number(obj.id) };
+      },
+    };
+
+    const transformPubLoader = serverLoader(
+      async (args: { id: number }) => ({
+        parsedId: args.id,
+        isNumber: typeof args.id === 'number',
+      }),
+      {
+        id: 'transformPubLoader',
+        scope: 'public',
+        schema: transformSchema,
+        serverStaleTime: 60_000,
+      },
+    );
+
+    const res = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/transformPubLoader?args=${encodeURIComponent(JSON.stringify({ id: '42' }))}`,
+      ),
+      { loaders: { transformPubLoader } },
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { data: { parsedId: number; isNumber: boolean } };
+    expect(json.data).toEqual({ parsedId: 42, isNumber: true });
+    expect(parseCount).toBe(1);
+  });
 });

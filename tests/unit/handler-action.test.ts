@@ -1557,4 +1557,76 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     };
     expect(body.updatedLoaders?.['taglessZeroArgLoader:{}']?.data).toEqual({ count: 2 });
   });
+
+  it('invokes transforming schema.parse exactly once for serverAction and matched loader re-execution', async () => {
+    let actionParseCount = 0;
+    let loaderParseCount = 0;
+
+    const actionTransformSchema = {
+      parse: (raw: unknown): { id: number } => {
+        actionParseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id in action');
+        }
+        return { id: Number(obj.id) };
+      },
+    };
+
+    const loaderTransformSchema = {
+      parse: (raw: unknown): { id: number } => {
+        loaderParseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id in loader');
+        }
+        return { id: Number(obj.id) };
+      },
+    };
+
+    const transformActionLoader = serverLoader(
+      async (args: { id: number }) => ({ loadedId: args.id }),
+      {
+        id: 'transformActionLoader',
+        scope: 'private',
+        schema: loaderTransformSchema,
+      },
+    );
+
+    const transformSaveAction = serverAction(
+      async (args: { id: number }) => ({ savedId: args.id }),
+      {
+        id: 'transformSaveAction',
+        schema: actionTransformSchema,
+      },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/transformSaveAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          args: { id: '7' },
+          activeLoaders: [{ loaderId: 'transformActionLoader', args: { id: '7' } }],
+        }),
+      }),
+      {
+        actions: { transformSaveAction },
+        loaders: { transformActionLoader },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      actionResult: { savedId: number };
+      updatedLoaders?: Record<string, { data: { loadedId: number } }>;
+    };
+    expect(body.actionResult).toEqual({ savedId: 7 });
+    expect(body.updatedLoaders?.['transformActionLoader:{"id":7}']?.data).toEqual({ loadedId: 7 });
+    expect(actionParseCount).toBe(1);
+    expect(loaderParseCount).toBe(1);
+  });
 });
