@@ -1400,7 +1400,12 @@ export default function Page() {
 
       const middlewares: Array<
         (
-          req: { url?: string; method?: string; headers: Record<string, string>; on?: unknown },
+          req: {
+            url?: string;
+            method?: string;
+            headers: Record<string, string>;
+            [Symbol.asyncIterator]?: () => AsyncIterator<Buffer>;
+          },
           res: {
             statusCode: number;
             statusMessage: string;
