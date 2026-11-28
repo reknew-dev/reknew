@@ -1169,6 +1169,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         return '\0virtual:reknew/routes';
       }
       if (source === 'virtual:reknew/server-manifest') {
+        if (!resolveOptions?.ssr) {
+          throw new Error(
+            `[reknew] "virtual:reknew/server-manifest" is a server-only virtual module and cannot be imported in client code (imported by ${importer ?? 'unknown'}).`,
+          );
+        }
         return '\0virtual:reknew/server-manifest';
       }
       const isSsr = resolveOptions?.ssr ?? false;
