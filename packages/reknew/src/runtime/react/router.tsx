@@ -255,6 +255,15 @@ export interface RouterRootProps {
   children?: ReactNode;
 }
 
+function clearManagedHeadTags(): void {
+  if (typeof document === 'undefined' || !document.head) {
+    return;
+  }
+  for (const el of document.head.querySelectorAll('[data-reknew-head="1"]')) {
+    el.remove();
+  }
+}
+
 function syncHeadTags(meta: HeadMetadata): void {
   if (meta.title) {
     document.title = meta.title;
@@ -262,9 +271,7 @@ function syncHeadTags(meta: HeadMetadata): void {
   if (typeof document === 'undefined' || !document.head) {
     return;
   }
-  for (const el of document.head.querySelectorAll('[data-reknew-head="1"]')) {
-    el.remove();
-  }
+  clearManagedHeadTags();
   if (meta.meta) {
     for (const item of meta.meta) {
       if (isUnsafeMetaRefresh(item)) {
@@ -286,6 +293,9 @@ function syncHeadTags(meta: HeadMetadata): void {
       }
       if (nameVal !== undefined || propVal !== undefined) {
         for (const existing of document.head.querySelectorAll('meta')) {
+          if (existing.getAttribute('data-reknew-head') === '1') {
+            continue;
+          }
           if (
             (nameVal !== undefined && existing.getAttribute('name') === nameVal) ||
             (propVal !== undefined && existing.getAttribute('property') === propVal)
@@ -311,6 +321,9 @@ function syncHeadTags(meta: HeadMetadata): void {
       const isCanonical = attrs.some(([k, v]) => k.toLowerCase() === 'rel' && v === 'canonical');
       if (isCanonical) {
         for (const existing of document.head.querySelectorAll('link')) {
+          if (existing.getAttribute('data-reknew-head') === '1') {
+            continue;
+          }
           if (existing.getAttribute('rel') === 'canonical') {
             existing.remove();
           }
@@ -585,7 +598,11 @@ export function RouterRoot({
   const searchParamsKey = searchParams.toString();
 
   useEffect(() => {
-    if (resolvedVersion < 0 || typeof document === 'undefined' || !matched?.head) {
+    if (resolvedVersion < 0 || typeof document === 'undefined') {
+      return;
+    }
+    if (!matched?.head) {
+      clearManagedHeadTags();
       return;
     }
     let cancelled = false;
