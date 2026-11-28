@@ -1680,6 +1680,59 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       }
     }
   });
+
+  it('resets scroll position via window.scrollTo(0, 0) on CSR navigation and skips on same-route navigation', async () => {
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const cache = createDataCache({
+      fetcher: async () => ({ status: 200, data: {} }),
+    });
+    const holder: { navigate?: (to: string) => void } = {};
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        if (pathname === '/users/gemini') {
+          return {
+            id: 'user-detail',
+            pattern: '^/users/gemini$',
+            params: {},
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/" />
+        </DataCacheProvider>,
+      );
+
+      await act(async () => {
+        holder.navigate?.('/users/gemini');
+      });
+
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      scrollToSpy.mockClear();
+
+      await act(async () => {
+        holder.navigate?.('/users/gemini');
+      });
+
+      expect(scrollToSpy).not.toHaveBeenCalled();
+    } finally {
+      scrollToSpy.mockRestore();
+    }
+  });
 });
 
 function SameRouteProbe({
