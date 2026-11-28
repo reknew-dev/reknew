@@ -1733,6 +1733,59 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       scrollToSpy.mockRestore();
     }
   });
+
+  it('releases suspendOnMissing and clears __REKNEW_SHELL__ when CSR navigate starts', async () => {
+    const nextLoader = __createLoaderProxy<Record<string, never>, { ok: boolean }>('nextShellLoader', {
+      scope: 'public',
+      staleTime: 60_000,
+    });
+    const fetcher = vi.fn().mockResolvedValue({ status: 200, data: { ok: true } });
+    const cache = createDataCache({ fetcher, suspendOnMissing: true });
+    window.__REKNEW_SHELL__ = true;
+
+    const holder: { navigate?: (to: string) => void } = {};
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/') {
+          return {
+            path: '/',
+            params: {},
+            loaders: [],
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        if (pathname === '/next') {
+          return {
+            path: '/next',
+            params: {},
+            loaders: [nextLoader],
+            component: () => <div data-testid="next-shell-page">Next</div>,
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot initialPath="/" manifest={manifest} />
+        </DataCacheProvider>,
+      );
+
+      await act(async () => {
+        holder.navigate?.('/next');
+      });
+
+      expect(window.__REKNEW_SHELL__).toBe(false);
+      const data = await cache.fetch(nextLoader, {});
+      expect(data).toEqual({ ok: true });
+      expect(fetcher).toHaveBeenCalledWith('nextShellLoader', {}, expect.anything());
+    } finally {
+      window.__REKNEW_SHELL__ = false;
+    }
+  });
 });
 
 function SameRouteProbe({
