@@ -946,15 +946,10 @@ describe('handleSsr streaming SSR handler', () => {
   });
 
   it('renders manifest.notFound wrapped in manifest.rootLayout as 404 HTML on unmatched routes', async () => {
-    const RootLayout = ({ children }: { children: React.ReactNode }) => (
-      <div data-testid="root-layout">{children}</div>
-    );
-    const RootNotFound = () => <h1 data-testid="custom-404">Custom Root 404</h1>;
-
     const manifest: RouteManifest = {
       routes: [],
-      rootLayout: RootLayout,
-      notFound: RootNotFound,
+      rootLayout: TestRootNotFoundLayout,
+      notFound: TestRootNotFoundView,
       match: () => null,
     };
 
@@ -972,14 +967,10 @@ describe('handleSsr streaming SSR handler', () => {
   });
 
   it('renders matchedRoute.notFound as 404 HTML when a loader returns notFound()', async () => {
-    const missingLoader = serverLoader(
-      async () => notFound(),
-      { scope: 'public', staleTime: 60_000 },
-    );
-    const RouteLayout = ({ children }: { children: React.ReactNode }) => (
-      <section data-testid="route-layout">{children}</section>
-    );
-    const RouteNotFound = () => <p data-testid="route-404">Post Not Found</p>;
+    const missingLoader = serverLoader(async () => notFound(), {
+      scope: 'public',
+      staleTime: 60_000,
+    });
 
     const manifest: RouteManifest = {
       routes: [],
@@ -989,9 +980,9 @@ describe('handleSsr streaming SSR handler', () => {
             id: 'post-detail',
             pattern: '/posts/missing',
             params: {},
-            component: () => <div>Never Rendered</div>,
-            layouts: [RouteLayout],
-            notFound: RouteNotFound,
+            component: TestNeverRenderedPage,
+            layouts: [TestRouteNotFoundLayout],
+            notFound: TestRouteNotFoundView,
             loaders: [missingLoader],
           };
         }
@@ -1012,6 +1003,26 @@ describe('handleSsr streaming SSR handler', () => {
     expect(html).toContain('route-layout');
   });
 });
+
+function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
+  return <div data-testid="root-layout">{children}</div>;
+}
+
+function TestRootNotFoundView() {
+  return <h1 data-testid="custom-404">Custom Root 404</h1>;
+}
+
+function TestRouteNotFoundLayout({ children }: { children: React.ReactNode }) {
+  return <section data-testid="route-layout">{children}</section>;
+}
+
+function TestRouteNotFoundView() {
+  return <p data-testid="route-404">Post Not Found</p>;
+}
+
+function TestNeverRenderedPage() {
+  return <div>Never Rendered</div>;
+}
 
 function HeadRawArgsItemPage({
   loader,
