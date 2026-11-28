@@ -435,7 +435,7 @@ describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
   });
 
   it('records unhoisted public loaders in ssrEvent.loaders with waterfall: unhoisted', async () => {
-    const logs: DebugSsrLogEvent[] = [];
+    const logs: DebugLogEvent[] = [];
     const manifest: RouteManifest = {
       routes: [],
       match(pathname: string) {
