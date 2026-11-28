@@ -433,7 +433,57 @@ describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
       expect(unhoistedEntry?.waterfall).toBe('unhoisted');
     }
   });
+
+  it('records unhoisted public loaders in ssrEvent.loaders with waterfall: unhoisted', async () => {
+    const logs: DebugSsrLogEvent[] = [];
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/unhoisted-public-telemetry') {
+          return {
+            id: 'unhoisted-public-telemetry',
+            pattern: '/unhoisted-public-telemetry',
+            params: {},
+            component: UnhoistedPublicTelemetryPage,
+            loaders: [],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('http://localhost/unhoisted-public-telemetry'), {
+      manifest,
+      debug: true,
+      onLog: (event) => logs.push(event),
+    });
+
+    expect(res.status).toBe(200);
+    await res.text();
+
+    const ssrEvent = logs.find((e) => e.kind === 'ssr');
+    expect(ssrEvent).toBeDefined();
+    if (ssrEvent && ssrEvent.kind === 'ssr') {
+      const unhoistedPub = ssrEvent.loaders?.find(
+        (l) => l.name === 'unhoistedPublicTelemetryLoader',
+      );
+      expect(unhoistedPub).toBeDefined();
+      expect(unhoistedPub?.scope).toBe('public');
+      expect(unhoistedPub?.waterfall).toBe('unhoisted');
+    }
+  });
 });
+
+const unhoistedPublicTelemetryLoader = serverLoader(async () => ({ pub: 'telemetry-ok' }), {
+  id: 'unhoistedPublicTelemetryLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+function UnhoistedPublicTelemetryPage() {
+  const data = unhoistedPublicTelemetryLoader.read({});
+  return <div>{data.pub}</div>;
+}
 
 const asyncHoistedGateLoader = serverLoader(async () => ({ ready: true }), {
   id: 'asyncHoistedGateLoader',
