@@ -15,6 +15,7 @@ import {
   handleRpcRequest,
   handleSsr,
 } from '../server';
+import { deriveUserScope } from '../server/user-scope';
 import type {
   AnyHeadDefinition,
   ReknewConfig,
@@ -870,12 +871,15 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               rpcRoutesLoaded = true;
             }
             const webReq = await nodeRequestToWebRequest(req);
-            const devUserScope = resolvedDev?.resolveUserScope
-              ? await resolvedDev.resolveUserScope(webReq)
-              : undefined;
             const rpcSessionUser = resolvedDev?.getSessionUser
               ? await resolvedDev.getSessionUser(webReq)
               : undefined;
+            const devUserScope = await deriveUserScope({
+              request: webReq,
+              resolveUserScope: resolvedDev?.resolveUserScope,
+              sessionUser: rpcSessionUser,
+              userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
+            });
             const rpcRes = await effectiveHandleRpc(webReq, {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
