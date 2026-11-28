@@ -350,7 +350,7 @@ export async function handleAction(
       if (matchedTasks.length >= 10) {
         break;
       }
-      if (!loader.options.cacheTag) {
+      if (!loader.options.cacheTag && keySet.size === 0) {
         continue;
       }
 

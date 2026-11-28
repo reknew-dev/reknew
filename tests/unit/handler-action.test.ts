@@ -1520,4 +1520,41 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     expect(body.updatedLoaders?.['postCtxProfileLoader:{}']?.data).toEqual({ user: 'alice' });
     expect(body.rev).toBeTruthy();
   });
+
+  it('refetches zero-argument loader without cacheTag when invalidated by bare loader reference and activeLoaders is empty', async () => {
+    let count = 1;
+    const taglessZeroArgLoader = serverLoader(async () => ({ count }), {
+      id: 'taglessZeroArgLoader',
+      scope: 'private',
+    });
+    const incrementAction = serverAction(
+      async () => {
+        count += 1;
+        invalidate(taglessZeroArgLoader);
+        return { ok: true };
+      },
+      { id: 'taglessInvalidateAction' },
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/taglessInvalidateAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {}, activeLoaders: [] }),
+      }),
+      {
+        actions: { taglessInvalidateAction: incrementAction },
+        loaders: { taglessZeroArgLoader },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      updatedLoaders?: Record<string, { data: { count: number } }>;
+    };
+    expect(body.updatedLoaders?.['taglessZeroArgLoader:{}']?.data).toEqual({ count: 2 });
+  });
 });
