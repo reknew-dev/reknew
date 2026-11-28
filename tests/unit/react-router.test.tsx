@@ -1496,6 +1496,124 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       }
     }
   });
+
+  it('preserves multiple og:image meta tags declared on the same route', async () => {
+    const cache = createDataCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/gallery" />,
+          };
+        }
+        if (pathname === '/gallery') {
+          return {
+            id: 'gallery',
+            pattern: '^/gallery$',
+            params: {},
+            component: () => <div data-testid="gallery-page">Gallery</div>,
+            head: createHead(() => ({
+              title: 'Gallery',
+              meta: [
+                { property: 'og:image', content: 'https://example.com/1.png' },
+                { property: 'og:image', content: 'https://example.com/2.png' },
+              ],
+            })),
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/" />
+        </DataCacheProvider>,
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('nav-button'));
+      });
+
+      const ogImages = Array.from(document.head.querySelectorAll('meta[property="og:image"]')).map(
+        (el) => el.getAttribute('content'),
+      );
+      expect(ogImages).toEqual(['https://example.com/1.png', 'https://example.com/2.png']);
+    } finally {
+      for (const el of document.head.querySelectorAll('[data-reknew-head="1"]')) {
+        el.remove();
+      }
+    }
+  });
+
+  it('clears managed head tags when navigating via CSR to a route without head', async () => {
+    const cache = createDataCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <TestNavButton to="/with-head" />,
+          };
+        }
+        if (pathname === '/with-head') {
+          return {
+            id: 'with-head',
+            pattern: '^/with-head$',
+            params: {},
+            component: () => <TestNavButton to="/headless" />,
+            head: createHead(() => ({
+              title: 'With Head',
+              meta: [{ name: 'description', content: 'Has head metadata' }],
+              links: [{ rel: 'canonical', href: 'https://example.com/with-head' }],
+            })),
+          };
+        }
+        if (pathname === '/headless') {
+          return {
+            id: 'headless',
+            pattern: '^/headless$',
+            params: {},
+            component: () => <div data-testid="headless-page">Headless</div>,
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/" />
+        </DataCacheProvider>,
+      );
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('nav-button'));
+      });
+
+      expect(document.head.querySelectorAll('[data-reknew-head="1"]')).toHaveLength(2);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('nav-button'));
+      });
+
+      expect(screen.getByTestId('headless-page').textContent).toBe('Headless');
+      expect(document.head.querySelectorAll('[data-reknew-head="1"]')).toHaveLength(0);
+    } finally {
+      for (const el of document.head.querySelectorAll('[data-reknew-head="1"]')) {
+        el.remove();
+      }
+    }
+  });
 });
 
 function SameRouteProbe({
