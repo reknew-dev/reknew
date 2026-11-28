@@ -107,4 +107,47 @@ describe('Unified RPC Request Dispatcher (handleRpcRequest)', () => {
     expect(typeof json.rev).toBe('string');
     expect(json.rev.length).toBeGreaterThan(0);
   });
+
+  it('forwards maxBodyBytes and resolvePostActionContext to handleAction', async () => {
+    const loginAction = serverAction(async () => ({ ok: true }), {
+      id: 'rpcPostCtxAction',
+    });
+
+    const oversizeRes = await handleRpcRequest(
+      new Request('https://example.com/_reknew/action/rpcPostCtxAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: { payload: 'a'.repeat(120) } }),
+      }),
+      {
+        actions: { rpcPostCtxAction: loginAction },
+        maxBodyBytes: 64,
+      },
+    );
+    expect(oversizeRes?.status).toBe(413);
+
+    const okRes = await handleRpcRequest(
+      new Request('https://example.com/_reknew/action/rpcPostCtxAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: {} }),
+      }),
+      {
+        actions: { rpcPostCtxAction: loginAction },
+        userScope: 'guest',
+        resolvePostActionContext: async () => ({
+          userScope: 'hmac_updated',
+        }),
+      },
+    );
+    expect(okRes?.status).toBe(200);
+    const okJson = (await okRes?.json()) as { userScope?: string };
+    expect(okJson.userScope).toBe('hmac_updated');
+  });
 });
