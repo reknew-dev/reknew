@@ -1387,7 +1387,11 @@ describe('DataCache core store', () => {
     const fetcher = vi.fn().mockRejectedValue(new Error('background network failure'));
     const c = createDataCache({ fetcher });
     const key = 'bgFailLoader:{}';
-    c.setEntryData(key, { title: 'Stable UI' }, { scope: 'public', tags: ['posts'], staleTime: 60_000 });
+    c.setEntryData(
+      key,
+      { title: 'Stable UI' },
+      { scope: 'public', tags: ['posts'], staleTime: 60_000 },
+    );
     const unsub = c.subscribeKey(key, () => {});
 
     await c.invalidate('posts');
