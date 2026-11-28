@@ -1210,6 +1210,9 @@ export interface ManifestRouteEntry extends RouteRecord {
 export interface RouteManifest {
   version: 1;
   routes: ManifestRouteEntry[];
+  rootLayoutFile?: string;
+  rootNotFoundFile?: string;
+  rootErrorFile?: string;
 }
 
 export interface RouteMatchResult {
@@ -1420,9 +1423,18 @@ export function generateRouteManifest(
     });
   }
 
+  const rootLayoutRaw = existsSync(appDir) ? findMatchingFile(appDir, 'layout') : null;
+  const rootNotFoundRaw = existsSync(appDir) ? findMatchingFile(appDir, 'not-found') : null;
+  const rootErrorRaw = existsSync(appDir) ? findMatchingFile(appDir, 'error') : null;
+
   return {
     version: 1,
     routes: manifestRoutes,
+    rootLayoutFile: rootLayoutRaw ? normalizeRelativePath(projectRoot, rootLayoutRaw) : undefined,
+    rootNotFoundFile: rootNotFoundRaw
+      ? normalizeRelativePath(projectRoot, rootNotFoundRaw)
+      : undefined,
+    rootErrorFile: rootErrorRaw ? normalizeRelativePath(projectRoot, rootErrorRaw) : undefined,
   };
 }
 
