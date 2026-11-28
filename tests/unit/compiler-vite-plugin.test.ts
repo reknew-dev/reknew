@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as viteEntry from '../../packages/reknew/src/compiler/index';
 import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
+import { configureImages, getImageConfig } from '../../packages/reknew/src/runtime/react/image';
 import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { allowExpectedError } from '../setup-integrity-gate';
 
@@ -1514,6 +1515,36 @@ export default function Page() {
       };
       expect(rpcPayload.userScope).toBe(ssrPayload.userScope);
     } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('warns and skips asymmetric server-only images.loader in configResolved', () => {
+    const tempDir = join(
+      tmpdir(),
+      `reknew-img-loader-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(join(tempDir, 'app', 'page.tsx'), 'export default function HomePage() {}');
+
+    const prevLoader = getImageConfig().loader;
+    configureImages({ loader: undefined });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const plugin = reknew({
+        images: {
+          loader: ({ src }) => src,
+        },
+      });
+      const configResolved = plugin.configResolved as (config: { root: string }) => void;
+      configResolved({ root: tempDir });
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[reknew] Custom images.loader'));
+      expect(getImageConfig().loader).toBeUndefined();
+    } finally {
+      warnSpy.mockRestore();
+      configureImages({ loader: prevLoader });
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
