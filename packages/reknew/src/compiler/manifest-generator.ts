@@ -273,6 +273,19 @@ declare module 'reknew/types' {
     validPath: ValidRoutePath;
   }
 }
+
+declare module 'virtual:reknew/server-manifest' {
+  import type { RouteManifest, ServerAction, ServerLoader } from 'reknew/types';
+  export const manifest: RouteManifest;
+  export function getLoaders(): Record<string, ServerLoader<unknown, unknown, unknown>>;
+  export function getActions(): Record<string, ServerAction<unknown, unknown, unknown>>;
+  const serverManifest: {
+    manifest: RouteManifest;
+    getLoaders: () => Record<string, ServerLoader<unknown, unknown, unknown>>;
+    getActions: () => Record<string, ServerAction<unknown, unknown, unknown>>;
+  };
+  export default serverManifest;
+}
 `;
 }
 
