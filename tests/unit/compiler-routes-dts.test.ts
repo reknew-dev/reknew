@@ -56,6 +56,7 @@ describe('routes.d.ts generator', () => {
     expect(dts).toContain('export interface ReknewRouteConfig {');
     expect(dts).toContain('validPath: ValidRoutePath;');
     expect(dts).not.toContain('export type AppRoutePath');
+    expect(dts).toContain("declare module 'virtual:reknew/server-manifest'");
   });
 
   it('includes base and nested ValidRoutePath for optional catch-all and avoids duplicate RouteParams keys', () => {
