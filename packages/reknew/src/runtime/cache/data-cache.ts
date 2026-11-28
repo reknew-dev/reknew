@@ -5,6 +5,7 @@ import type {
   CacheKey,
   CacheSnapshot,
   CacheTag,
+  ControlEnvelope,
   DataCache,
   DataCacheOptions,
   Loader,
@@ -1514,6 +1515,27 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
   }
 
+  function setEphemeralControlEnvelope(key: CacheKey, envelope: ControlEnvelope): void {
+    const promise = createFulfilledThenable(envelope);
+    ephemeralControlEnvelopes.set(key, { envelope, promise });
+    pendingSuspendedEntries.delete(key);
+    const inFlight = inFlightPromises.get(key) as
+      | (Promise<unknown> & {
+          status?: string;
+          value?: unknown;
+          __resolve?: (value: unknown) => void;
+        })
+      | undefined;
+    if (inFlight?.__resolve) {
+      inFlight.status = 'fulfilled';
+      inFlight.value = envelope;
+      inFlight.__resolve(envelope);
+      inFlightPromises.delete(key);
+      inFlightScopes.delete(key);
+    }
+    notifySubscribers(key);
+  }
+
   function fetch<TArgs, TData>(
     loader: Loader<TArgs, TData>,
     args: TArgs,
@@ -1572,6 +1594,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     setEntryData,
     setEntryError,
     clearErrorEntries,
+    setEphemeralControlEnvelope,
     clearPrivateCache,
     getUserScope,
     setUserScope,
