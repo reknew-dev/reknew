@@ -1311,4 +1311,49 @@ describe('DataCache core store', () => {
     expect(c.getSnapshot('noScopeAction:{}').status).toBe('pending');
     expect(c.getSnapshot('explicitPub:{}').status).toBe('resolved');
   });
+
+  it('preserves existing data when setData updater returns undefined', () => {
+    const c = createDataCache();
+    const itemLoader: LoaderClientProxy<{ id: string }, { id: string; name: string }> = {
+      id: 'itemLoader',
+      options: { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
+      read: () => ({ id: '1', name: 'KeepMe' }),
+    };
+
+    c.setData(itemLoader, { id: '1' }, { id: '1', name: 'KeepMe' });
+    c.setData(itemLoader, { id: '1' }, () => undefined);
+
+    expect(c.getData(itemLoader, { id: '1' })).toEqual({ id: '1', name: 'KeepMe' });
+  });
+
+  it('preserves existing baseData when applyOptimistic updater returns undefined', () => {
+    const c = createDataCache();
+    c.setEntryData('keep:{}', { id: '1', name: 'KeepMe' }, { scope: 'public' });
+
+    c.applyOptimistic('keep:{}', () => undefined);
+
+    const snapshot = c.getSnapshot('keep:{}');
+    expect(snapshot.status).toBe('resolved');
+    expect(snapshot.data).toEqual({ id: '1', name: 'KeepMe' });
+  });
+
+  it('resolves to undefined with status resolved when fetcher returns status 200 and data undefined', async () => {
+    const undefLoader: LoaderClientProxy<Record<string, never>, undefined> = {
+      id: 'undefLoader',
+      options: { scope: 'public', staleTime: 60_000, gcTime: 60_000 },
+      read: () => undefined,
+    };
+
+    const c = createDataCache({
+      fetcher: async () => ({ status: 200, data: undefined }),
+    });
+
+    const result = await c.fetch(undefLoader, {});
+    expect(result).toBeUndefined();
+
+    const key = c.getMemoizedKey(undefLoader.id, {});
+    const snapshot = c.getSnapshot(key);
+    expect(snapshot.status).toBe('resolved');
+    expect(snapshot.data).toBeUndefined();
+  });
 });
