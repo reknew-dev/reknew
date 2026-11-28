@@ -642,12 +642,6 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
   });
 
   it('flushes HYBRID PPR private loaders incrementally and completes document even when one loader throws notFound', async () => {
-    const pubShell = serverLoader(async () => ({ shell: true }), {
-      id: 'pprIncrementalPubShell',
-      scope: 'public',
-      serverStaleTime: 60_000,
-    });
-
     const manifest: RouteManifest = {
       routes: [],
       match: (pathname) => {
@@ -657,7 +651,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
             pattern: '^/ppr-incremental$',
             params: {},
             component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
-            loaders: [pubShell, slowPprPrivLoader, fastPprPrivLoader, failingPprPrivLoader],
+            loaders: [publicLoader, slowPprPrivLoader, fastPprPrivLoader, failingPprPrivLoader],
           };
         }
         return null;
@@ -813,11 +807,6 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
   });
 
   it('places #__REKNEW_CACHE__ before <div id="root"> in HYBRID PPR responses', async () => {
-    const pubShell = serverLoader(async () => ({ shell: true }), {
-      id: 'pprCachePosPub',
-      scope: 'public',
-      serverStaleTime: 60_000,
-    });
     const privHole = serverLoader(async () => ({ hole: true }), {
       id: 'pprCachePosPriv',
       scope: 'private',
@@ -832,7 +821,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
             pattern: '^/ppr-cache-pos$',
             params: {},
             component: MixedShopPage as React.ComponentType<Record<string, unknown>>,
-            loaders: [pubShell, privHole],
+            loaders: [publicLoader, privHole],
           };
         }
         return null;
@@ -1072,6 +1061,46 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     }
 
     await new Promise((r) => setTimeout(r, 80));
+  });
+
+  it('falls back to DYNAMIC SSR and warns without caching when a mixed route suspends at the route boundary', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/top-level-private') {
+          return {
+            id: 'top-level-private',
+            pattern: '^/top-level-private$',
+            params: {},
+            component: TopLevelPrivateMixedPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [pprTimeoutPublicLoader, pprTimeoutPrivateLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const res = await handleSsr(new Request('https://example.com/top-level-private'), {
+        manifest,
+        serverMemoryCache: memoryCache,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('X-Reknew-Shell')).toBeNull();
+
+      const html = await res.text();
+      expect(html).toContain('pub-ok');
+      expect(html).toContain('priv-ok');
+
+      expect(await memoryCache.get('shell:/top-level-private')).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('[reknew] SSR shell');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 
