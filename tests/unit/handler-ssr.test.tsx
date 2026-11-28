@@ -624,10 +624,11 @@ describe('handleSsr streaming SSR handler', () => {
       const res3 = await handleSsr(new Request('https://example.com/dynamic-shared-ttl'), {
         manifest: ssrManifest,
         serverMemoryCache: memoryCache,
-        disableShellStreaming: true,
+        shellCache: 'static-only',
       });
       expect(res3.status).toBe(200);
       expect(execCount).toBe(1);
+      expect(await memoryCache.get('shell:/dynamic-shared-ttl')).toBeNull();
 
       const html3 = await res3.text();
       const cacheMatch = html3.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
