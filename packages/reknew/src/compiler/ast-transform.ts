@@ -833,6 +833,13 @@ export function transformServerCode(
     }
   }
 
+  const pendingReplacements: Array<{
+    kind: 'loader' | 'action';
+    start: number;
+    end: number;
+    replacement: string;
+  }> = [];
+
   walkAstWithScope(ast.program, undefined, new Set<string>(), (node, parent, shadowed) => {
     if (node.type === 'CallExpression') {
       const match = resolveReknewCall(node, directBindings, namespaceBindings, shadowed);
@@ -850,7 +857,12 @@ export function transformServerCode(
         const deterministicId = allocateDeterministicId('loader', varName, hashFileId, usedIds);
         const id = extracted.id ?? deterministicId;
         const replacement = `__createLoaderProxy(${JSON.stringify(id)}, ${JSON.stringify(extracted.meta)})`;
-        s.overwrite(node.start, node.end, replacement);
+        pendingReplacements.push({
+          kind: 'loader',
+          start: node.start,
+          end: node.end,
+          replacement,
+        });
         return false;
       }
       if (match?.kind === 'action') {
@@ -868,7 +880,12 @@ export function transformServerCode(
         const deterministicId = allocateDeterministicId('action', varName, hashFileId, usedIds);
         const id = explicitId ?? deterministicId;
         const replacement = `__createActionProxy(${JSON.stringify(id)})`;
-        s.overwrite(node.start, node.end, replacement);
+        pendingReplacements.push({
+          kind: 'action',
+          start: node.start,
+          end: node.end,
+          replacement,
+        });
         return false;
       }
     }
@@ -876,6 +893,7 @@ export function transformServerCode(
   });
 
   const excludedRanges = [...transformedRanges];
+  const removedDeclRanges: Array<{ start: number; end: number }> = [];
 
   if (hasTransformedLoader || hasTransformedAction) {
     interface MultiDeclParent {
@@ -1010,6 +1028,7 @@ export function transformServerCode(
       }
       decl.removed = true;
       excludedRanges.push({ start: decl.start, end: decl.end });
+      removedDeclRanges.push({ start: decl.start, end: decl.end });
       if (decl.isDeclaratorOnly && decl.parentStmt) {
         const target = decl.parentStmt.declarators.find(
           (d) => d.start === decl.start && d.end === decl.end,
@@ -1031,13 +1050,34 @@ export function transformServerCode(
       if (remaining.length === 0) {
         removeStatementRange(s, code, parentStmt.start, parentStmt.end);
       } else {
-        const firstDec = parentStmt.declarators[0];
-        const lastDec = parentStmt.declarators[parentStmt.declarators.length - 1];
-        if (firstDec && lastDec) {
-          const rebuilt = remaining.map((d) => code.slice(d.start, d.end)).join(', ');
-          s.overwrite(firstDec.start, lastDec.end, rebuilt);
+        const firstKeptIdx = parentStmt.declarators.findIndex((d) => !d.removed);
+        const firstDecl = parentStmt.declarators[0];
+        const firstKept = firstKeptIdx >= 0 ? parentStmt.declarators[firstKeptIdx] : undefined;
+        if (firstKeptIdx > 0 && firstDecl && firstKept) {
+          s.remove(firstDecl.start, firstKept.start);
+        }
+        for (let i = firstKeptIdx + 1; i < parentStmt.declarators.length; i++) {
+          const prev = parentStmt.declarators[i - 1];
+          const curr = parentStmt.declarators[i];
+          if (curr?.removed && prev) {
+            s.remove(prev.end, curr.end);
+          }
         }
       }
+    }
+  }
+
+  let hasRemainingLoader = false;
+  let hasRemainingAction = false;
+  for (const rep of pendingReplacements) {
+    if (isInsideRanges(rep.start, rep.end, removedDeclRanges)) {
+      continue;
+    }
+    s.overwrite(rep.start, rep.end, rep.replacement);
+    if (rep.kind === 'loader') {
+      hasRemainingLoader = true;
+    } else {
+      hasRemainingAction = true;
     }
   }
 
@@ -1150,7 +1190,7 @@ export function transformServerCode(
     }
   }
 
-  if (hasTransformedLoader) {
+  if (hasRemainingLoader) {
     if (reknewLoaderDirect) {
       s.overwrite(reknewLoaderDirect.start, reknewLoaderDirect.end, '__createLoaderProxy');
     } else if (reknewImportStart !== -1) {
@@ -1160,7 +1200,7 @@ export function transformServerCode(
     }
   }
 
-  if (hasTransformedAction) {
+  if (hasRemainingAction) {
     if (reknewActionDirect) {
       s.overwrite(reknewActionDirect.start, reknewActionDirect.end, '__createActionProxy');
     } else if (reknewImportStart !== -1) {
