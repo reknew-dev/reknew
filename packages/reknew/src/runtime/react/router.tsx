@@ -401,8 +401,16 @@ export function RouterRoot({
   const [notFoundTriggered, setNotFoundTriggered] = useState(false);
   const [resolvedVersion, setResolvedVersion] = useState(0);
   const navStartTimeRef = useRef<number | null>(null);
+  const initialTitleRef = useRef<string | null>(null);
+  const pendingHashRef = useRef<string | null>(null);
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && initialTitleRef.current === null) {
+      initialTitleRef.current = document.title;
+    }
+  }, []);
   const searchParamsKeyRef = useRef(searchParams.toString());
   searchParamsKeyRef.current = searchParams.toString();
   const prevLayoutChunksRef = useRef<Set<string>>(
@@ -431,6 +439,13 @@ export function RouterRoot({
   const handleRouteResolved = useCallback(() => {
     setIsNavigating(false);
     setResolvedVersion((v) => v + 1);
+    if (pendingHashRef.current !== null && typeof document !== 'undefined') {
+      const hashId = pendingHashRef.current;
+      pendingHashRef.current = null;
+      try {
+        document.getElementById(decodeURIComponent(hashId))?.scrollIntoView?.();
+      } catch {}
+    }
     if (
       navStartTimeRef.current !== null &&
       typeof import.meta !== 'undefined' &&
@@ -629,13 +644,16 @@ export function RouterRoot({
 
       if (parsed.url.hash) {
         const hashId = parsed.url.hash.slice(1);
-        queueMicrotask(() => {
+        if (isSameRoute) {
+          pendingHashRef.current = null;
           try {
-            const targetEl = document.getElementById(decodeURIComponent(hashId));
-            targetEl?.scrollIntoView?.();
+            document.getElementById(decodeURIComponent(hashId))?.scrollIntoView?.();
           } catch {}
-        });
+        } else {
+          pendingHashRef.current = hashId;
+        }
       } else if (!isSameRoute) {
+        pendingHashRef.current = null;
         window.scrollTo?.(0, 0);
       }
     },
@@ -652,6 +670,9 @@ export function RouterRoot({
     }
     if (!matched?.head) {
       clearManagedHeadTags();
+      if (initialTitleRef.current !== null && document.title !== initialTitleRef.current) {
+        document.title = initialTitleRef.current;
+      }
       return;
     }
     let cancelled = false;
