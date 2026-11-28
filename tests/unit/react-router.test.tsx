@@ -1766,7 +1766,9 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
             pattern: '/next',
             path: '/next',
             params: {},
-            loaders: [nextLoader],
+            loaders: [nextLoader] as unknown as NonNullable<
+              ReturnType<RouteManifest['match']>
+            >['loaders'],
             component: () => <div data-testid="next-shell-page">Next</div>,
           };
         }
