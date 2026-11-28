@@ -802,7 +802,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         if (shellTimedOut) {
           fallbackToDynamic = true;
         } else {
-          abortController.abort();
+          abortController.abort('__REKNEW_SHELL_BOUNDARY__');
           const shellReader = shellReactStream.getReader();
           const decoder = new TextDecoder();
           while (true) {

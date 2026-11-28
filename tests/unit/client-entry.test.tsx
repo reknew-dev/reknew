@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
-import { hydrateClient, ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
+import {
+  hydrateClient,
+  ingestInitialCache,
+  isExpectedShellAbortError,
+} from '../../packages/reknew/src/runtime/client-entry';
 import {
   __createLoaderProxy,
   useLoaderData,
@@ -277,5 +281,16 @@ describe('client-entry hydration and streaming queue', () => {
       status: 302,
     });
     expect(cache.getSnapshot('redirKey:{}').status).toBe('pending');
+  });
+
+  it('identifies expected SHELL boundary abort errors while preserving unexpected errors', () => {
+    expect(isExpectedShellAbortError(new Error('__REKNEW_SHELL_BOUNDARY__'))).toBe(true);
+    expect(isExpectedShellAbortError(new Error('Switched to client rendering'))).toBe(true);
+    expect(
+      isExpectedShellAbortError(new Error('The server rendering aborted before completion')),
+    ).toBe(true);
+    expect(isExpectedShellAbortError('__REKNEW_SHELL_BOUNDARY__')).toBe(true);
+    expect(isExpectedShellAbortError(new Error('Hydration failed due to mismatch'))).toBe(false);
+    expect(isExpectedShellAbortError(null)).toBe(false);
   });
 });

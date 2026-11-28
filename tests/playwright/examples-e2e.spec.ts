@@ -83,7 +83,7 @@ test.describe('Playwright Chromium E2E smoke tests for example apps', () => {
       await expect(likeButton).toHaveText(`Like (${beforeCount + 1})`);
 
       expect(consoleErrors).toEqual([]);
-      expect(pageErrors.filter((msg) => !msg.includes('server rendering aborted'))).toEqual([]);
+      expect(pageErrors).toEqual([]);
     } finally {
       await server.close();
     }
@@ -125,7 +125,7 @@ test.describe('Playwright Chromium E2E smoke tests for example apps', () => {
       ).toBeVisible();
 
       expect(consoleErrors).toEqual([]);
-      expect(pageErrors.filter((msg) => !msg.includes('server rendering aborted'))).toEqual([]);
+      expect(pageErrors).toEqual([]);
     } finally {
       await server.close();
     }
