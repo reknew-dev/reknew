@@ -58,13 +58,20 @@ function firstForwardedValue(headerValue: string | string[] | undefined): string
 
 function nodeRequestToWebRequest(req: IncomingMessage, trustProxy: boolean): Request {
   const method = req.method ?? 'GET';
-  const proto = trustProxy
-    ? (firstForwardedValue(req.headers['x-forwarded-proto']) ?? 'http')
-    : 'http';
-  const host =
-    (trustProxy ? firstForwardedValue(req.headers['x-forwarded-host']) : undefined) ??
-    req.headers.host ??
-    'localhost';
+  const rawForwardedProto = trustProxy
+    ? firstForwardedValue(req.headers['x-forwarded-proto'])?.toLowerCase()
+    : undefined;
+  const isTls = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+  const proto =
+    rawForwardedProto === 'http' || rawForwardedProto === 'https'
+      ? rawForwardedProto
+      : isTls
+        ? 'https'
+        : 'http';
+  const forwardedHost = trustProxy
+    ? firstForwardedValue(req.headers['x-forwarded-host'])
+    : undefined;
+  const host = forwardedHost ?? req.headers.host ?? 'localhost';
 
   const url = new URL(normalizeUrlPath(req.url), `${proto}://${host}`);
   const headers = new Headers();
@@ -79,6 +86,9 @@ function nodeRequestToWebRequest(req: IncomingMessage, trustProxy: boolean): Req
     } else {
       headers.set(key, value);
     }
+  }
+  if (forwardedHost) {
+    headers.set('host', forwardedHost);
   }
 
   if (method === 'GET' || method === 'HEAD') {
@@ -199,6 +209,15 @@ function tryServeStaticAsset(
     return true;
   }
 
+  if (
+    decodedPath
+      .split('/')
+      .filter(Boolean)
+      .some((seg) => seg.startsWith('.') && seg !== '.well-known')
+  ) {
+    return false;
+  }
+
   const relativeUrlPath = decodedPath.replace(/^\/+/, '');
   const candidatePath = resolve(clientDistRoot, relativeUrlPath);
 
@@ -263,12 +282,22 @@ export function createNodeHandler(
   const trustProxy = options.trustProxy ?? false;
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (clientDistRoot && tryServeStaticAsset(req, res, clientDistRoot)) {
-      return;
-    }
+    try {
+      if (clientDistRoot && tryServeStaticAsset(req, res, clientDistRoot)) {
+        return;
+      }
 
-    const webRequest = nodeRequestToWebRequest(req, trustProxy);
-    const webResponse = await requestHandler(webRequest);
-    await sendWebResponse(res, webResponse, req.method ?? 'GET');
+      const webRequest = nodeRequestToWebRequest(req, trustProxy);
+      const webResponse = await requestHandler(webRequest);
+      await sendWebResponse(res, webResponse, req.method ?? 'GET');
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('content-type', 'text/plain; charset=utf-8');
+      }
+      if (!res.writableEnded) {
+        res.end('Internal Server Error');
+      }
+    }
   };
 }
