@@ -287,4 +287,55 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     );
     expect(fetcherSpy).toHaveBeenCalledWith('afterStreamLoader', undefined, expect.anything());
   });
+
+  it('updates React 19 Thenable status, value, and reason when flushing pending entries', async () => {
+    const boomError = new Error('flush failed');
+    const cache = createDataCache({
+      suspendOnMissing: true,
+      fetcher: async (loaderId) => {
+        if (loaderId === 'okLoader') {
+          return { status: 200, data: { ok: true } };
+        }
+        throw boomError;
+      },
+    });
+
+    const okLoader = __createLoaderProxy<void, { ok: boolean }>('okLoader', { scope: 'public' });
+    const failLoader = __createLoaderProxy<void, { ok: boolean }>('failLoader', {
+      scope: 'public',
+    });
+
+    const okPromise = cache.getOrCreatePromise(okLoader, undefined, 'okLoader:{}') as Promise<{
+      ok: boolean;
+    }> & {
+      status?: 'pending' | 'fulfilled' | 'rejected';
+      value?: { ok: boolean };
+      reason?: unknown;
+    };
+    const failPromise = cache.getOrCreatePromise(
+      failLoader,
+      undefined,
+      'failLoader:{}',
+    ) as Promise<{ ok: boolean }> & {
+      status?: 'pending' | 'fulfilled' | 'rejected';
+      value?: { ok: boolean };
+      reason?: unknown;
+    };
+
+    expect(okPromise.status).toBe('pending');
+    expect(failPromise.status).toBe('pending');
+
+    const okAssertion = expect(okPromise).resolves.toEqual({ ok: true });
+    const failAssertion = expect(failPromise).rejects.toThrow('flush failed');
+
+    cache.setSuspendOnMissing(false, { flushPending: true });
+
+    await okAssertion;
+    await failAssertion;
+
+    expect(okPromise.status).toBe('fulfilled');
+    expect(okPromise.value).toEqual({ ok: true });
+    expect(failPromise.status).toBe('rejected');
+    expect(failPromise.reason).toBe(boomError);
+  });
 });
