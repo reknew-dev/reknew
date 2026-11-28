@@ -713,7 +713,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             (await runWithRequestContext(publicShellCtx, () =>
               resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache),
             ));
-          return { loader, args, cacheKey, entry };
+          return { loader, args, cacheKey, validatedKey, entry };
         }),
       );
 
@@ -753,7 +753,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           publicTags.push(tag);
         }
         publicTags.push(`__rk_loader:${item.loader.id}`);
-        publicTags.push(`__rk_key:${buildLoaderCacheKey(item.loader.id, item.validatedArgs)}`);
+        publicTags.push(`__rk_key:${item.validatedKey}`);
         publicStaleTimes.push(entry.remainingTtlMs);
 
         debugLoaders.push({
@@ -1465,7 +1465,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               allTags.push(tag);
             }
             allTags.push(`__rk_loader:${task.loader.id}`);
-            allTags.push(`__rk_key:${task.validatedCacheKey ?? task.cacheKey}`);
+            allTags.push(`__rk_key:${task.validatedCacheKey}`);
             allStaleTimes.push(entry.remainingTtlMs);
 
             debugLoaders.push({
