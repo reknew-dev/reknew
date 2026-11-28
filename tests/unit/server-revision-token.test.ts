@@ -21,7 +21,7 @@ describe('Revision token utility (rev)', () => {
     const parts = token.split('.');
     expect(parts.length).toBe(4);
     expect(Number(parts[0])).toBe(expireAt);
-    expect(parts[1]).toBe('guest');
+    expect(parts[1]).toBe(Buffer.from('guest', 'utf8').toString('base64url'));
 
     const result = await verifyRevisionToken({
       token,
@@ -238,8 +238,33 @@ describe('Revision token utility (rev)', () => {
       createRevisionToken({
         invalidatedTags: ['post:1'],
         secret: secret1,
-        userScope: 'user.with.dot',
+        userScope: '',
       }),
     ).rejects.toThrow();
+
+    for (const dottedScope of ['alice@example.com', 'user.with.dot']) {
+      const dottedToken = await createRevisionToken({
+        expireAt: Date.now() + 15_000,
+        userScope: dottedScope,
+        invalidatedTags: ['post:1'],
+        secret: secret1,
+      });
+      const ok = await verifyRevisionToken({
+        token: dottedToken,
+        expectedUserScope: dottedScope,
+        loaderTags: ['post:1'],
+        secrets: [secret1],
+      });
+      expect(ok.valid).toBe(true);
+
+      const mismatch = await verifyRevisionToken({
+        token: dottedToken,
+        expectedUserScope: 'other.user',
+        loaderTags: ['post:1'],
+        secrets: [secret1],
+      });
+      expect(mismatch.valid).toBe(false);
+      expect(mismatch.reason).toBe('mismatched_scope');
+    }
   });
 });

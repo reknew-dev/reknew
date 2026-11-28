@@ -871,4 +871,46 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(json.data).toEqual({ parsedId: 42, isNumber: true });
     expect(parseCount).toBe(1);
   });
+
+  it('refreshes local memoryCache when bypassing stale cache via valid rev token', async () => {
+    const cache = createServerMemoryCache();
+    const revSecrets: [string, ...string[]] = ['rev-refresh-secret-key-32-chars!!'];
+    let count = 1;
+    const revRefreshLoader = serverLoader(async () => ({ count }), {
+      id: 'revRefreshLoader',
+      scope: 'public',
+      cacheTag: () => [postTag('p_rev')],
+      serverStaleTime: 60_000,
+    });
+
+    const firstRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/revRefreshLoader?args=%7B%7D'),
+      { loaders: { revRefreshLoader }, memoryCache: cache, secrets: revSecrets },
+    );
+    expect(firstRes.status).toBe(200);
+    expect(((await firstRes.json()) as { data: { count: number } }).data).toEqual({ count: 1 });
+
+    count = 2;
+    const revToken = await createRevisionToken({
+      invalidatedTags: ['post:p_rev'],
+      secret: revSecrets[0],
+    });
+    const revRes = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/revRefreshLoader?args=%7B%7D&rev=${encodeURIComponent(revToken)}`,
+      ),
+      { loaders: { revRefreshLoader }, memoryCache: cache, secrets: revSecrets },
+    );
+    expect(revRes.status).toBe(200);
+    expect(revRes.headers.get('X-Reknew-Rev')).toBe('bypass');
+    expect(((await revRes.json()) as { data: { count: number } }).data).toEqual({ count: 2 });
+
+    count = 3;
+    const afterRes = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/revRefreshLoader?args=%7B%7D'),
+      { loaders: { revRefreshLoader }, memoryCache: cache, secrets: revSecrets },
+    );
+    expect(afterRes.status).toBe(200);
+    expect(((await afterRes.json()) as { data: { count: number } }).data).toEqual({ count: 2 });
+  });
 });
