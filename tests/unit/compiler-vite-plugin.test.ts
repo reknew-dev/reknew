@@ -1519,7 +1519,7 @@ export default function Page() {
     }
   });
 
-  it('warns and skips asymmetric server-only images.loader in configResolved', () => {
+  it('warns and skips asymmetric server-only images.loader in configResolved', async () => {
     const tempDir = join(
       tmpdir(),
       `reknew-img-loader-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -1537,10 +1537,12 @@ export default function Page() {
           loader: ({ src }) => src,
         },
       });
-      const configResolved = plugin.configResolved as (config: { root: string }) => void;
-      configResolved({ root: tempDir });
+      const configResolved = plugin.configResolved as (config: { root: string }) => Promise<void>;
+      await configResolved({ root: tempDir });
 
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('[reknew] Custom images.loader'));
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('[reknew] Custom images.loader'),
+      );
       expect(getImageConfig().loader).toBeUndefined();
     } finally {
       warnSpy.mockRestore();
