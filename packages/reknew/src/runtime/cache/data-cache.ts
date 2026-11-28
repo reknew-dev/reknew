@@ -294,7 +294,10 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const overlays = overlaysByKey.get(key);
     if (overlays && overlays.length > 0) {
       for (const overlay of overlays) {
-        resolvedData = overlay.updater(resolvedData);
+        const nextVal = overlay.updater(resolvedData);
+        if (nextVal !== undefined) {
+          resolvedData = nextVal;
+        }
       }
     }
 
@@ -1140,7 +1143,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       typeof updater === 'function'
         ? (updater as (prev: TData | undefined) => TData | undefined)(prevData)
         : updater;
-    if (nextData === undefined && prevData === undefined) {
+    if (nextData === undefined) {
       return;
     }
     setEntryData(key, nextData as TData, {
@@ -1327,7 +1330,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             reactPromise.reason = staleScopeErr;
             throw staleScopeErr;
           }
-          if (res.status === 200 && res.data !== undefined) {
+          if (res.status === 200) {
             const resolvedValue = res.data as TData;
             reactPromise.status = 'fulfilled';
             reactPromise.value = resolvedValue;
@@ -1401,17 +1404,14 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
                 }
                 throw fallbackErr;
               }
-              if (fallbackRes.data !== undefined && isControlEnvelope(fallbackRes.data)) {
+              if (isControlEnvelope(fallbackRes.data)) {
                 if (!options?.isPrefetch) {
                   ephemeralControlEnvelopes.set(key, {
                     envelope: fallbackRes.data,
                     promise: reactPromise,
                   });
                 }
-              } else if (
-                fallbackRes.data !== undefined &&
-                (baseWriteGen.get(key) ?? 0) === reqGen
-              ) {
+              } else if ((baseWriteGen.get(key) ?? 0) === reqGen) {
                 setEntryData(key, fallbackRes.data, {
                   etag: fallbackRes.etag,
                   tags: fallbackRes.tags,
