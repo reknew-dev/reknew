@@ -1002,6 +1002,40 @@ describe('handleSsr streaming SSR handler', () => {
     expect(html).toContain('Post Not Found');
     expect(html).toContain('route-layout');
   });
+
+  it('merges Set-Cookie from private loader into 404 response when loader calls setCookie then returns notFound()', async () => {
+    const cookieNotFoundLoader = serverLoader(
+      async () => {
+        getRequestContext()?.setCookie?.('nf_sid', 'abc', { httpOnly: true });
+        return notFound();
+      },
+      { scope: 'private' },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/private-missing') {
+          return {
+            id: 'private-missing',
+            pattern: '/private-missing',
+            params: {},
+            component: TestNeverRenderedPage,
+            loaders: [cookieNotFoundLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/private-missing'), {
+      manifest,
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(404);
+    expect(res.headers.get('set-cookie')).toContain('nf_sid=abc');
+  });
 });
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {

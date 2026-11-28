@@ -3,6 +3,7 @@ import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 import {
   createRequestContext,
   getRequestContext,
+  mergeContextResponseHeaders,
   PublicLoaderSecurityError,
   runWithRequestContext,
 } from '../../packages/reknew/src/server/request-context';
@@ -387,5 +388,30 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
     expect(cookies[1]).toContain('Path=/app');
     expect(cookies[2]).toContain('old_sid=');
     expect(cookies[2]).toContain('Max-Age=0');
+  });
+
+  it('protects security response headers in mergeContextResponseHeaders and throws on post-flush setCookie', () => {
+    const ctx = createRequestContext({ currentScope: 'private' });
+    ctx.setResponseHeader?.('Cache-Control', 'public, max-age=9999');
+    ctx.setResponseHeader?.('Content-Security-Policy', "default-src 'unsafe-inline'");
+    ctx.setResponseHeader?.('ETag', 'W/"forged"');
+    ctx.setResponseHeader?.('X-Custom-Header', 'allowed');
+
+    const target = new Headers({
+      'Cache-Control': 'private, no-store',
+      'Content-Security-Policy': "default-src 'self'",
+      ETag: 'W/"real"',
+    });
+    mergeContextResponseHeaders(target, ctx);
+
+    expect(target.get('Cache-Control')).toBe('private, no-store');
+    expect(target.get('Content-Security-Policy')).toBe("default-src 'self'");
+    expect(target.get('ETag')).toBe('W/"real"');
+    expect(target.get('X-Custom-Header')).toBe('allowed');
+
+    ctx.markHeadersSent?.();
+    expect(() => ctx.setCookie?.('late', 'val')).toThrow(
+      'Cannot modify response headers or cookies after SSR streaming headers have already been flushed',
+    );
   });
 });
