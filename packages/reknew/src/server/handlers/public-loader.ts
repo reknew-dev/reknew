@@ -269,6 +269,15 @@ export async function handlePublicLoader(
 
   if (isBypassedByRev) {
     entryData = await compute();
+    if (options.memoryCache && serverStaleTime > 0 && !entryData.isControl) {
+      await options.memoryCache.set(cacheKey, {
+        jsonPayload: entryData.jsonPayload,
+        etag: entryData.etag,
+        tags: entryData.tags,
+        createdAt: Date.now(),
+        ttlMs: serverStaleTime,
+      });
+    }
   } else if (options.memoryCache && serverStaleTime > 0) {
     const memoryCache = options.memoryCache;
     try {
