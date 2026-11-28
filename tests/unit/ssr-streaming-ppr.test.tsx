@@ -1119,7 +1119,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
         id: 'shellBadSchemaPrivLoader',
         scope: 'private',
         schema: {
-          parse: () => {
+          parse: (): Record<string, never> => {
             throw new Error('Invalid SHELL private args');
           },
         },
@@ -1169,7 +1169,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       scope: 'public',
       serverStaleTime: 60_000,
     });
-    const privLoader = serverLoader(async () => ({ user: 'alice' }), {
+    const privLoader = serverLoader(async () => ({ secret: 'alice' }), {
       id: 'shellTaglessHeadPrivLoader',
       scope: 'private',
     });
