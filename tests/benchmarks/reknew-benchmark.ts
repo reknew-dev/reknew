@@ -413,7 +413,7 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
   const articleEtagAfterAction =
     r3Json.updatedLoaders?.['benchNavArticleLoader:{"postId":"1"}']?.etag ?? r2.etag ?? undefined;
 
-  const homeSnap = clientCache.getSnapshot(postsLoader, {});
+  const homeSnap = clientCache.getSnapshot('benchNavPostsLoader:{}');
   if (homeSnap.status === 'resolved') {
     reknewBytes += 0;
   }
