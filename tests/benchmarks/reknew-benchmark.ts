@@ -342,6 +342,13 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
   baselineRequests += 1;
   baselineBytes += encoder.encode(await b3Res.text()).byteLength;
 
+  const b3Refetch = await measurePublicFetch('benchNavArticleLoader', { postId: '1' });
+  if (b3Refetch.status !== 200) {
+    throw new Error(`Expected 200 for b3Refetch, received ${b3Refetch.status}`);
+  }
+  baselineRequests += 1;
+  baselineBytes += b3Refetch.bytes;
+
   const b4 = await measurePublicFetch('benchNavPostsLoader', {});
   if (b4.status !== 200) {
     throw new Error(`Expected 200 for b4, received ${b4.status}`);
@@ -360,7 +367,7 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     new Request('https://bench.local/_reknew/private-batch', {
       method: 'POST',
       headers: { 'X-Reknew-Request': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requests: [{ loaderId: 'benchNavCartLoader', args: {} }] }),
+      body: JSON.stringify({ loaders: [{ loaderId: 'benchNavCartLoader', args: {} }] }),
     }),
     { loaders },
   );
@@ -374,7 +381,7 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     new Request('https://bench.local/_reknew/private-batch', {
       method: 'POST',
       headers: { 'X-Reknew-Request': '1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requests: [{ loaderId: 'benchNavUserLoader', args: {} }] }),
+      body: JSON.stringify({ loaders: [{ loaderId: 'benchNavUserLoader', args: {} }] }),
     }),
     { loaders },
   );
@@ -398,13 +405,15 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
   if (initialHomeFetch.status !== 200) {
     throw new Error(`Expected 200 for initialHomeFetch, received ${initialHomeFetch.status}`);
   }
+  reknewRequests += 1;
+  reknewBytes += initialHomeFetch.bytes;
   clientCache.dumpInitialData([
     {
       key: 'benchNavPostsLoader:{}',
       data: { posts: postsPayload, likes },
       etag: initialHomeFetch.etag ?? undefined,
       tags: ['bench-posts'],
-      staleAt: Date.now() + 60_000,
+      staleAt: performance.now() + 60_000,
       scope: 'public',
     },
   ]);
@@ -466,7 +475,7 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
       method: 'POST',
       headers: { 'X-Reknew-Request': '1', 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        requests: [
+        loaders: [
           { loaderId: 'benchNavCartLoader', args: {} },
           { loaderId: 'benchNavUserLoader', args: {} },
         ],
