@@ -456,4 +456,40 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
     expect(cancelCount).toBe(1);
     expect(pulledChunks).toBeLessThan(10);
   });
+
+  it('masks internal error messages as Internal Server Error when NODE_ENV is production', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const secretErrLoader = serverLoader(
+        async () => {
+          throw new Error('SELECT * FROM secret_table failed');
+        },
+        { id: 'secretErrBatchLoader', scope: 'private' },
+      );
+
+      const req = new Request('https://example.com/_reknew/private-batch', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          Origin: 'https://example.com',
+          Host: 'example.com',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          loaders: [{ loaderId: secretErrLoader.id, args: {} }],
+        }),
+      });
+
+      const res = await handlePrivateBatch(req, {
+        loaders: { [secretErrLoader.id]: secretErrLoader },
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { errors: Record<string, { message: string }> };
+      const errMsg = body.errors['secretErrBatchLoader:{}']?.message;
+      expect(errMsg).toBe('Internal Server Error');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
 });

@@ -1096,10 +1096,16 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                       staleTime,
                     };
                   } else {
+                    const isProd =
+                      typeof process !== 'undefined' && process.env?.NODE_ENV === 'production';
                     entryMeta = {
                       data: {
                         $type: 'error',
-                        message: err instanceof Error ? err.message : String(err),
+                        message: isProd
+                          ? 'Internal Server Error'
+                          : err instanceof Error
+                            ? err.message
+                            : String(err),
                       },
                       etag: '',
                       tags: [],

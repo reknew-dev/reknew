@@ -553,4 +553,45 @@ describe('ServerMemoryCache and stampede coalescing', () => {
 
     expect(await cache.get('prefixRace:{"id":"1"}')).toBeNull();
   });
+
+  it('discards stale storeAdapter.get result when deleteByPrefix runs while get is in flight', async () => {
+    let resolveStoreGet: ((entry: ServerCacheEntry | null) => void) | undefined;
+    let enteredGet!: () => void;
+    const getEntered = new Promise<void>((resolve) => {
+      enteredGet = resolve;
+    });
+
+    const adapter: ServerCacheStoreAdapter = {
+      async get() {
+        enteredGet();
+        return new Promise<ServerCacheEntry | null>((resolve) => {
+          resolveStoreGet = resolve;
+        });
+      },
+      async set() {},
+      async delete() {},
+      async invalidateTags() {},
+      async deleteByPrefix() {},
+    };
+
+    const cache = createServerMemoryCache({
+      storeAdapter: adapter,
+      enableLocalCache: false,
+    });
+
+    const pendingGet = cache.get('post:1');
+    await getEntered;
+
+    await cache.deleteByPrefix('post:');
+
+    resolveStoreGet?.({
+      jsonPayload: JSON.stringify({ stale: true }),
+      etag: 'W/"stale"',
+      tags: ['post'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    expect(await pendingGet).toBeNull();
+  });
 });
