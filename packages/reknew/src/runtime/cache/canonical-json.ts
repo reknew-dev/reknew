@@ -23,6 +23,13 @@ function serializeCanonical(value: unknown): string {
     return JSON.stringify(value);
   }
 
+  if (type === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+    const jsonValue = (value as { toJSON: () => unknown }).toJSON();
+    if (jsonValue !== value) {
+      return serializeCanonical(jsonValue);
+    }
+  }
+
   if (Array.isArray(value)) {
     const items = value.map((item) =>
       item === undefined || typeof item === 'function' || typeof item === 'symbol'
