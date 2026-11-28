@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -189,5 +190,74 @@ describe('Node.js production HTTP and static asset adapter', () => {
     expect(actionRes.statusCode).toBe(200);
     const actionBody = JSON.parse(actionRes.body) as { actionResult?: { saved: string } };
     expect(actionBody.actionResult).toEqual({ saved: 'updated' });
+  });
+
+  it('blocks hidden dotfiles like /.vite/manifest.json in clientDistDir with 404', async () => {
+    mkdirSync(join(clientDistDir, '.vite'), { recursive: true });
+    writeFileSync(join(clientDistDir, '.vite', 'manifest.json'), '{"secret":true}', 'utf8');
+
+    const res = await sendHttpRequest(port, '/.vite/manifest.json');
+    expect(res.statusCode).toBe(404);
+    expect(res.body).not.toContain('secret');
+  });
+
+  it('synchronizes Host header from X-Forwarded-Host under trustProxy so matching Origin succeeds and mismatched Origin returns 403', async () => {
+    const proxyHandler = createNodeHandler({
+      manifest: {
+        routes: [],
+        match: () => null,
+      },
+      loaders: { nodeGreetingLoader },
+      actions: { nodeUpdateAction },
+      secrets: ['node-adapter-secret'],
+      trustProxy: true,
+    });
+
+    const proxyServer = createServer((req, res) => {
+      void proxyHandler(req, res);
+    });
+
+    const proxyPort = await new Promise<number>((resolve) => {
+      proxyServer.listen(0, '127.0.0.1', () => {
+        const addr = proxyServer.address();
+        resolve(addr && typeof addr === 'object' ? addr.port : 0);
+      });
+    });
+
+    try {
+      const okRes = await sendHttpRequest(proxyPort, '/_reknew/action/nodeUpdateAction', {
+        method: 'POST',
+        headers: {
+          host: `127.0.0.1:${proxyPort}`,
+          'x-forwarded-host': 'app.example.com',
+          'x-forwarded-proto': 'https',
+          origin: 'https://app.example.com',
+          'content-type': 'application/json',
+          'x-reknew-request': '1',
+        },
+        body: JSON.stringify({ args: { text: 'proxied' } }),
+      });
+      expect(okRes.statusCode).toBe(200);
+      const okBody = JSON.parse(okRes.body) as { actionResult?: { saved: string } };
+      expect(okBody.actionResult).toEqual({ saved: 'proxied' });
+
+      const forbiddenRes = await sendHttpRequest(proxyPort, '/_reknew/action/nodeUpdateAction', {
+        method: 'POST',
+        headers: {
+          host: `127.0.0.1:${proxyPort}`,
+          'x-forwarded-host': 'app.example.com',
+          'x-forwarded-proto': 'https',
+          origin: 'https://evil.com',
+          'content-type': 'application/json',
+          'x-reknew-request': '1',
+        },
+        body: JSON.stringify({ args: { text: 'evil' } }),
+      });
+      expect(forbiddenRes.statusCode).toBe(403);
+    } finally {
+      await new Promise<void>((resolve) => {
+        proxyServer.close(() => resolve());
+      });
+    }
   });
 });
