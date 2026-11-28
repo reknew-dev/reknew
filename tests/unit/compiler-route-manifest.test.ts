@@ -506,10 +506,9 @@ export default function DocsPage() {
 
     writeFileSync(
       join(srcDir, 'lib', 'reexport.ts'),
-      [
-        "import { chainedLoader } from '~/lib/real-loader';",
-        'export { chainedLoader };',
-      ].join('\n'),
+      ["import { chainedLoader } from '~/lib/real-loader';", 'export { chainedLoader };'].join(
+        '\n',
+      ),
     );
 
     writeFileSync(
