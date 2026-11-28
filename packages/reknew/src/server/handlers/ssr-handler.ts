@@ -30,6 +30,7 @@ import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
   mergeContextResponseHeaders,
+  type RequestContextData,
   runWithRequestContext,
 } from '../request-context';
 import { deriveUserScope } from '../user-scope';
@@ -408,13 +409,18 @@ async function renderNotFoundHtmlResponse(
   notFoundComp: React.ComponentType<any> | undefined,
   // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
   layouts: Array<React.ComponentType<any> | undefined>,
+  requestContext?: RequestContextData,
 ): Promise<Response> {
   if (!notFoundComp) {
+    const nfHeaders = new Headers({
+      'Content-Type': 'text/plain; charset=utf-8',
+    });
+    if (requestContext) {
+      mergeContextResponseHeaders(nfHeaders, requestContext);
+    }
     return new Response('Not Found', {
       status: 404,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-      },
+      headers: nfHeaders,
     });
   }
 
@@ -458,13 +464,18 @@ async function renderNotFoundHtmlResponse(
   });
   const html = `${earlyHeadHtml}${reactHtml}</div>\n</body>\n</html>`;
 
+  const nfHeaders = new Headers({
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-cache, no-store',
+    'Content-Security-Policy': csp,
+  });
+  if (requestContext) {
+    mergeContextResponseHeaders(nfHeaders, requestContext);
+  }
+
   return new Response(html, {
     status: 404,
-    headers: {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-cache, no-store',
-      'Content-Security-Policy': csp,
-    },
+    headers: nfHeaders,
   });
 }
 
@@ -1147,6 +1158,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       });
 
       mergeContextResponseHeaders(headers, requestContext);
+      requestContext.markHeadersSent?.();
 
       return new Response(shellStream, {
         status: 200,
@@ -1327,7 +1339,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
               const layouts =
                 matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+              return renderNotFoundHtmlResponse(options, notFoundComp, layouts, requestContext);
             }
 
             const normalizedHeadData = normalizeLoaderData(result);
@@ -1467,7 +1479,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
               const layouts =
                 matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+              return renderNotFoundHtmlResponse(options, notFoundComp, layouts, requestContext);
             }
           }
         }
@@ -1760,10 +1772,20 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
           const ifNoneMatch = request.headers.get('if-none-match');
           if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
+            emitDebugLog({
+              kind: 'ssr',
+              mode: 'STATIC',
+              path: url.pathname,
+              status: 'MISS',
+              durationMs: performance.now() - ssrStartTime,
+              ttlSeconds: Math.max(0, Math.round(minServerStaleTime / 1000)),
+              loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
+            });
             return new Response(null, { status: 304, headers });
           }
         } else {
           headers.set('Cache-Control', 'private, no-store, no-cache');
+          mergeContextResponseHeaders(headers, requestContext);
         }
 
         if (request.method === 'HEAD') {
@@ -1946,6 +1968,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         },
       });
 
+      requestContext.markHeadersSent?.();
       return new Response(combinedStream, {
         status: 200,
         headers,
@@ -1963,7 +1986,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       if (isNotFoundEnvelope(error)) {
         const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
         const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-        return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+        return renderNotFoundHtmlResponse(options, notFoundComp, layouts, requestContext);
       }
 
       throw error;
