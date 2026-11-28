@@ -1427,6 +1427,16 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           if (task.headReused) {
             if (task.headReused.kind === 'public') {
               const entry = task.headReused.entry;
+              if (!Object.hasOwn(initialCache, task.cacheKey)) {
+                initialCache[task.cacheKey] = {
+                  data: entry.data,
+                  etag: entry.etag,
+                  tags: entry.tags,
+                  scope: 'public',
+                  serverStaleTime: entry.remainingTtlMs,
+                  staleTime: entry.staleTime,
+                };
+              }
               debugLoaders.push({
                 scope: 'public',
                 name: task.loader.id || task.loader.name || 'loader',
@@ -1437,6 +1447,16 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 tags: entry.tags,
               });
             } else {
+              if (!Object.hasOwn(initialCache, task.cacheKey)) {
+                initialCache[task.cacheKey] = {
+                  data: task.headReused.data,
+                  etag: task.headReused.etag,
+                  tags: task.headReused.tags,
+                  scope: 'private',
+                  serverStaleTime: task.headReused.serverStaleTime,
+                  staleTime: task.headReused.staleTime,
+                };
+              }
               debugLoaders.push({
                 scope: 'private',
                 name: task.loader.id || task.loader.name || 'loader',
