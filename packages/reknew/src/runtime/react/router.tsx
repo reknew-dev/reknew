@@ -45,6 +45,31 @@ import { createPrefetchQueue } from './prefetch-queue';
 
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
 
+let sharedIoCtor: typeof IntersectionObserver | undefined;
+let sharedIo: IntersectionObserver | undefined;
+const sharedIoCallbacks = new WeakMap<Element, () => void>();
+
+function getSharedIntersectionObserver(): IntersectionObserver {
+  const CurrentCtor = window.IntersectionObserver;
+  if (!sharedIo || sharedIoCtor !== CurrentCtor) {
+    sharedIo?.disconnect();
+    sharedIoCtor = CurrentCtor;
+    sharedIo = new CurrentCtor((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          sharedIo?.unobserve(entry.target);
+          const cb = sharedIoCallbacks.get(entry.target);
+          if (cb) {
+            sharedIoCallbacks.delete(entry.target);
+            cb();
+          }
+        }
+      }
+    });
+  }
+  return sharedIo;
+}
+
 export interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href'> {
   to: AppRoutePath | (string & {});
   replace?: boolean;
@@ -592,6 +617,18 @@ export function RouterRoot({
       syncHoistedKeysForRoute(parsed.url.pathname, parsed.url.searchParams);
       setPathname(parsed.url.pathname);
       setSearchParams(parsed.url.searchParams);
+
+      if (parsed.url.hash) {
+        const hashId = parsed.url.hash.slice(1);
+        queueMicrotask(() => {
+          try {
+            const targetEl = document.getElementById(decodeURIComponent(hashId));
+            targetEl?.scrollIntoView?.();
+          } catch {}
+        });
+      } else if (!isSameRoute) {
+        window.scrollTo?.(0, 0);
+      }
     },
     [cacheContext, manifest, pathname, searchParams, syncHoistedKeysForRoute],
   );
@@ -913,12 +950,18 @@ export function Link({
               shouldPrefetch = true;
             }
           } else {
-            if (
-              prefetch === 'intent' ||
-              prefetch === 'all' ||
-              (prefetch === 'public' && scope === 'private')
-            ) {
+            if (prefetch === 'intent' || prefetch === 'all') {
               shouldPrefetch = true;
+            } else if (prefetch === 'public') {
+              if (scope === 'private') {
+                shouldPrefetch = true;
+              } else {
+                const existing = cacheContext.cache.getEntry?.(loader, resolvedArgs);
+                const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                if (!existing || existing.status !== 'resolved' || now >= (existing.staleAt ?? 0)) {
+                  shouldPrefetch = true;
+                }
+              }
             }
           }
 
@@ -1079,9 +1122,10 @@ export function Link({
   );
 
   useEffect(() => {
+    const el = anchorRef.current;
     if (
       isCurrentRoute ||
-      !anchorRef.current ||
+      !el ||
       prefetch === 'none' ||
       prefetch === 'intent' ||
       typeof window === 'undefined' ||
@@ -1090,17 +1134,15 @@ export function Link({
       return;
     }
 
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          observer.unobserve(entry.target);
-          void defaultPrefetchQueue.enqueue(() => executePrefetch('viewport'), `viewport:${to}`);
-        }
-      }
+    const observer = getSharedIntersectionObserver();
+    sharedIoCallbacks.set(el, () => {
+      void defaultPrefetchQueue.enqueue(() => executePrefetch('viewport'), `viewport:${to}`);
     });
-
-    observer.observe(anchorRef.current);
-    return () => observer.disconnect();
+    observer.observe(el);
+    return () => {
+      sharedIoCallbacks.delete(el);
+      observer.unobserve(el);
+    };
   }, [to, prefetch, executePrefetch, isCurrentRoute]);
 
   const handleMouseEnter = (event: MouseEvent<HTMLAnchorElement>) => {
