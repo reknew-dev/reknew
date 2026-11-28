@@ -116,11 +116,17 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
   let currentUserScope = options.userScope;
   let externalScopeEpoch = 0;
   let currentSuspendOnMissing = options.suspendOnMissing ?? false;
+  type TrackedThenable = Promise<unknown> & {
+    status?: 'pending' | 'fulfilled' | 'rejected';
+    value?: unknown;
+    reason?: unknown;
+  };
   const pendingSuspendedEntries = new Map<
     CacheKey,
     {
       loader: Loader<unknown, unknown>;
       args: unknown;
+      promise: TrackedThenable;
       resolve: (val: unknown) => void;
       reject: (err: unknown) => void;
     }
@@ -1070,9 +1076,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         inFlightScopes.delete(key);
         getOrCreatePromise(item.loader, item.args, key).then(
           (val) => {
+            item.promise.status = 'fulfilled';
+            item.promise.value = val;
             item.resolve(val);
           },
           (err) => {
+            item.promise.status = 'rejected';
+            item.promise.reason = err;
             item.reject(err);
           },
         );
@@ -1230,6 +1240,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         pendingSuspendedEntries.set(key, {
           loader: loader as Loader<unknown, unknown>,
           args,
+          promise: pendingPromise as TrackedThenable,
           resolve: resolveFn as (val: unknown) => void,
           reject: rejectFn,
         });
