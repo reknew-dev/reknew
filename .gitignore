@@ -33,3 +33,6 @@ pnpm-debug.log*
 # Strictly Local Agent Specification & Instructions (Never Commit)
 AGENTS.md
 GEMINI.md
+
+test-results/
+playwright-report/

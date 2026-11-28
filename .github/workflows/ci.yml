@@ -40,3 +40,7 @@ jobs:
       - run: pnpm --dir examples/fsd-ecommerce exec tsc --noEmit
 
       - run: pnpm test
+
+      - run: pnpm exec playwright install chromium --with-deps
+
+      - run: pnpm test:e2e
