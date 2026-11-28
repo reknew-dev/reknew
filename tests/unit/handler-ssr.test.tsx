@@ -798,4 +798,71 @@ describe('handleSsr streaming SSR handler', () => {
       appendSpy.mockRestore();
     }
   });
+
+  it('populates initialCache for task.cacheKey when reusing head.loader with differing rawArgs', async () => {
+    let calls = 0;
+    const itemLoader = serverLoader(
+      async ({ id, page }: { id: string; page: number }) => {
+        calls += 1;
+        return { id, page };
+      },
+      {
+        id: 'headRawArgsItemLoader',
+        scope: 'public',
+        staleTime: 60_000,
+        schema: {
+          parse(input: unknown) {
+            const obj = (input ?? {}) as { id?: unknown; page?: unknown };
+            return {
+              id: String(obj.id ?? ''),
+              page: typeof obj.page === 'number' ? obj.page : 1,
+            };
+          },
+        },
+      },
+    );
+
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/items/1') {
+          return {
+            id: 'item-detail',
+            pattern: '^/items/:id$',
+            params: { id: '1' },
+            component: () => <HeadRawArgsItemPage loader={itemLoader} />,
+            loaders: [itemLoader],
+            head: createHead(
+              itemLoader,
+              ({ params }) => ({ id: params.id ?? '', page: 1 }),
+              ({ data }) => ({ title: `Item ${data.id} p${data.page}` }),
+            ),
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/items/1'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(200);
+    expect(calls).toBe(1);
+    const html = await res.text();
+    expect(html).toContain('1:1');
+    expect(html).toContain('"headRawArgsItemLoader:{\\"id\\":\\"1\\"}"');
+  });
 });
+
+function HeadRawArgsItemPage({
+  loader,
+}: {
+  loader: { read: (args: { id: string; page: number }) => { id: string; page: number } };
+}) {
+  const data = loader.read({ id: '1' } as unknown as { id: string; page: number });
+  return <div data-testid="item">{`${data.id}:${data.page}`}</div>;
+}
