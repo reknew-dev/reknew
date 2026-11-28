@@ -149,8 +149,13 @@ export async function handlePrivateBatch(
           updated[responseKey] = { data: normalizeLoaderData(err), etag: '', tags: [] };
           return;
         }
+        const isProd = typeof process !== 'undefined' && process.env?.NODE_ENV === 'production';
         errors[responseKey] = {
-          message: err instanceof Error ? err.message : String(err),
+          message: isProd
+            ? 'Internal Server Error'
+            : err instanceof Error
+              ? err.message
+              : String(err),
         };
       }
     }),

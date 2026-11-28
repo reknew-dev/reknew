@@ -39,12 +39,29 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
   const tagToKeys = new Map<string, Set<CacheKey>>();
   const inFlightMap = new Map<CacheKey, Promise<ServerCacheEntry>>();
   const deletedKeySeq = new Map<CacheKey, number>();
+  const deletedPrefixSeq = new Map<string, number>();
   const invalidatedTagSeq = new Map<string, number>();
   let evictedDelSeqFloor = 0;
+  let evictedPrefixSeqFloor = 0;
   let evictedTagSeqFloor = 0;
   let mutationSeq = 0;
   let clearSeq = 0;
   let totalBytes = 0;
+
+  function isKeyDeletedSince(key: CacheKey, sinceSeq: number): boolean {
+    if ((deletedKeySeq.get(key) ?? evictedDelSeqFloor) > sinceSeq) {
+      return true;
+    }
+    if (evictedPrefixSeqFloor > sinceSeq) {
+      return true;
+    }
+    for (const [prefix, seq] of deletedPrefixSeq.entries()) {
+      if (seq > sinceSeq && key.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   function removeKeyFromTags(key: CacheKey, tags: string[]): void {
     for (const tag of tags) {
@@ -135,7 +152,7 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
         if (now < adapterEntry.createdAt + adapterEntry.ttlMs) {
           const isStaleByMutation =
             clearSeq !== startClearSeq ||
-            (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startSeq ||
+            isKeyDeletedSince(key, startSeq) ||
             adapterEntry.tags.some(
               (t) => (invalidatedTagSeq.get(t) ?? evictedTagSeqFloor) > startSeq,
             );
@@ -230,6 +247,10 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
 
   async function deleteByPrefix(prefix: string): Promise<void> {
     mutationSeq += 1;
+    evictedPrefixSeqFloor = Math.max(
+      evictedPrefixSeqFloor,
+      setBoundedSeq(deletedPrefixSeq, prefix, mutationSeq),
+    );
     if (useLocalCache) {
       const matchingKeys: CacheKey[] = [];
       for (const k of entries.keys()) {
@@ -281,7 +302,7 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
         const result = await compute();
         const isStale =
           clearSeq !== startClearSeq ||
-          (deletedKeySeq.get(key) ?? evictedDelSeqFloor) > startSeq ||
+          isKeyDeletedSince(key, startSeq) ||
           result.tags.some((t) => (invalidatedTagSeq.get(t) ?? evictedTagSeqFloor) > startSeq);
         if (!isStale) {
           await set(key, result);
@@ -313,8 +334,10 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
     tagToKeys.clear();
     inFlightMap.clear();
     deletedKeySeq.clear();
+    deletedPrefixSeq.clear();
     invalidatedTagSeq.clear();
     evictedDelSeqFloor = 0;
+    evictedPrefixSeqFloor = 0;
     evictedTagSeqFloor = 0;
     totalBytes = 0;
   }
