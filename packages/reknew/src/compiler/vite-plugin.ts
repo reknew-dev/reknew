@@ -42,6 +42,14 @@ export interface ReknewPluginOptions {
     serverOnlyPackages?: string[];
     preventPublicLoaderCrossSite?: boolean;
     requireReknewRequest?: boolean;
+    maxActionBodyBytes?: number;
+  };
+  ssr?: {
+    shellTimeoutMs?: number;
+    cacheQueryAllowlist?: string[];
+    cacheQueryIgnore?: string[];
+    disableShellCache?: boolean;
+    disableShellStreaming?: boolean;
   };
   dev?: {
     getSessionUser?: (req: Request) => Promise<unknown> | unknown;
@@ -621,6 +629,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let resolvedSecrets = options.security?.secrets;
   let resolvedPreventCrossSite = options.security?.preventPublicLoaderCrossSite;
   let resolvedRequireReknewRequest = options.security?.requireReknewRequest;
+  let resolvedMaxActionBodyBytes = options.security?.maxActionBodyBytes;
+  let resolvedSsr = options.ssr;
   let resolvedDebug = options.debug;
   let resolvedDev = options.dev;
 
@@ -699,6 +709,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           fileConfig.security?.preventPublicLoaderCrossSite;
         resolvedRequireReknewRequest =
           options.security?.requireReknewRequest ?? fileConfig.security?.requireReknewRequest;
+        resolvedMaxActionBodyBytes =
+          options.security?.maxActionBodyBytes ?? fileConfig.security?.maxActionBodyBytes;
+        resolvedSsr =
+          fileConfig.ssr || options.ssr ? { ...fileConfig.ssr, ...options.ssr } : undefined;
         resolvedDebug = options.debug ?? fileConfig.debug;
         resolvedDev =
           fileConfig.dev || options.dev ? { ...fileConfig.dev, ...options.dev } : undefined;
@@ -863,6 +877,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               secrets: resolvedSecrets ?? ['reknew-dev-secret'],
               preventCrossSite: resolvedPreventCrossSite,
               requireReknewRequest: resolvedRequireReknewRequest,
+              maxBodyBytes: resolvedMaxActionBodyBytes,
               debug: extractDebugFlag(resolvedDebug),
             });
             if (rpcRes) {
@@ -1086,6 +1101,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
             getSessionUser: resolvedDev?.getSessionUser,
             resolveUserScope: resolvedDev?.resolveUserScope,
+            shellTimeoutMs: resolvedSsr?.shellTimeoutMs,
+            cacheQueryAllowlist: resolvedSsr?.cacheQueryAllowlist,
+            cacheQueryIgnore: resolvedSsr?.cacheQueryIgnore,
+            disableShellCache: resolvedSsr?.disableShellCache,
+            disableShellStreaming: resolvedSsr?.disableShellStreaming,
             debug: extractDebugFlag(resolvedDebug),
           });
 
