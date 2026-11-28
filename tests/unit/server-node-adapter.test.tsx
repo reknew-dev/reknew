@@ -26,11 +26,48 @@ function NodeHomePage() {
   return React.createElement('h1', null, greeting.message);
 }
 
+function sendHttpRequest(
+  port: number,
+  path: string,
+  options?: { method?: string; headers?: Record<string, string>; body?: string },
+): Promise<{
+  statusCode: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path,
+        method: options?.method ?? 'GET',
+        headers: options?.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            statusCode: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (options?.body !== undefined) {
+      req.write(options.body);
+    }
+    req.end();
+  });
+}
+
 describe('Node.js production HTTP and static asset adapter', () => {
   let tempRoot = '';
   let clientDistDir = '';
   let server: Server;
-  let baseUrl = '';
   let port = 0;
 
   beforeAll(async () => {
@@ -94,7 +131,6 @@ describe('Node.js production HTTP and static asset adapter', () => {
         const addr = server.address();
         if (addr && typeof addr === 'object') {
           port = addr.port;
-          baseUrl = `http://127.0.0.1:${port}`;
         }
         resolve();
       });
@@ -111,60 +147,38 @@ describe('Node.js production HTTP and static asset adapter', () => {
   });
 
   it('serves hashed static assets with immutable Cache-Control headers', async () => {
-    const res = await fetch(`${baseUrl}/assets/app-abc123.js`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toContain('javascript');
-    expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-    expect(await res.text()).toBe('console.log("reknew-client");');
+    const res = await sendHttpRequest(port, '/assets/app-abc123.js');
+    expect(res.statusCode).toBe(200);
+    expect(String(res.headers['content-type'])).toContain('javascript');
+    expect(res.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect(res.body).toBe('console.log("reknew-client");');
   });
 
   it('blocks path traversal attempts escaping clientDistDir with 404', async () => {
-    const rawResult = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
-      const req = httpRequest(
-        {
-          hostname: '127.0.0.1',
-          port,
-          path: '/../secret.txt',
-          method: 'GET',
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer) => chunks.push(chunk));
-          res.on('end', () => {
-            resolve({
-              statusCode: res.statusCode ?? 0,
-              body: Buffer.concat(chunks).toString('utf8'),
-            });
-          });
-        },
-      );
-      req.on('error', reject);
-      req.end();
-    });
-
+    const rawResult = await sendHttpRequest(port, '/../secret.txt');
     expect(rawResult.statusCode).toBe(404);
     expect(rawResult.body).not.toContain('TOP_SECRET_VALUE');
   });
 
   it('streams SSR HTML with Vite manifest stylesheet and bootstrap module', async () => {
-    const res = await fetch(`${baseUrl}/`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toContain('text/html');
-    const html = await res.text();
-    expect(html).toContain('<link rel="stylesheet" href="/assets/style-def456.css"');
-    expect(html).toContain('/assets/app-abc123.js');
-    expect(html).toContain('Node Hello');
+    const res = await sendHttpRequest(port, '/');
+    expect(res.statusCode).toBe(200);
+    expect(String(res.headers['content-type'])).toContain('text/html');
+    expect(res.body).toContain('<link rel="stylesheet" href="/assets/style-def456.css"');
+    expect(res.body).toContain('/assets/app-abc123.js');
+    expect(res.body).toContain('Node Hello');
   });
 
   it('dispatches public loader and server action endpoints over HTTP', async () => {
-    const loaderRes = await fetch(
-      `${baseUrl}/_reknew/loader/nodeGreetingLoader?args=${encodeURIComponent('{}')}`,
+    const loaderRes = await sendHttpRequest(
+      port,
+      `/_reknew/loader/nodeGreetingLoader?args=${encodeURIComponent('{}')}`,
     );
-    expect(loaderRes.status).toBe(200);
-    const loaderBody = (await loaderRes.json()) as { data?: { message: string } };
+    expect(loaderRes.statusCode).toBe(200);
+    const loaderBody = JSON.parse(loaderRes.body) as { data?: { message: string } };
     expect(loaderBody.data?.message).toBe('Node Hello');
 
-    const actionRes = await fetch(`${baseUrl}/_reknew/action/nodeUpdateAction`, {
+    const actionRes = await sendHttpRequest(port, '/_reknew/action/nodeUpdateAction', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -172,8 +186,8 @@ describe('Node.js production HTTP and static asset adapter', () => {
       },
       body: JSON.stringify({ args: { text: 'updated' } }),
     });
-    expect(actionRes.status).toBe(200);
-    const actionBody = (await actionRes.json()) as { actionResult?: { saved: string } };
+    expect(actionRes.statusCode).toBe(200);
+    const actionBody = JSON.parse(actionRes.body) as { actionResult?: { saved: string } };
     expect(actionBody.actionResult).toEqual({ saved: 'updated' });
   });
 });
