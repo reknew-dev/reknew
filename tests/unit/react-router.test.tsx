@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import React, { type ReactNode, useEffect, useState } from 'react';
+import React, { lazy, type ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
@@ -1794,6 +1794,126 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
     } finally {
       window.__REKNEW_SHELL__ = false;
     }
+  });
+
+  it('restores initial document.title when navigating to a route without head', async () => {
+    const prevTitle = document.title;
+    document.title = 'Reknew App';
+    const holder: { navigate?: (to: string) => void } = {};
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '/',
+            params: {},
+            loaders: [],
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        if (pathname === '/post-1') {
+          return {
+            id: 'post-1',
+            pattern: '/post-1',
+            params: {},
+            loaders: [],
+            head: createHead(() => ({ title: 'Post 1' })),
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        if (pathname === '/headless') {
+          return {
+            id: 'headless',
+            pattern: '/headless',
+            params: {},
+            loaders: [],
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      render(<RouterRoot initialPath="/" manifest={manifest} />);
+      expect(document.title).toBe('Reknew App');
+
+      await act(async () => {
+        holder.navigate?.('/post-1');
+      });
+      expect(document.title).toBe('Post 1');
+
+      await act(async () => {
+        holder.navigate?.('/headless');
+      });
+      expect(document.title).toBe('Reknew App');
+    } finally {
+      document.title = prevTitle;
+    }
+  });
+
+  it('scrolls #hash target into view after async route commit', async () => {
+    const scrollIntoViewMock = vi.fn();
+    let resolveLazy!: (mod: { default: () => ReactNode }) => void;
+    const LazyDocsPage = lazy(
+      () =>
+        new Promise<{ default: () => ReactNode }>((resolve) => {
+          resolveLazy = resolve;
+        }),
+    );
+
+    const holder: { navigate?: (to: string) => void } = {};
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '/',
+            params: {},
+            loaders: [],
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        if (pathname === '/docs') {
+          return {
+            id: 'docs',
+            pattern: '/docs',
+            params: {},
+            loaders: [],
+            component: LazyDocsPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/" manifest={manifest} />);
+
+    await act(async () => {
+      holder.navigate?.('/docs#sec-2');
+    });
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveLazy({
+        default: () => (
+          <section
+            id="sec-2"
+            ref={(el) => {
+              if (el) {
+                el.scrollIntoView = scrollIntoViewMock;
+              }
+            }}
+          >
+            Section 2
+          </section>
+        ),
+      });
+    });
+
+    expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
   });
 });
 
