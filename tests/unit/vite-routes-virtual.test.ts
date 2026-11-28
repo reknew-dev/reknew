@@ -82,4 +82,48 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(routesCode).toMatch(/layouts:\s*\[_comp_\d+,\s*_comp_\d+\]/);
     expect(routesCode).toContain('layoutChunks: ["RootLayout","DashboardLayout"]');
   });
+
+  it('emits static virtual:reknew/server-manifest without React.lazy for production SSR servers', async () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'posts', '[id]'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'layout.tsx'),
+      'export const head = () => ({ title: "Root" }); export default function RootLayout({ children }: { children: unknown }) { return children; }',
+    );
+    writeFileSync(
+      join(appDir, 'posts', '[id]', 'page.tsx'),
+      'export default function PostPage() { return null; }',
+    );
+
+    const plugin = reknew();
+    const configResolved = plugin.configResolved as (config: { root: string }) => Promise<void>;
+    await configResolved({ root: tempDir });
+
+    const buildStart = plugin.buildStart as () => void;
+    buildStart();
+
+    const resolveId = plugin.resolveId as (
+      source: string,
+      importer?: string,
+      opts?: { ssr?: boolean },
+    ) => string | null;
+    expect(resolveId('virtual:reknew/server-manifest', undefined, { ssr: true })).toBe(
+      '\0virtual:reknew/server-manifest',
+    );
+
+    const load = plugin.load as (id: string) => string | null;
+    const serverManifestCode = load('\0virtual:reknew/server-manifest');
+
+    expect(serverManifestCode).not.toBeNull();
+    expect(serverManifestCode).toContain('import * as _smod_');
+    expect(serverManifestCode).toContain('getAllServerLoaders');
+    expect(serverManifestCode).toContain('getAllServerActions');
+    expect(serverManifestCode).toContain('regex: new RegExp(');
+    expect(serverManifestCode).toContain('head:');
+    expect(serverManifestCode).toContain('export const manifest =');
+    expect(serverManifestCode).toContain('export function getLoaders()');
+    expect(serverManifestCode).toContain('export function getActions()');
+    expect(serverManifestCode).not.toContain('React.lazy');
+  });
 });

@@ -748,7 +748,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       let rpcRoutesLoaded = false;
 
       function invalidateVirtualManifestModules(): void {
-        for (const virtualId of ['\0virtual:reknew/routes', '\0virtual:reknew/manifest']) {
+        for (const virtualId of [
+          '\0virtual:reknew/routes',
+          '\0virtual:reknew/manifest',
+          '\0virtual:reknew/server-manifest',
+        ]) {
           const mod = server.moduleGraph?.getModuleById?.(virtualId);
           if (mod) {
             server.moduleGraph.invalidateModule(mod);
@@ -1159,6 +1163,9 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
       if (source === 'virtual:reknew/routes') {
         return '\0virtual:reknew/routes';
       }
+      if (source === 'virtual:reknew/server-manifest') {
+        return '\0virtual:reknew/server-manifest';
+      }
       const isSsr = resolveOptions?.ssr ?? false;
       if (!isSsr && importer) {
         assertClientBoundary(source, importer, {
@@ -1215,6 +1222,170 @@ ${imageSetup}async function bootstrap() {
 }
 
 bootstrap();
+`;
+      }
+      if (id === '\0virtual:reknew/server-manifest') {
+        if (!currentManifest) {
+          syncManifestAndTypes();
+        }
+        const routes = currentManifest?.routes ?? [];
+
+        const uniqueFiles = new Set<string>();
+        for (const route of routes) {
+          if (route.pageFile) uniqueFiles.add(route.pageFile);
+          for (const lf of route.layoutFiles) {
+            if (lf) uniqueFiles.add(lf);
+          }
+          if (route.loadingFile) uniqueFiles.add(route.loadingFile);
+          if (route.errorFile) uniqueFiles.add(route.errorFile);
+          if (route.notFoundFile) uniqueFiles.add(route.notFoundFile);
+        }
+
+        const fileVarMap = new Map<string, string>();
+        const staticImports: string[] = [];
+        let modIdx = 0;
+        for (const file of uniqueFiles) {
+          const varName = `_smod_${modIdx++}`;
+          fileVarMap.set(file, varName);
+          const importPath = file.startsWith('/') ? file : `/${file}`;
+          staticImports.push(`import * as ${varName} from ${JSON.stringify(importPath)};`);
+        }
+
+        const routeEntries: string[] = [];
+        for (const route of routes) {
+          const pageMod = route.pageFile
+            ? (fileVarMap.get(route.pageFile) ?? 'undefined')
+            : 'undefined';
+          const layoutMods = route.layoutFiles
+            .map((lf) => fileVarMap.get(lf))
+            .filter((v): v is string => Boolean(v));
+          const layoutMod = layoutMods[0] ?? 'undefined';
+          const loadingMod = route.loadingFile
+            ? (fileVarMap.get(route.loadingFile) ?? 'undefined')
+            : 'undefined';
+          const errorMod = route.errorFile
+            ? (fileVarMap.get(route.errorFile) ?? 'undefined')
+            : 'undefined';
+          const notFoundMod = route.notFoundFile
+            ? (fileVarMap.get(route.notFoundFile) ?? 'undefined')
+            : 'undefined';
+
+          const loaderRefs = (route.hoistedLoaders ?? []).map(
+            (l) =>
+              `resolveServerLoader(${JSON.stringify(l.loaderId ?? null)}, ${pageMod}, ${JSON.stringify(l.loaderName)}, ${JSON.stringify(
+                {
+                  argsSource: l.argsSource,
+                  literalArgs: l.literalArgs,
+                  paramKeyMap: l.paramKeyMap,
+                  searchParamKeyMap: l.searchParamKeyMap,
+                },
+              )})`,
+          );
+
+          routeEntries.push(`  {
+    id: ${JSON.stringify(route.id)},
+    pattern: ${JSON.stringify(route.pattern)},
+    regex: new RegExp(${JSON.stringify(route.pattern)}),
+    paramNames: ${JSON.stringify(route.paramNames)},
+    component: ${pageMod}?.default,
+    layout: ${layoutMod}?.default,
+    layouts: [${layoutMods.map((m) => `${m}?.default`).join(', ')}].filter(Boolean),
+    loading: ${loadingMod}?.default,
+    error: ${errorMod}?.default,
+    notFound: ${notFoundMod}?.default,
+    head: resolveHead(${pageMod}, [${layoutMods.join(', ')}]),
+    loaders: [${loaderRefs.join(', ')}].filter(Boolean),
+    chunks: ${JSON.stringify(route.chunks ?? [])},
+    layoutChunks: ${JSON.stringify(route.layoutChunks ?? [])},
+  }`);
+        }
+
+        return `import { getAllServerLoaders, getAllServerActions } from 'reknew/server';
+${staticImports.join('\n')}
+
+const allRegisteredLoaders = getAllServerLoaders();
+
+function resolveServerLoader(loaderId, mod, loaderName, meta) {
+  const target = (loaderId && allRegisteredLoaders.get(loaderId)) || (mod && mod[loaderName]);
+  if (!target) return null;
+  const wrapped = Object.defineProperties(
+    (args) => target(args),
+    Object.getOwnPropertyDescriptors(target),
+  );
+  Object.assign(wrapped, meta);
+  return wrapped;
+}
+
+function resolveHead(pageMod, layoutMods) {
+  if (pageMod?.head) return pageMod.head;
+  for (let i = layoutMods.length - 1; i >= 0; i--) {
+    if (layoutMods[i]?.head) return layoutMods[i].head;
+  }
+  return null;
+}
+
+const routes = [
+${routeEntries.join(',\n')}
+];
+
+function tryDecodeParam(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function match(pathname) {
+  const normalized = pathname.startsWith('/') ? pathname : '/' + pathname;
+  for (const r of routes) {
+    const m = r.regex.exec(normalized);
+    if (m) {
+      const params = {};
+      for (let i = 0; i < r.paramNames.length; i++) {
+        const key = r.paramNames[i];
+        if (key && m[i + 1] !== undefined) {
+          params[key] = tryDecodeParam(m[i + 1]);
+        }
+      }
+      return {
+        id: r.id,
+        pattern: r.pattern,
+        params,
+        component: r.component,
+        layout: r.layout,
+        layouts: r.layouts,
+        loading: r.loading,
+        error: r.error,
+        notFound: r.notFound,
+        loaders: r.loaders,
+        chunks: r.chunks,
+        layoutChunks: r.layoutChunks,
+        head: r.head,
+      };
+    }
+  }
+  return null;
+}
+
+export const manifest = {
+  routes,
+  match,
+};
+
+export function getLoaders() {
+  return Object.fromEntries(getAllServerLoaders());
+}
+
+export function getActions() {
+  return Object.fromEntries(getAllServerActions());
+}
+
+export default {
+  manifest,
+  getLoaders,
+  getActions,
+};
 `;
       }
       if (id === '\0virtual:reknew/routes') {
