@@ -9,6 +9,49 @@ export class PublicLoaderSecurityError extends Error {
   }
 }
 
+/** Options for serializing a Set-Cookie response header. */
+export interface SetCookieOptions {
+  path?: string;
+  domain?: string;
+  maxAge?: number;
+  expires?: Date;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: 'Strict' | 'Lax' | 'None';
+}
+
+const COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+export function serializeSetCookie(
+  name: string,
+  value: string,
+  options?: SetCookieOptions,
+): string {
+  if (!COOKIE_NAME_RE.test(name)) {
+    throw new Error(`Invalid cookie name: ${name}`);
+  }
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options?.path ?? '/'}`];
+  if (options?.domain) {
+    parts.push(`Domain=${options.domain}`);
+  }
+  if (options?.maxAge !== undefined) {
+    parts.push(`Max-Age=${Math.trunc(options.maxAge)}`);
+  }
+  if (options?.expires) {
+    parts.push(`Expires=${options.expires.toUTCString()}`);
+  }
+  if (options?.httpOnly) {
+    parts.push('HttpOnly');
+  }
+  if (options?.secure) {
+    parts.push('Secure');
+  }
+  if (options?.sameSite) {
+    parts.push(`SameSite=${options.sameSite}`);
+  }
+  return parts.join('; ');
+}
+
 export interface RequestContextOptions {
   requestId?: string;
   currentScope?: 'public' | 'private';
@@ -30,6 +73,11 @@ export interface RequestContextData {
   getHeaders(): Headers;
   getSessionUser<T = unknown>(): T | undefined;
   assertCanAccessPrivate(resourceName: string): void;
+  setResponseHeader?(name: string, value: string): void;
+  appendResponseHeader?(name: string, value: string): void;
+  setCookie?(name: string, value: string, options?: SetCookieOptions): void;
+  deleteCookie?(name: string, options?: Pick<SetCookieOptions, 'path' | 'domain'>): void;
+  getResponseHeaders?(): Headers;
   trackHoistedKeys?(keys: Iterable<string>): void;
   isHoistedKey?(key: string): boolean;
   recordExecutedLoader?(item: {
@@ -150,6 +198,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
 
   const loaderCache = new Map<string, Promise<unknown>>();
   const fetchCache = new Map<string, Promise<CachedResponseData>>();
+  const responseHeaders = new Headers();
   const trackedHoistedKeys = new Set<string>();
   let hasTrackedHoistedKeys = false;
   const executedLoaders = new Map<
@@ -340,6 +389,30 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     return sessionUser as T | undefined;
   }
 
+  function setResponseHeader(name: string, value: string): void {
+    assertCanAccessPrivate('response headers');
+    responseHeaders.set(name, value);
+  }
+
+  function appendResponseHeader(name: string, value: string): void {
+    assertCanAccessPrivate('response headers');
+    responseHeaders.append(name, value);
+  }
+
+  function setCookie(name: string, value: string, options?: SetCookieOptions): void {
+    assertCanAccessPrivate('response headers');
+    responseHeaders.append('Set-Cookie', serializeSetCookie(name, value, options));
+  }
+
+  function deleteCookie(name: string, options?: Pick<SetCookieOptions, 'path' | 'domain'>): void {
+    assertCanAccessPrivate('response headers');
+    setCookie(name, '', { ...options, maxAge: 0, expires: new Date(0) });
+  }
+
+  function getResponseHeaders(): Headers {
+    return responseHeaders;
+  }
+
   return {
     requestId,
     currentScope,
@@ -351,9 +424,37 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     getHeaders,
     getSessionUser,
     assertCanAccessPrivate,
+    setResponseHeader,
+    appendResponseHeader,
+    setCookie,
+    deleteCookie,
+    getResponseHeaders,
     trackHoistedKeys,
     isHoistedKey,
     recordExecutedLoader,
     getExecutedLoaders,
   };
+}
+
+const PROTECTED_RESPONSE_HEADERS = new Set([
+  'set-cookie',
+  'content-type',
+  'content-length',
+  'transfer-encoding',
+]);
+
+export function mergeContextResponseHeaders(target: Headers, ctx: RequestContextData): void {
+  const source = ctx.getResponseHeaders?.();
+  if (!source) {
+    return;
+  }
+  const cookies = typeof source.getSetCookie === 'function' ? source.getSetCookie() : [];
+  for (const cookie of cookies) {
+    target.append('Set-Cookie', cookie);
+  }
+  source.forEach((value, key) => {
+    if (!PROTECTED_RESPONSE_HEADERS.has(key.toLowerCase())) {
+      target.set(key, value);
+    }
+  });
 }

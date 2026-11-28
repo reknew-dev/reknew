@@ -16,6 +16,7 @@ import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from
 import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
+  mergeContextResponseHeaders,
   type RequestContextOptions,
   runWithRequestContext,
 } from '../request-context';
@@ -441,6 +442,8 @@ export async function handleAction(
     ...(invalidatedKeys.length > 0 ? { invalidatedKeys } : {}),
     rev,
   });
+
+  mergeContextResponseHeaders(headers, ctx);
 
   return new Response(responseBody, {
     status: 200,
