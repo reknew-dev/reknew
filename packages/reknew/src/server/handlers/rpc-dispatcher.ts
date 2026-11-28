@@ -19,6 +19,8 @@ export interface RpcDispatcherOptions {
   secrets?: [string, ...string[]];
   preventCrossSite?: boolean;
   requireReknewRequest?: boolean;
+  maxBodyBytes?: number;
+  resolvePostActionContext?: ActionHandlerOptions['resolvePostActionContext'];
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
 }
@@ -62,6 +64,8 @@ export async function handleRpcRequest(
       memoryCache: options.memoryCache,
       contextInit: options.contextInit,
       secrets: options.secrets,
+      maxBodyBytes: options.maxBodyBytes,
+      resolvePostActionContext: options.resolvePostActionContext,
       debug: options.debug,
       onLog: options.onLog,
     };
