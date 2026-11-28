@@ -1259,6 +1259,60 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('masks SHELL private loader error messages as Internal Server Error when NODE_ENV is production', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const pubLoader = serverLoader(async () => ({ title: 'Pub' }), {
+        id: 'pprMaskPubLoader',
+        scope: 'public',
+        serverStaleTime: 60_000,
+      });
+      const privErrLoader = serverLoader(
+        async () => {
+          throw new Error('SELECT * FROM secret_table failed');
+        },
+        { id: 'pprMaskPrivLoader', scope: 'private' },
+      );
+
+      const manifest: RouteManifest = {
+        routes: [],
+        match(pathname: string) {
+          if (pathname === '/ppr-prod-mask') {
+            return {
+              id: 'ppr-prod-mask',
+              pattern: '/ppr-prod-mask',
+              params: {},
+              component: () => (
+                <div>
+                  <span>{pubLoader.read({}).title}</span>
+                  <Suspense fallback={<span>Loading...</span>}>
+                    <DynamicCancelChild privLoader={privErrLoader} />
+                  </Suspense>
+                </div>
+              ),
+              loaders: [pubLoader, privErrLoader],
+            };
+          }
+          return null;
+        },
+      };
+
+      const res = await handleSsr(new Request('https://example.com/ppr-prod-mask'), {
+        manifest,
+        serverMemoryCache: createServerMemoryCache(),
+        shellCache: 'all',
+        shellTimeoutMs: 500,
+      });
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain('Internal Server Error');
+      expect(html).not.toContain('secret_table');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
 });
 
 function DynamicCancelChild({
