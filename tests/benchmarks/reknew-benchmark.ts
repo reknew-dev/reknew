@@ -291,7 +291,7 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     args: Record<string, unknown>,
     ifNoneMatch?: string,
     memoryCache?: ReturnType<typeof createServerMemoryCache>,
-  ): Promise<{ bytes: number; etag: string | null }> => {
+  ): Promise<{ status: number; bytes: number; etag: string | null }> => {
     const encodedArgs = encodeURIComponent(JSON.stringify(args));
     const headers: Record<string, string> = { 'X-Reknew-Request': '1' };
     if (ifNoneMatch) {
@@ -305,6 +305,7 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     );
     const bodyText = await res.text();
     return {
+      status: res.status,
       bytes: encoder.encode(bodyText).byteLength,
       etag: res.headers.get('ETag'),
     };
@@ -314,10 +315,16 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
   let baselineBytes = 0;
 
   const b1 = await measurePublicFetch('benchNavPostsLoader', {});
+  if (b1.status !== 200) {
+    throw new Error(`Expected 200 for b1, received ${b1.status}`);
+  }
   baselineRequests += 1;
   baselineBytes += b1.bytes;
 
   const b2 = await measurePublicFetch('benchNavArticleLoader', { postId: '1' });
+  if (b2.status !== 200) {
+    throw new Error(`Expected 200 for b2, received ${b2.status}`);
+  }
   baselineRequests += 1;
   baselineBytes += b2.bytes;
 
@@ -329,14 +336,23 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     }),
     { actions, loaders },
   );
+  if (b3Res.status !== 200) {
+    throw new Error(`Expected 200 for b3Res, received ${b3Res.status}`);
+  }
   baselineRequests += 1;
   baselineBytes += encoder.encode(await b3Res.text()).byteLength;
 
   const b4 = await measurePublicFetch('benchNavPostsLoader', {});
+  if (b4.status !== 200) {
+    throw new Error(`Expected 200 for b4, received ${b4.status}`);
+  }
   baselineRequests += 1;
   baselineBytes += b4.bytes;
 
   const b5 = await measurePublicFetch('benchNavArticleLoader', { postId: '1' });
+  if (b5.status !== 200) {
+    throw new Error(`Expected 200 for b5, received ${b5.status}`);
+  }
   baselineRequests += 1;
   baselineBytes += b5.bytes;
 
@@ -348,6 +364,9 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     }),
     { loaders },
   );
+  if (b6a.status !== 200) {
+    throw new Error(`Expected 200 for b6a, received ${b6a.status}`);
+  }
   baselineRequests += 1;
   baselineBytes += encoder.encode(await b6a.text()).byteLength;
 
@@ -359,6 +378,9 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     }),
     { loaders },
   );
+  if (b6b.status !== 200) {
+    throw new Error(`Expected 200 for b6b, received ${b6b.status}`);
+  }
   baselineRequests += 1;
   baselineBytes += encoder.encode(await b6b.text()).byteLength;
 
@@ -373,6 +395,9 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     undefined,
     memoryCache,
   );
+  if (initialHomeFetch.status !== 200) {
+    throw new Error(`Expected 200 for initialHomeFetch, received ${initialHomeFetch.status}`);
+  }
   clientCache.dumpInitialData([
     {
       key: 'benchNavPostsLoader:{}',
@@ -390,6 +415,9 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     undefined,
     memoryCache,
   );
+  if (r2.status !== 200) {
+    throw new Error(`Expected 200 for r2, received ${r2.status}`);
+  }
   reknewRequests += 1;
   reknewBytes += r2.bytes;
 
@@ -404,6 +432,9 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     }),
     { actions, loaders, memoryCache },
   );
+  if (r3Res.status !== 200) {
+    throw new Error(`Expected 200 for r3Res, received ${r3Res.status}`);
+  }
   reknewRequests += 1;
   const r3Text = await r3Res.text();
   reknewBytes += encoder.encode(r3Text).byteLength;
@@ -424,6 +455,9 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     articleEtagAfterAction,
     memoryCache,
   );
+  if (r5.status !== 304) {
+    throw new Error(`Expected 304 for r5, received ${r5.status}`);
+  }
   reknewRequests += 1;
   reknewBytes += r5.bytes;
 
@@ -440,6 +474,9 @@ export async function runNavigationBandwidthBenchmark(): Promise<NavigationBandw
     }),
     { loaders },
   );
+  if (r6.status !== 200) {
+    throw new Error(`Expected 200 for r6, received ${r6.status}`);
+  }
   reknewRequests += 1;
   reknewBytes += encoder.encode(await r6.text()).byteLength;
 
