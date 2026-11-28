@@ -39,6 +39,10 @@ import {
   generatePushScript,
 } from './early-head';
 
+function filterPublicCacheTags(tags: string[]): string[] {
+  return tags.filter((t) => !t.startsWith('__rk_'));
+}
+
 function createNonceSentinel(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
@@ -510,8 +514,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           'Cache-Control',
           `public, max-age=0, s-maxage=${ttlSeconds}, stale-while-revalidate=60`,
         );
-        if (cached.tags.length > 0) {
-          headers.set('Cache-Tag', cached.tags.join(', '));
+        const publicCachedTags = filterPublicCacheTags(cached.tags);
+        if (publicCachedTags.length > 0) {
+          headers.set('Cache-Tag', publicCachedTags.join(', '));
         }
         return new Response(null, { status: 304, headers });
       }
@@ -528,8 +533,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         'Cache-Control',
         `public, max-age=0, s-maxage=${ttlSeconds}, stale-while-revalidate=60`,
       );
-      if (cached.tags.length > 0) {
-        headers.set('Cache-Tag', cached.tags.join(', '));
+      const publicCachedTags = filterPublicCacheTags(cached.tags);
+      if (publicCachedTags.length > 0) {
+        headers.set('Cache-Tag', publicCachedTags.join(', '));
       }
 
       if (request.method === 'HEAD') {
@@ -707,7 +713,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             (await runWithRequestContext(publicShellCtx, () =>
               resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache),
             ));
-          return { loader, args, cacheKey, entry };
+          return { loader, args, cacheKey, validatedKey, entry };
         }),
       );
 
@@ -746,6 +752,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         for (const tag of entry.tags) {
           publicTags.push(tag);
         }
+        publicTags.push(`__rk_loader:${item.loader.id}`);
+        publicTags.push(`__rk_key:${item.validatedKey}`);
         publicStaleTimes.push(entry.remainingTtlMs);
 
         debugLoaders.push({
@@ -1227,6 +1235,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const validatedHeadArgs = parseLoaderArgsSafe(loader, args).value;
             const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
             resolvedHeadEntries.set(validatedCacheKey, { kind: 'public', entry });
+            allTags.push(`__rk_loader:${loader.id}`);
+            allTags.push(`__rk_key:${validatedCacheKey}`);
             const rawCacheKey = buildLoaderCacheKey(loader.id, args);
             initialCache[rawCacheKey] = {
               data: entry.data,
@@ -1349,7 +1359,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 effectiveMemoryCache,
                 preParsed.ok ? { value: validatedArgs } : undefined,
               );
-              return { loader, scope, args, cacheKey, entry, result: undefined };
+              return { loader, scope, args, cacheKey, validatedCacheKey, entry, result: undefined };
             }
 
             const privLoaderStart = performance.now();
@@ -1454,6 +1464,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             for (const tag of entry.tags) {
               allTags.push(tag);
             }
+            allTags.push(`__rk_loader:${task.loader.id}`);
+            allTags.push(`__rk_key:${task.validatedCacheKey}`);
             allStaleTimes.push(entry.remainingTtlMs);
 
             debugLoaders.push({
@@ -1672,8 +1684,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             'Cache-Control',
             `public, max-age=0, s-maxage=${Math.max(0, Math.round(minServerStaleTime / 1000))}, stale-while-revalidate=60`,
           );
-          if (combinedTags.length > 0) {
-            headers.set('Cache-Tag', combinedTags.join(', '));
+          const publicCombinedTags = filterPublicCacheTags(combinedTags);
+          if (publicCombinedTags.length > 0) {
+            headers.set('Cache-Tag', publicCombinedTags.join(', '));
           }
 
           const ifNoneMatch = request.headers.get('if-none-match');

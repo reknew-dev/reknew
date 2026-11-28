@@ -2,8 +2,14 @@ import type React from 'react';
 import { Suspense } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { createHead } from '../../packages/reknew/src/index';
+import { handleAction } from '../../packages/reknew/src/server/handlers/action-handler';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
-import { createTag, serverLoader } from '../../packages/reknew/src/server/loader-action';
+import {
+  createTag,
+  invalidate,
+  serverAction,
+  serverLoader,
+} from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
 import type { RouteManifest } from '../../packages/reknew/src/types';
 
@@ -135,7 +141,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(cachedEntry).not.toBeNull();
     expect(cachedEntry?.jsonPayload).toContain('__REKNEW_NONCE__');
     expect(cachedEntry?.etag).toBe(etag1);
-    expect(cachedEntry?.tags).toEqual(['article:42']);
+    expect(cachedEntry?.tags).toContain('article:42');
 
     const req2 = new Request('https://example.com/posts/42');
     const res2 = await handleSsr(req2, {
@@ -773,7 +779,127 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(res4.status).toBe(200);
     expect(queryRenderCount).toBe(2);
   });
+
+  it('invalidates shell:/... SSR cache for tagless public loaders on invalidate(loader, args) and invalidate(loader)', async () => {
+    const memoryCache = createServerMemoryCache();
+    noTagVersion = 1;
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'noTagRoute',
+          pattern: '/no-tag',
+          component: NoTagPublicPage as React.ComponentType<Record<string, unknown>>,
+          loaders: [wrappedNoTagPublicLoader],
+        },
+      ],
+      match: (pathname: string) =>
+        pathname === '/no-tag'
+          ? {
+              id: 'noTagRoute',
+              pattern: '/no-tag',
+              params: {},
+              component: NoTagPublicPage as React.ComponentType<Record<string, unknown>>,
+              loaders: [wrappedNoTagPublicLoader],
+            }
+          : null,
+    };
+
+    const res1 = await handleSsr(new Request('https://example.com/no-tag'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('Cache-Tag')).toBeNull();
+    expect(await res1.text()).toContain('Version 1');
+
+    noTagVersion = 2;
+    const invByKeyAction = serverAction(
+      async () => {
+        invalidate(noTagPublicLoader, { id: '1' });
+        return { ok: true };
+      },
+      { id: 'invNoTagByKeyAction' },
+    );
+
+    const actRes1 = await handleAction(
+      new Request('https://example.com/_reknew/action/invNoTagByKeyAction', {
+        method: 'POST',
+        headers: { 'X-Reknew-Request': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ args: {}, activeLoaders: [] }),
+      }),
+      {
+        actions: { invNoTagByKeyAction: invByKeyAction },
+        loaders: { noTagPublicShellLoader: noTagPublicLoader },
+        memoryCache,
+      },
+    );
+    expect(actRes1.status).toBe(200);
+
+    const res2 = await handleSsr(new Request('https://example.com/no-tag'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res2.status).toBe(200);
+    expect(res2.headers.get('Cache-Tag')).toBeNull();
+    expect(await res2.text()).toContain('Version 2');
+
+    noTagVersion = 3;
+    const invBareAction = serverAction(
+      async () => {
+        invalidate(noTagPublicLoader);
+        return { ok: true };
+      },
+      { id: 'invNoTagBareAction' },
+    );
+
+    const actRes2 = await handleAction(
+      new Request('https://example.com/_reknew/action/invNoTagBareAction', {
+        method: 'POST',
+        headers: { 'X-Reknew-Request': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ args: {}, activeLoaders: [] }),
+      }),
+      {
+        actions: { invNoTagBareAction: invBareAction },
+        loaders: { noTagPublicShellLoader: noTagPublicLoader },
+        memoryCache,
+      },
+    );
+    expect(actRes2.status).toBe(200);
+
+    const res3 = await handleSsr(new Request('https://example.com/no-tag'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(res3.status).toBe(200);
+    expect(await res3.text()).toContain('Version 3');
+  });
 });
+
+let noTagVersion = 1;
+
+const noTagPublicLoader = serverLoader(
+  async (_args: { id: string }) => ({ label: `Version ${noTagVersion}` }),
+  {
+    id: 'noTagPublicShellLoader',
+    scope: 'public',
+    serverStaleTime: 60_000,
+  },
+);
+
+const wrappedNoTagPublicLoader = Object.defineProperties(
+  (a: unknown) => noTagPublicLoader(a as { id: string }),
+  Object.getOwnPropertyDescriptors(noTagPublicLoader),
+) as unknown as typeof noTagPublicLoader;
+Object.assign(wrappedNoTagPublicLoader, {
+  argsSource: 'literal' as const,
+  literalArgs: { id: '1' },
+});
+
+function NoTagPublicPage() {
+  const data = noTagPublicLoader.read({ id: '1' });
+  return <div>{data.label}</div>;
+}
 
 let queryRenderCount = 0;
 

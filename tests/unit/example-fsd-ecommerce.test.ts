@@ -99,6 +99,6 @@ describe('examples/fsd-ecommerce verification', () => {
     expect(shell?.jsonPayload).toContain('Loading user profile...');
     expect(shell?.jsonPayload).toContain('Reknew Mechanical Keyboard');
     expect(shell?.jsonPayload).not.toContain('Antigravity User');
-    expect(shell?.tags).toEqual(['products-list']);
+    expect(shell?.tags).toContain('products-list');
   });
 });

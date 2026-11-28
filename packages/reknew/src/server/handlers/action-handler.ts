@@ -192,6 +192,12 @@ export async function handleAction(
         await options.memoryCache.deleteByPrefix(`${key}:`);
       }
     }
+    if (invalidatedKeys.length > 0) {
+      const syntheticTags = invalidatedKeys.map((key) =>
+        key.includes(':') ? `__rk_key:${key}` : `__rk_loader:${key}`,
+      );
+      await options.memoryCache.invalidateTags(syntheticTags);
+    }
   }
 
   const updatedLoaders: Record<
