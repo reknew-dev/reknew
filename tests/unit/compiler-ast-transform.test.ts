@@ -673,4 +673,70 @@ export const l = serverLoader(async () => 1, extOpts);
     expect(result.code).not.toContain('helperB');
     expect(result.code).not.toContain('./db.server');
   });
+
+  it('strips dead sibling declarators around serverLoader in multi-declarator const without MagicString conflicts', () => {
+    const source = [
+      "import { PrismaClient } from '@prisma/client';",
+      "import { serverLoader } from 'reknew';",
+      "const db = new PrismaClient(), myLoader = serverLoader(async () => db.query(), { scope: 'public' });",
+      'export { myLoader };',
+    ].join('\n');
+
+    const result = transformServerCode(source, {
+      id: '/src/multi-decl-loader.ts',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain('PrismaClient');
+    expect(result.code).not.toContain('db.query');
+    expect(result.code).not.toContain('serverLoader(');
+    expect(result.code).toContain('myLoader = __createLoaderProxy(');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript', 'jsx'] }),
+    ).not.toThrow();
+  });
+
+  it('keeps valid ESM when middle declarator is serverLoader and both outer declarators are dead', () => {
+    const source = [
+      "import { PrismaClient } from '@prisma/client';",
+      "import { serverLoader } from 'reknew';",
+      "const a = new PrismaClient(), b = serverLoader(async () => a.x(), { scope: 'public' }), c = new PrismaClient();",
+      'export { b };',
+    ].join('\n');
+
+    const result = transformServerCode(source, {
+      id: '/src/multi-decl-middle.ts',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain('PrismaClient');
+    expect(result.code).not.toContain('a.x()');
+    expect(result.code).toContain('b = __createLoaderProxy(');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript', 'jsx'] }),
+    ).not.toThrow();
+  });
+
+  it('removes unexported unused serverLoader and avoids injecting unused proxy import', () => {
+    const source = [
+      "import { PrismaClient } from '@prisma/client';",
+      "import { serverLoader } from 'reknew';",
+      'const db = new PrismaClient();',
+      'const internalLoader = serverLoader(async () => db.query());',
+      'export const ok = 1;',
+    ].join('\n');
+
+    const result = transformServerCode(source, {
+      id: '/src/unexported-loader.ts',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain('internalLoader');
+    expect(result.code).not.toContain('PrismaClient');
+    expect(result.code).not.toContain('__createLoaderProxy');
+    expect(result.code).toContain('export const ok = 1;');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript', 'jsx'] }),
+    ).not.toThrow();
+  });
 });
