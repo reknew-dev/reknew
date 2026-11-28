@@ -493,6 +493,12 @@ export interface RouteManifest {
     layoutChunks?: string[];
   }>;
   match: (pathname: string) => MatchedRoute | null;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic root layout component
+  rootLayout?: ComponentType<any>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic root not-found component
+  notFound?: ComponentType<any>;
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic root error component
+  error?: ComponentType<any>;
 }
 
 /**
