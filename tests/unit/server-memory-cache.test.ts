@@ -572,7 +572,6 @@ describe('ServerMemoryCache and stampede coalescing', () => {
       async delete() {},
       async invalidateTags() {},
       async deleteByPrefix() {},
-      async clear() {},
     };
 
     const cache = createServerMemoryCache({

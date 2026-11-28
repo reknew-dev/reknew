@@ -483,7 +483,6 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
 
       const res = await handlePrivateBatch(req, {
         loaders: { [secretErrLoader.id]: secretErrLoader },
-        allowedOrigins: ['https://example.com'],
       });
       expect(res.status).toBe(200);
       const body = (await res.json()) as { errors: Record<string, { message: string }> };
