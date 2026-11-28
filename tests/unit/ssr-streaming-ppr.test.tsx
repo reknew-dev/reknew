@@ -231,7 +231,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     });
 
     expect(res1.status).toBe(200);
-    expect(res1.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res1.headers.get('X-Reknew-Shell')).toBe('1');
     expect(publicCallCount).toBe(1);
     expect(privateCallCount).toBe(1);
 
@@ -272,7 +272,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     });
 
     expect(res2.status).toBe(200);
-    expect(res2.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res2.headers.get('X-Reknew-Shell')).toBe('1');
     expect(publicCallCount).toBe(1);
     expect(privateCallCount).toBe(2);
 
@@ -531,7 +531,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     });
 
     expect(res.status).toBe(200);
-    expect(res.headers.get('X-Reknew-PPR')).toBeNull();
+    expect(res.headers.get('X-Reknew-Shell')).toBeNull();
     const html = await res.text();
     expect(html).toContain('<title>Dashboard for Alice</title>');
   });
@@ -669,7 +669,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       serverMemoryCache: createServerMemoryCache(),
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res.headers.get('X-Reknew-Shell')).toBe('1');
 
     const reader = res.body?.getReader();
     expect(reader).toBeDefined();
@@ -844,7 +844,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       serverMemoryCache: createServerMemoryCache(),
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res.headers.get('X-Reknew-Shell')).toBe('1');
     const html = await res.text();
     const cacheIdx = html.indexOf('id="__REKNEW_CACHE__"');
     const rootIdx = html.indexOf('<div id="root">');
@@ -992,11 +992,11 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       const res = await handleSsr(new Request('https://example.com/ppr-timeout-fallback'), {
         manifest,
         serverMemoryCache: memoryCache,
-        pprShellTimeoutMs: 50,
+        shellTimeoutMs: 50,
       });
 
       expect(res.status).toBe(200);
-      expect(res.headers.get('X-Reknew-PPR')).toBeNull();
+      expect(res.headers.get('X-Reknew-Shell')).toBeNull();
       const html = await res.text();
       expect(html).toContain('Public: <!-- -->pub-ok');
       expect(html).toContain('Private: <!-- -->priv-ok');
@@ -1029,11 +1029,11 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       serverMemoryCache: memoryCache,
     });
     expect(res.status).toBe(200);
-    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res.headers.get('X-Reknew-Shell')).toBe('1');
     const html = await res.text();
     expect(html).toContain('window.__REKNEW_PUSH__("pprRawSchemaPrivateLoader:{}"');
     expect(html).not.toContain('pprRawSchemaPrivateLoader:{"limit":10}');
-    expect(html).toContain('window.__REKNEW_PPR__ = true;');
+    expect(html).toContain('window.__REKNEW_SHELL__ = true;');
     expect(html).toContain('window.__REKNEW_PUSH__("__reknew_stream_end__", true)');
   });
 });

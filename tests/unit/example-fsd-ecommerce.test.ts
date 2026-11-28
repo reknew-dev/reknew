@@ -85,7 +85,7 @@ describe('examples/fsd-ecommerce verification', () => {
     });
 
     expect(res.status).toBe(200);
-    expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res.headers.get('X-Reknew-Shell')).toBe('1');
 
     const html = await res.text();
     expect(html).toContain('Featured Products');

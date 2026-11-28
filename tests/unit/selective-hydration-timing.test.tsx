@@ -65,7 +65,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     document.body.innerHTML = '';
     window.__REKNEW_Q__ = undefined;
     window.__REKNEW_PUSH__ = undefined;
-    window.__REKNEW_PPR__ = undefined;
+    window.__REKNEW_SHELL__ = undefined;
   });
 
   it('fulfills in-flight streaming promise when setEntryData is called', async () => {
@@ -230,7 +230,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     expect(screen.getByTestId('fast-view').textContent).toBe('Updated Header');
   });
 
-  it('auto-enables suspendOnMissing when __REKNEW_PPR__ is true and flushes unpushed pending entries on __reknew_stream_end__', async () => {
+  it('auto-enables suspendOnMissing when __REKNEW_SHELL__ is true and flushes unpushed pending entries on __reknew_stream_end__', async () => {
     const script = document.createElement('script');
     script.id = '__REKNEW_CACHE__';
     script.type = 'application/json';
@@ -239,7 +239,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     });
     document.body.appendChild(script);
 
-    window.__REKNEW_PPR__ = true;
+    window.__REKNEW_SHELL__ = true;
     window.__REKNEW_Q__ = [];
 
     const fetcherSpy = vi.fn().mockImplementation(async (loaderId: string) => {
@@ -276,7 +276,7 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
     await act(async () => {
       window.__REKNEW_PUSH__?.('__reknew_stream_end__', true);
     });
-    expect(window.__REKNEW_PPR__).toBe(false);
+    expect(window.__REKNEW_SHELL__).toBe(false);
     expect(screen.getByTestId('slow-view').textContent).toBe('Unhoisted Slow Fetched');
     expect(fetcherSpy).toHaveBeenCalledWith('slowLoader', undefined, expect.anything());
 

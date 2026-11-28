@@ -539,7 +539,7 @@ describe('handleSsr streaming SSR handler', () => {
         serverMemoryCache: memoryCache,
       });
       expect(res.status).toBe(200);
-      expect(res.headers.get('X-Reknew-PPR')).toBe('1');
+      expect(res.headers.get('X-Reknew-Shell')).toBe('1');
       const html = await res.text();
       const cacheMatch = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
       const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
@@ -624,7 +624,7 @@ describe('handleSsr streaming SSR handler', () => {
       const res3 = await handleSsr(new Request('https://example.com/dynamic-shared-ttl'), {
         manifest: ssrManifest,
         serverMemoryCache: memoryCache,
-        disablePpr: true,
+        disableShellStreaming: true,
       });
       expect(res3.status).toBe(200);
       expect(execCount).toBe(1);

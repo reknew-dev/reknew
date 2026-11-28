@@ -147,7 +147,7 @@ describe('SSR remaining TTL calculation on static and hybrid cache hits', () => 
 
     expect(logs.length).toBe(1);
     const log1 = logs[0] as DebugSsrLogEvent;
-    expect(log1.mode).toBe('HYBRID');
+    expect(log1.mode).toBe('SHELL');
     expect(log1.shellStatus).toBe('MISS');
     expect(log1.ttlSeconds).toBe(600);
     expect(log1.loaders?.[0]?.ttlSeconds).toBe(600);
@@ -168,7 +168,7 @@ describe('SSR remaining TTL calculation on static and hybrid cache hits', () => 
 
     expect(logs.length).toBe(2);
     const log2 = logs[1] as DebugSsrLogEvent;
-    expect(log2.mode).toBe('HYBRID');
+    expect(log2.mode).toBe('SHELL');
     expect(log2.shellStatus).toBe('HIT');
     expect(log2.ttlSeconds).toBe(450);
     expect(log2.loaders?.[0]?.status).toBe('HIT');

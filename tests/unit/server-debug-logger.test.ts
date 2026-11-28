@@ -108,10 +108,10 @@ describe('Debug logger tree formatter (formatDebugLog)', () => {
     expect(output).toBe(expected);
   });
 
-  it('formats SSR:HYBRID showing shell status, total time, and mixed loaders', () => {
+  it('formats SSR:SHELL showing shell status, total time, and mixed loaders', () => {
     const event: DebugSsrLogEvent = {
       kind: 'ssr',
-      mode: 'HYBRID',
+      mode: 'SHELL',
       path: '/',
       shellStatus: 'HIT',
       shellDurationMs: 0.3,
@@ -138,7 +138,7 @@ describe('Debug logger tree formatter (formatDebugLog)', () => {
 
     const output = formatDebugLog(event);
     const expected = [
-      '[SSR:HYBRID] / | shell: HIT (0.3ms) | total: 6.8ms | ttl: 580s',
+      '[SSR:SHELL] / | HIT (0.3ms) | total: 6.8ms | ttl: 580s',
       '  └─ loaders :',
       '     ├─ [public] productListLoader() | HIT (0.0ms) | ttl: 580s | tags: [products-list]',
       '     └─ [private] userProfileLoader() | MISS (6.1ms) | tags: [user-profile]',

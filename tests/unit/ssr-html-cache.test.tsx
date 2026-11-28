@@ -131,7 +131,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(html1).toContain(`nonce="${nonce1}"`);
     expect(html1).not.toContain('__REKNEW_NONCE__');
 
-    const cachedEntry = await memoryCache.get('html:/posts/42');
+    const cachedEntry = await memoryCache.get('shell:/posts/42');
     expect(cachedEntry).not.toBeNull();
     expect(cachedEntry?.jsonPayload).toContain('__REKNEW_NONCE__');
     expect(cachedEntry?.etag).toBe(etag1);
@@ -326,7 +326,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(privateCallCount).toBe(1);
     expect(res1.headers.get('Cache-Control')).toBe('private, no-store, no-cache, no-transform');
 
-    const entry = await memoryCache.get('html:/account');
+    const entry = await memoryCache.get('shell:/account');
     expect(entry).toBeNull();
 
     const res2 = await handleSsr(new Request('https://example.com/account'), {
@@ -337,7 +337,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(privateCallCount).toBe(2);
   });
 
-  it('does not cache HTML when disableHtmlCache is true', async () => {
+  it('does not cache HTML when disableShellCache is true', async () => {
     let callCount = 0;
     const memoryCache = createServerMemoryCache();
 
@@ -376,17 +376,17 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     await handleSsr(new Request('https://example.com/counted'), {
       manifest,
       serverMemoryCache: memoryCache,
-      disableHtmlCache: true,
+      disableShellCache: true,
     });
     expect(callCount).toBe(1);
 
-    const entry = await memoryCache.get('html:/counted');
+    const entry = await memoryCache.get('shell:/counted');
     expect(entry).toBeNull();
 
     await handleSsr(new Request('https://example.com/counted'), {
       manifest,
       serverMemoryCache: memoryCache,
-      disableHtmlCache: true,
+      disableShellCache: true,
     });
     expect(callCount).toBe(2);
   });
@@ -422,7 +422,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
       'public, max-age=0, s-maxage=300, stale-while-revalidate=60',
     );
 
-    const entry = await memoryCache.get('html:/about');
+    const entry = await memoryCache.get('shell:/about');
     expect(entry).not.toBeNull();
 
     const res2 = await handleSsr(new Request('https://example.com/about'), {
@@ -470,7 +470,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     const html = await res.text();
     expect(html).toContain('secret@example.com');
     expect(res.headers.get('Cache-Control')).toBe('private, no-store, no-cache');
-    expect(await memoryCache.get('html:/mixed-unhoisted')).toBeNull();
+    expect(await memoryCache.get('shell:/mixed-unhoisted')).toBeNull();
   });
 
   it('preserves literal __REKNEW_NONCE__ text in rendered HTML content when caching and replaying', async () => {
@@ -564,7 +564,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
       expect(errRes.status).toBe(200);
       await errRes.text();
       expect(errRes.headers.get('Cache-Control')).toContain('no-store');
-      expect(await memoryCache.get('html:/suspense-err')).toBeNull();
+      expect(await memoryCache.get('shell:/suspense-err')).toBeNull();
     } finally {
       errSpy.mockRestore();
     }
@@ -614,7 +614,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(pubRes2.status).toBe(200);
     const pubHtml2 = await pubRes2.text();
     expect(pubHtml2).toContain('unhoistedPubHitLoader:{\\"id\\":\\"42\\"}');
-    expect(await memoryCache.get('html:/unhoisted-pub')).toBeNull();
+    expect(await memoryCache.get('shell:/unhoisted-pub')).toBeNull();
 
     const schemaRes1 = await handleSsr(new Request('https://example.com/defaulted-schema'), {
       manifest,
@@ -622,7 +622,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     });
     expect(schemaRes1.status).toBe(200);
     expect(await schemaRes1.text()).toContain('Page: <!-- -->1');
-    expect(await memoryCache.get('html:/defaulted-schema')).not.toBeNull();
+    expect(await memoryCache.get('shell:/defaulted-schema')).not.toBeNull();
 
     const schemaRes2 = await handleSsr(new Request('https://example.com/defaulted-schema'), {
       manifest,
@@ -662,7 +662,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
     expect(cacheJson['rawEmptyArgsSchemaPublicLoader:{}']).toBeDefined();
     expect(cacheJson['rawEmptyArgsSchemaPublicLoader:{"page":1}']).toBeUndefined();
-    expect(await memoryCache.get('html:/raw-schema-public')).not.toBeNull();
+    expect(await memoryCache.get('shell:/raw-schema-public')).not.toBeNull();
   });
 
   it('emits Cache-Control, Cache-Tag, ETag, and 304 for pure public SSR in serverless mode without serverMemoryCache', async () => {
