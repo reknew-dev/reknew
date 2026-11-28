@@ -321,6 +321,7 @@ export interface DataCache extends CacheClient {
     invalidatedKeys?: string[],
   ): void;
   clearErrorEntries?(keyPrefix?: string): void;
+  setEphemeralControlEnvelope?(key: CacheKey, envelope: ControlEnvelope): void;
   addRevisionToken(token: string, tags: string[], expireAt?: number): void;
   getRevisionTokenForTags(tags: string[]): string | undefined;
   touchEntry(key: CacheKey, serverRemainingTtlMs?: number): void;
