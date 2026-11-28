@@ -1793,9 +1793,22 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const docCloseBytes = encoder.encode('</body>\n</html>');
 
       let streamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+      const enqueueCombined = (
+        controller: ReadableStreamDefaultController<Uint8Array>,
+        chunk: Uint8Array,
+      ): void => {
+        if (streamCancelled) {
+          return;
+        }
+        try {
+          controller.enqueue(chunk);
+        } catch {
+          streamCancelled = true;
+        }
+      };
       const combinedStream = new ReadableStream<Uint8Array>({
         async start(controller) {
-          controller.enqueue(earlyHeadBytes);
+          enqueueCombined(controller, earlyHeadBytes);
 
           const reader = reactStream.getReader();
           streamReader = reader;
@@ -1806,7 +1819,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 break;
               }
               if (value) {
-                controller.enqueue(value);
+                enqueueCombined(controller, value);
               }
             }
           } finally {
@@ -1814,19 +1827,27 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             streamReader = null;
           }
 
-          controller.enqueue(rootCloseBytes);
+          if (streamCancelled) {
+            return;
+          }
+
+          enqueueCombined(controller, rootCloseBytes);
 
           const hasUnhoistedPrivate =
             resolvedUnhoistedEntries.some((item) => item.entry.scope === 'private') ||
             (requestContext.getExecutedLoaders?.() ?? []).some((item) => item.scope === 'private');
           if (isPurePublic && hasUnhoistedPrivate) {
-            controller.enqueue(
+            enqueueCombined(
+              controller,
               encoder.encode(generatePushScript(nonce, '__reknew_userScope__', ssrUserScope)),
             );
           }
 
           for (const item of resolvedUnhoistedEntries) {
-            controller.enqueue(encoder.encode(generatePushScript(nonce, item.key, item.entry)));
+            enqueueCombined(
+              controller,
+              encoder.encode(generatePushScript(nonce, item.key, item.entry)),
+            );
           }
 
           if (requestContext.getExecutedLoaders) {
@@ -1860,8 +1881,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
           });
 
-          controller.enqueue(docCloseBytes);
-          controller.close();
+          enqueueCombined(controller, docCloseBytes);
+          if (!streamCancelled) {
+            controller.close();
+          }
         },
         async cancel(reason) {
           streamCancelled = true;
