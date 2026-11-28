@@ -55,6 +55,9 @@ export interface ServerCacheStoreAdapter {
   invalidateTags(tags: string[]): Promise<void>;
 }
 
+/** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
+export type SsrShellCacheMode = 'all' | 'static-only' | 'off';
+
 export interface ReknewConfig {
   mode: 'stateful' | 'serverless';
   debug?: boolean | ReknewDebugOptions;
@@ -74,8 +77,8 @@ export interface ReknewConfig {
     shellTimeoutMs?: number;
     cacheQueryAllowlist?: string[];
     cacheQueryIgnore?: string[];
-    disableShellCache?: boolean;
-    disableShellStreaming?: boolean;
+    /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
+    shellCache?: SsrShellCacheMode;
   };
   images?: {
     breakpoints?: number[];
