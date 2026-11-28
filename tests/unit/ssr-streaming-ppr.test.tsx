@@ -1,7 +1,7 @@
 import type React from 'react';
 import { Suspense } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { useRouter } from '../../packages/reknew/src/index';
+import { createHead, useRouter } from '../../packages/reknew/src/index';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
 import { createTag, notFound, serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { createServerMemoryCache } from '../../packages/reknew/src/server/memory-cache';
@@ -1102,7 +1102,140 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it('does not invoke SHELL private loader handler when schema.parse throws and streams error envelope', async () => {
+    let handlerCalls = 0;
+    const pubLoader = serverLoader(async () => ({ title: 'Pub' }), {
+      id: 'shellSchemaPubLoader',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+    const badSchemaPrivLoader = serverLoader(
+      async () => {
+        handlerCalls += 1;
+        return { secret: 'nope' };
+      },
+      {
+        id: 'shellBadSchemaPrivLoader',
+        scope: 'private',
+        schema: {
+          parse: () => {
+            throw new Error('Invalid SHELL private args');
+          },
+        },
+      },
+    );
+
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) =>
+        pathname === '/shell-bad-schema'
+          ? {
+              id: 'shell-bad-schema',
+              pattern: '^/shell-bad-schema$',
+              params: {},
+              component: () => (
+                <ShellBadSchemaMixedPage pubLoader={pubLoader} privLoader={badSchemaPrivLoader} />
+              ),
+              loaders: [pubLoader, badSchemaPrivLoader],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/shell-bad-schema'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(handlerCalls).toBe(0);
+    expect(html).toContain('"$type":"error"');
+    expect(html).toContain('Invalid SHELL private args');
+  });
+
+  it('attaches synthetic loader and key tags for tagless public head.loader on SHELL cache entries', async () => {
+    const taglessHeadLoader = serverLoader(
+      async ({ slug }: { slug: string }) => ({ title: slug }),
+      {
+        id: 'shellTaglessHeadLoader',
+        scope: 'public',
+        serverStaleTime: 60_000,
+      },
+    );
+    const pubLoader = serverLoader(async () => ({ title: 'Pub' }), {
+      id: 'shellTaglessHeadPubLoader',
+      scope: 'public',
+      serverStaleTime: 60_000,
+    });
+    const privLoader = serverLoader(async () => ({ user: 'alice' }), {
+      id: 'shellTaglessHeadPrivLoader',
+      scope: 'private',
+    });
+
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) =>
+        pathname === '/shell-tagless-head'
+          ? {
+              id: 'shell-tagless-head',
+              pattern: '^/shell-tagless-head$',
+              params: {},
+              component: () => (
+                <ShellBadSchemaMixedPage pubLoader={pubLoader} privLoader={privLoader} />
+              ),
+              loaders: [pubLoader, privLoader],
+              head: createHead(
+                taglessHeadLoader,
+                () => ({ slug: 'hello' }),
+                ({ data }) => ({ title: data.title }),
+              ),
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/shell-tagless-head'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res.status).toBe(200);
+    await res.text();
+    const cached = await memoryCache.get('shell:/shell-tagless-head');
+    expect(cached).not.toBeNull();
+    expect(cached?.tags).toContain('__rk_loader:shellTaglessHeadLoader');
+    expect(cached?.tags).toContain('__rk_key:shellTaglessHeadLoader:{"slug":"hello"}');
+  });
 });
+
+function ShellBadSchemaPrivChild({
+  privLoader,
+}: {
+  privLoader: { read: (args: Record<string, never>) => { secret: string } };
+}) {
+  const data = privLoader.read({});
+  return <span>{data.secret}</span>;
+}
+
+function ShellBadSchemaMixedPage({
+  pubLoader,
+  privLoader,
+}: {
+  pubLoader: { read: (args: Record<string, never>) => { title: string } };
+  privLoader: { read: (args: Record<string, never>) => { secret: string } };
+}) {
+  const pub = pubLoader.read({});
+  return (
+    <div>
+      <h1>{pub.title}</h1>
+      <Suspense fallback={<span>Loading...</span>}>
+        <ShellBadSchemaPrivChild privLoader={privLoader} />
+      </Suspense>
+    </div>
+  );
+}
 
 const cancelPublicLoader = serverLoader(async () => ({ title: 'Cancel Public' }), {
   id: 'cancelPublicLoader',
