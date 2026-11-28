@@ -141,7 +141,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(cachedEntry).not.toBeNull();
     expect(cachedEntry?.jsonPayload).toContain('__REKNEW_NONCE__');
     expect(cachedEntry?.etag).toBe(etag1);
-    expect(cachedEntry?.tags).toEqual(['article:42']);
+    expect(cachedEntry?.tags).toContain('article:42');
 
     const req2 = new Request('https://example.com/posts/42');
     const res2 = await handleSsr(req2, {

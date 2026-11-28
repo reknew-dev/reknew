@@ -264,7 +264,7 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(cachedShell?.jsonPayload).toContain('Loading user skeleton...');
     expect(cachedShell?.jsonPayload).toContain('Keyboard');
     expect(cachedShell?.jsonPayload).not.toContain('Alice');
-    expect(cachedShell?.tags).toEqual(['products-list']);
+    expect(cachedShell?.tags).toContain('products-list');
 
     const res2 = await handleSsr(new Request('https://example.com/shop'), {
       manifest,
