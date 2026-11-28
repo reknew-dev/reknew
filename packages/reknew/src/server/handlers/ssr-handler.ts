@@ -774,6 +774,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         React.createElement(RouterRoot, {
           manifest: options.manifest,
           initialPath: `${url.pathname}${url.search}`,
+          shellMode: true,
         }),
       );
 
@@ -823,6 +824,19 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         fallbackToDynamic = true;
       } finally {
         clearTimeout(shellTimer);
+      }
+
+      if (
+        !shellTimedOut &&
+        !fallbackToDynamic &&
+        shellReactHtml.includes('data-reknew-shell-suspended="1"')
+      ) {
+        fallbackToDynamic = true;
+        if (options.debug !== false) {
+          console.warn(
+            `[reknew] SSR shell for "${url.pathname}" suspended at the route boundary; falling back to DYNAMIC SSR. Wrap private loader reads in a local <Suspense> boundary to enable shell caching.`,
+          );
+        }
       }
 
       if (shellTimedOut || fallbackToDynamic) {

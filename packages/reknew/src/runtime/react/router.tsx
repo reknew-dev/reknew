@@ -252,6 +252,8 @@ export interface RouterRootProps {
   loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
+  /** Internal flag enabled during static shell rendering to detect route-level suspension. */
+  shellMode?: boolean;
   children?: ReactNode;
 }
 
@@ -345,6 +347,7 @@ export function RouterRoot({
   loadingComponent,
   notFoundComponent,
   errorComponent,
+  shellMode,
   children,
 }: RouterRootProps) {
   const cacheContext = useContext(DataCacheContext);
@@ -706,7 +709,15 @@ export function RouterRoot({
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
-          <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
+          <Suspense
+            fallback={
+              shellMode ? (
+                <template data-reknew-shell-suspended="1" />
+              ) : EffectiveLoading ? (
+                <EffectiveLoading />
+              ) : null
+            }
+          >
             <Component params={currentParams} searchParams={searchParams} />
             <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
           </Suspense>
@@ -734,7 +745,17 @@ export function RouterRoot({
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
-          <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>{content}</Suspense>
+          <Suspense
+            fallback={
+              shellMode ? (
+                <template data-reknew-shell-suspended="1" />
+              ) : EffectiveLoading ? (
+                <EffectiveLoading />
+              ) : null
+            }
+          >
+            {content}
+          </Suspense>
         </RouteErrorBoundary>
       );
     }
