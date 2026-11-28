@@ -6,6 +6,7 @@ import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler
 import {
   createTag,
   getRequestContext,
+  notFound,
   redirect,
   serverLoader,
 } from '../../packages/reknew/src/server/loader-action';
@@ -942,6 +943,73 @@ describe('handleSsr streaming SSR handler', () => {
     expect(privRes.status).toBe(200);
     await privRes.text();
     expect(privateParseCount).toBe(1);
+  });
+
+  it('renders manifest.notFound wrapped in manifest.rootLayout as 404 HTML on unmatched routes', async () => {
+    const RootLayout = ({ children }: { children: React.ReactNode }) => (
+      <div data-testid="root-layout">{children}</div>
+    );
+    const RootNotFound = () => <h1 data-testid="custom-404">Custom Root 404</h1>;
+
+    const manifest: RouteManifest = {
+      routes: [],
+      rootLayout: RootLayout,
+      notFound: RootNotFound,
+      match: () => null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/unknown-path'), {
+      manifest,
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(404);
+    expect(res.headers.get('content-type')).toContain('text/html');
+    expect(res.headers.get('cache-control')).toBe('no-cache, no-store');
+    const html = await res.text();
+    expect(html).toContain('Custom Root 404');
+    expect(html).toContain('root-layout');
+  });
+
+  it('renders matchedRoute.notFound as 404 HTML when a loader returns notFound()', async () => {
+    const missingLoader = serverLoader(
+      async () => notFound(),
+      { scope: 'public', staleTime: 60_000 },
+    );
+    const RouteLayout = ({ children }: { children: React.ReactNode }) => (
+      <section data-testid="route-layout">{children}</section>
+    );
+    const RouteNotFound = () => <p data-testid="route-404">Post Not Found</p>;
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/posts/missing') {
+          return {
+            id: 'post-detail',
+            pattern: '/posts/missing',
+            params: {},
+            component: () => <div>Never Rendered</div>,
+            layouts: [RouteLayout],
+            notFound: RouteNotFound,
+            loaders: [missingLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/posts/missing'), {
+      manifest,
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(404);
+    expect(res.headers.get('content-type')).toContain('text/html');
+    expect(res.headers.get('cache-control')).toBe('no-cache, no-store');
+    const html = await res.text();
+    expect(html).toContain('Post Not Found');
+    expect(html).toContain('route-layout');
   });
 });
 

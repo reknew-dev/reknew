@@ -126,4 +126,41 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(serverManifestCode).toContain('export function getActions()');
     expect(serverManifestCode).not.toContain('React.lazy');
   });
+
+  it('wires root app/not-found.tsx and app/error.tsx across routes, server-manifest, and client-entry', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(appDir, { recursive: true });
+
+    writeFileSync(join(appDir, 'layout.tsx'), 'export default function RootLayout() {}');
+    writeFileSync(join(appDir, 'page.tsx'), 'export default function HomePage() {}');
+    writeFileSync(join(appDir, 'not-found.tsx'), 'export default function RootNotFound() {}');
+    writeFileSync(join(appDir, 'error.tsx'), 'export default function RootError() {}');
+
+    const plugin = reknew();
+    const configResolved = plugin.configResolved as (config: { root: string }) => void;
+    configResolved({ root: tempDir });
+
+    const buildStart = plugin.buildStart as () => void;
+    buildStart();
+
+    const load = plugin.load as (id: string) => string | null;
+    const routesCode = load('\0virtual:reknew/routes') ?? '';
+    const serverManifestCode = load('\0virtual:reknew/server-manifest') ?? '';
+    const clientEntryCode = load('\0virtual:reknew/client-entry') ?? '';
+
+    expect(routesCode).toContain('import("/app/not-found.tsx")');
+    expect(routesCode).toContain('import("/app/error.tsx")');
+    expect(routesCode).toContain('rootLayout:');
+    expect(routesCode).toContain('notFound:');
+    expect(routesCode).toContain('error:');
+
+    expect(serverManifestCode).toContain('"/app/not-found.tsx"');
+    expect(serverManifestCode).toContain('"/app/error.tsx"');
+    expect(serverManifestCode).toContain('rootLayout:');
+    expect(serverManifestCode).toContain('notFound:');
+    expect(serverManifestCode).toContain('error:');
+
+    expect(clientEntryCode).toContain('notFoundComponent: manifest.notFound');
+    expect(clientEntryCode).toContain('errorComponent: manifest.error');
+  });
 });
