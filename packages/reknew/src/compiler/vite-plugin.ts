@@ -947,7 +947,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
               getSessionUser: resolvedDev?.getSessionUser,
               resolveUserScope: resolvedDev?.resolveUserScope,
-              disableHtmlCache: true,
+              disableShellCache: true,
               debug: extractDebugFlag(resolvedDebug),
             });
             const nfHeaders = new Headers(nfResponse.headers);
