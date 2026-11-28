@@ -226,4 +226,80 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     expect(thirdRes.status).toBe(200);
     expect(await thirdRes.text()).toContain('2:<!--$--><span>3</span>');
   });
+
+  it('derives identical HMAC userScope across SSR, private-batch, and action endpoints when only getSessionUser and secrets are provided', async () => {
+    const privLoader = serverLoader(async () => ({ ok: true }), {
+      id: 'edgeHmacPrivLoader',
+      scope: 'private',
+    });
+
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'home',
+            pattern: '/',
+            component: () => React.createElement('h1', null, 'Edge Priv'),
+            loaders: [privLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/'
+            ? {
+                id: 'home',
+                pattern: '/',
+                params: {},
+                component: () => React.createElement('h1', null, 'Edge Priv'),
+                loaders: [privLoader],
+              }
+            : null,
+      },
+      loaders: { edgeGreetingLoader, edgeHmacPrivLoader: privLoader },
+      actions: { edgeUpdateAction },
+      getSessionUser: () => ({ id: 'u42' }),
+      secrets: ['shared-secret'],
+    });
+
+    const ssrRes = await handler.fetch(new Request('https://edge.example.com/'));
+    expect(ssrRes.status).toBe(200);
+    const ssrHtml = await ssrRes.text();
+    const ssrCacheMatch = ssrHtml.match(
+      /<script[^>]*id="__REKNEW_CACHE__"[^>]*>([\s\S]*?)<\/script>/,
+    );
+    expect(ssrCacheMatch?.[1]).toBeTruthy();
+    const ssrPayload = JSON.parse(ssrCacheMatch?.[1] ?? '{}') as { userScope?: string };
+    expect(ssrPayload.userScope).toMatch(/^hmac_/);
+
+    const batchRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/private-batch', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-reknew-request': '1',
+          origin: 'https://edge.example.com',
+        },
+        body: JSON.stringify({
+          loaders: [{ loaderId: 'edgeHmacPrivLoader', args: {} }],
+        }),
+      }),
+    );
+    expect(batchRes.status).toBe(200);
+    const batchPayload = (await batchRes.json()) as { userScope?: string };
+    expect(batchPayload.userScope).toBe(ssrPayload.userScope);
+
+    const actionRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/action/edgeUpdateAction', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-reknew-request': '1',
+          origin: 'https://edge.example.com',
+        },
+        body: JSON.stringify({ args: { text: 'hello' } }),
+      }),
+    );
+    expect(actionRes.status).toBe(200);
+    const actionPayload = (await actionRes.json()) as { userScope?: string };
+    expect(actionPayload.userScope).toBe(ssrPayload.userScope);
+  });
 });

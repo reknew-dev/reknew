@@ -32,6 +32,7 @@ import {
   mergeContextResponseHeaders,
   runWithRequestContext,
 } from '../request-context';
+import { deriveUserScope } from '../user-scope';
 import {
   createCspHeader,
   generateCspNonce,
@@ -154,41 +155,6 @@ function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
     value !== null &&
     (value as Record<string, unknown>).$type === 'error'
   );
-}
-
-async function computeUserScopeHmac(userId: string, secret: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(userId));
-  return Array.from(new Uint8Array(sig))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-async function resolveSsrUserScope(
-  request: Request,
-  options: SsrHandlerOptions,
-  sessionUser?: unknown,
-): Promise<string> {
-  if (options.resolveUserScope) {
-    return await options.resolveUserScope(request);
-  }
-  if (sessionUser !== undefined && sessionUser !== null && options.userScopeSecret) {
-    const userId =
-      typeof sessionUser === 'object' && 'id' in sessionUser
-        ? String((sessionUser as { id: unknown }).id)
-        : String(sessionUser);
-    if (userId.length > 0) {
-      return `hmac_${await computeUserScopeHmac(userId, options.userScopeSecret)}`;
-    }
-  }
-  return 'guest';
 }
 
 function isPurePublicRoute(matchedRoute: MatchedRoute): boolean {
@@ -943,7 +909,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const sessionUser = options.getSessionUser
         ? await options.getSessionUser(request)
         : undefined;
-      const ssrUserScope = await resolveSsrUserScope(request, options, sessionUser);
+      const ssrUserScope = await deriveUserScope({
+        request,
+        resolveUserScope: options.resolveUserScope,
+        sessionUser,
+        userScopeSecret: options.userScopeSecret,
+      });
 
       const requestContext = createRequestContext({
         requestId: reqNonce,
@@ -1115,7 +1086,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   const nonce = generateCspNonce();
   const csp = createCspHeader(nonce, options.cspTemplate);
   const sessionUser = options.getSessionUser ? await options.getSessionUser(request) : undefined;
-  const ssrUserScope = await resolveSsrUserScope(request, options, sessionUser);
+  const ssrUserScope = await deriveUserScope({
+    request,
+    resolveUserScope: options.resolveUserScope,
+    sessionUser,
+    userScopeSecret: options.userScopeSecret,
+  });
 
   const requestContext = createRequestContext({
     requestId: nonce,

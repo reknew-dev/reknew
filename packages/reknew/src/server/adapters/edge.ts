@@ -11,6 +11,7 @@ import { handleSsr } from '../handlers/ssr-handler';
 import { getAllServerActions, getAllServerLoaders } from '../loader-action';
 import { createServerMemoryCache, type ServerMemoryCache } from '../memory-cache';
 import type { RequestContextOptions } from '../request-context';
+import { deriveUserScope } from '../user-scope';
 
 /** Single chunk entry from Vite's production `manifest.json`. */
 export interface ViteManifestChunk {
@@ -220,9 +221,12 @@ export function createRequestHandler(
       const sessionUser = options.getSessionUser
         ? await options.getSessionUser(request)
         : undefined;
-      const userScope = options.resolveUserScope
-        ? await options.resolveUserScope(request)
-        : undefined;
+      const userScope = await deriveUserScope({
+        request,
+        resolveUserScope: options.resolveUserScope,
+        sessionUser,
+        userScopeSecret: options.secrets?.[0],
+      });
       const contextInit: RequestContextOptions = {
         cookies,
         headers,

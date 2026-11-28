@@ -1366,4 +1366,155 @@ export default function Page() {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('derives identical HMAC userScope between dev SSR and dev private-batch RPC when dev.getSessionUser and security.secrets are configured', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-userscope-${Date.now()}`);
+    try {
+      mkdirSync(join(tempDir, 'app'), { recursive: true });
+      writeFileSync(
+        join(tempDir, 'app', 'page.tsx'),
+        "import { serverLoader } from 'reknew'; export const pageLoader = serverLoader(async () => ({ ok: true }), { id: 'devHmacPrivLoader', scope: 'private' }); export default function HomePage() { const d = pageLoader.read({}); return d; }",
+        'utf8',
+      );
+
+      const serverMod = await import('../../packages/reknew/src/server/index');
+      const React = await import('react');
+      const devPrivLoader = serverMod.serverLoader(async () => ({ ok: true }), {
+        id: 'devHmacPrivLoader',
+        scope: 'private',
+      });
+
+      const plugin = reknew({
+        dev: {
+          getSessionUser: () => ({ id: 'u42' }),
+        },
+        security: {
+          secrets: ['shared-secret'],
+        },
+      });
+      await (plugin.configResolved as (c: unknown) => Promise<void>)?.({
+        root: tempDir,
+        command: 'serve',
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: {
+            url?: string;
+            method?: string;
+            headers: Record<string, string>;
+            [Symbol.asyncIterator]?: () => AsyncIterator<Buffer>;
+          },
+          res: {
+            statusCode: number;
+            statusMessage: string;
+            setHeader: (k: string, v: unknown) => void;
+            write: (chunk: unknown) => void;
+            end: (chunk?: unknown) => void;
+          },
+          next: () => void,
+        ) => Promise<void>
+      > = [];
+
+      const mockServer = {
+        middlewares: {
+          use: (fn: (typeof middlewares)[number]) => middlewares.push(fn),
+        },
+        watcher: { on: () => {} },
+        moduleGraph: { getModuleById: () => null },
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            return {
+              ...serverMod,
+              getAllServerLoaders: () => new Map([['devHmacPrivLoader', devPrivLoader]]),
+              getAllServerActions: () => new Map(),
+            };
+          }
+          return {
+            default: () => React.createElement('div', null, 'Dev Home'),
+            pageLoader: devPrivLoader,
+          };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const ssrChunks: Buffer[] = [];
+      let ssrStatus = 0;
+      await middleware?.(
+        {
+          url: '/',
+          method: 'GET',
+          headers: { accept: 'text/html', host: 'localhost:5173' },
+        },
+        {
+          statusCode: 0,
+          statusMessage: '',
+          setHeader: () => {},
+          write: (c: unknown) =>
+            ssrChunks.push(c instanceof Uint8Array ? Buffer.from(c) : Buffer.from(String(c))),
+          end: (c?: unknown) => {
+            if (ssrStatus === 0) ssrStatus = 200;
+            if (c) {
+              ssrChunks.push(c instanceof Uint8Array ? Buffer.from(c) : Buffer.from(String(c)));
+            }
+          },
+        },
+        () => {},
+      );
+      const ssrHtml = Buffer.concat(ssrChunks).toString('utf8');
+      const ssrCacheMatch = ssrHtml.match(
+        /<script[^>]*id="__REKNEW_CACHE__"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(ssrCacheMatch?.[1]).toBeTruthy();
+      const ssrPayload = JSON.parse(ssrCacheMatch?.[1] ?? '{}') as { userScope?: string };
+      expect(ssrPayload.userScope).toMatch(/^hmac_/);
+
+      const rpcChunks: Buffer[] = [];
+      const rpcRes = {
+        statusCode: 0,
+        statusMessage: '',
+        setHeader: () => {},
+        write: (c: unknown) =>
+          rpcChunks.push(c instanceof Uint8Array ? Buffer.from(c) : Buffer.from(String(c))),
+        end: (c?: unknown) => {
+          if (c) {
+            rpcChunks.push(c instanceof Uint8Array ? Buffer.from(c) : Buffer.from(String(c)));
+          }
+        },
+      };
+      const reqBody = Buffer.from(
+        JSON.stringify({
+          loaders: [{ loaderId: 'devHmacPrivLoader', args: {} }],
+        }),
+        'utf8',
+      );
+      await middleware?.(
+        {
+          url: '/_reknew/private-batch',
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-reknew-request': '1',
+            host: 'localhost:5173',
+            origin: 'http://localhost:5173',
+          },
+          async *[Symbol.asyncIterator]() {
+            yield reqBody;
+          },
+        },
+        rpcRes,
+        () => {},
+      );
+      expect(rpcRes.statusCode).toBe(200);
+      const rpcPayload = JSON.parse(Buffer.concat(rpcChunks).toString('utf8')) as {
+        userScope?: string;
+      };
+      expect(rpcPayload.userScope).toBe(ssrPayload.userScope);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
