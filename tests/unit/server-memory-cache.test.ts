@@ -520,4 +520,37 @@ describe('ServerMemoryCache and stampede coalescing', () => {
     expect(await adapterCache.get('userLoader:{}')).not.toBeNull();
     expect(adapterDeleteByPrefixSpy).toHaveBeenCalledWith('postLoader:');
   });
+
+  it('prevents stale in-flight fetchOrSet writes when deleteByPrefix runs before compute resolves', async () => {
+    const cache = createServerMemoryCache();
+    let resolveSlowCompute: ((value: ServerCacheEntry) => void) | undefined;
+    let markSlowEntered: (() => void) | undefined;
+    const slowEntered = new Promise<void>((resolve) => {
+      markSlowEntered = resolve;
+    });
+
+    const slowCompute = vi.fn(
+      () =>
+        new Promise<ServerCacheEntry>((resolve) => {
+          resolveSlowCompute = resolve;
+          markSlowEntered?.();
+        }),
+    );
+
+    const pendingFetch = cache.fetchOrSet('prefixRace:{"id":"1"}', slowCompute);
+    await slowEntered;
+
+    await cache.deleteByPrefix('prefixRace:');
+
+    resolveSlowCompute?.({
+      jsonPayload: JSON.stringify({ stale: true }),
+      etag: 'W/"stale"',
+      tags: ['prefix-race'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await pendingFetch;
+
+    expect(await cache.get('prefixRace:{"id":"1"}')).toBeNull();
+  });
 });

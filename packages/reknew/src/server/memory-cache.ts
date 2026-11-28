@@ -245,9 +245,13 @@ export function createServerMemoryCache(options?: ServerMemoryCacheOptions): Ser
         );
       }
     }
-    for (const k of inFlightMap.keys()) {
+    for (const k of Array.from(inFlightMap.keys())) {
       if (k.startsWith(prefix)) {
         inFlightMap.delete(k);
+        evictedDelSeqFloor = Math.max(
+          evictedDelSeqFloor,
+          setBoundedSeq(deletedKeySeq, k, mutationSeq),
+        );
       }
     }
     if (storeAdapter?.deleteByPrefix) {
