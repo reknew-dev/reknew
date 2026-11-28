@@ -645,7 +645,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
     if (!existsSync(appDir)) {
       return;
     }
-    currentManifest = generateRouteManifest(appDir, projectRoot);
+    currentManifest = generateRouteManifest(appDir, projectRoot, resolvedAliases);
     const dts = generateRoutesDeclaration(currentManifest.routes);
     if (!existsSync(dotReknewDir)) {
       mkdirSync(dotReknewDir, { recursive: true });

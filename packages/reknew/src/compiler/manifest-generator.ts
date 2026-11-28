@@ -316,15 +316,76 @@ const ALL_RESOLVE_EXTENSIONS = [
   '/index.js',
 ];
 
+export type PathAliasConfig =
+  | Record<string, string>
+  | Array<{ find: string | RegExp; replacement: string }>;
+
+function applyPathAlias(
+  importSource: string,
+  projectRoot: string,
+  aliases?: PathAliasConfig,
+): string | null {
+  if (aliases) {
+    if (Array.isArray(aliases)) {
+      for (const entry of aliases) {
+        if (typeof entry.find === 'string') {
+          if (importSource === entry.find) {
+            return resolve(projectRoot, entry.replacement);
+          }
+          if (entry.find.endsWith('/') && importSource.startsWith(entry.find)) {
+            return resolve(projectRoot, entry.replacement, importSource.slice(entry.find.length));
+          }
+          if (!entry.find.endsWith('/') && importSource.startsWith(`${entry.find}/`)) {
+            return resolve(
+              projectRoot,
+              entry.replacement,
+              importSource.slice(entry.find.length + 1),
+            );
+          }
+        } else if (entry.find instanceof RegExp && entry.find.test(importSource)) {
+          return resolve(projectRoot, importSource.replace(entry.find, entry.replacement));
+        }
+      }
+    } else {
+      for (const [findKey, replacement] of Object.entries(aliases)) {
+        if (importSource === findKey) {
+          return resolve(projectRoot, replacement);
+        }
+        if (findKey.endsWith('/') && importSource.startsWith(findKey)) {
+          return resolve(projectRoot, replacement, importSource.slice(findKey.length));
+        }
+        if (!findKey.endsWith('/') && importSource.startsWith(`${findKey}/`)) {
+          return resolve(projectRoot, replacement, importSource.slice(findKey.length + 1));
+        }
+      }
+    }
+  }
+  if (importSource.startsWith('@/')) {
+    return join(projectRoot, 'src', importSource.slice(2));
+  }
+  return null;
+}
+
+function isLocalOrAliasedImport(
+  importSource: string,
+  projectRoot: string,
+  aliases?: PathAliasConfig,
+): boolean {
+  if (importSource.startsWith('.') || importSource.startsWith('/')) {
+    return true;
+  }
+  return applyPathAlias(importSource, projectRoot, aliases) !== null;
+}
+
 function resolveModuleFilePath(
   projectRoot: string,
   fromRelPath: string,
   importSource: string,
+  aliases?: PathAliasConfig,
 ): string | null {
   const fromDir = dirname(join(projectRoot, fromRelPath));
-  const baseTarget = importSource.startsWith('@/')
-    ? join(projectRoot, 'src', importSource.slice(2))
-    : resolve(fromDir, importSource);
+  const aliasedTarget = applyPathAlias(importSource, projectRoot, aliases);
+  const baseTarget = aliasedTarget ?? resolve(fromDir, importSource);
 
   for (const ext of ALL_RESOLVE_EXTENSIONS) {
     const candidate = `${baseTarget}${ext}`;
@@ -415,8 +476,9 @@ export function resolveExportedLoaderMetadata(
   importSource: string,
   exportName: string,
   visitedFiles = new Set<string>(),
+  aliases?: PathAliasConfig,
 ): ResolvedLoaderMetadata | null {
-  const targetFile = resolveModuleFilePath(projectRoot, fromRelPath, importSource);
+  const targetFile = resolveModuleFilePath(projectRoot, fromRelPath, importSource, aliases);
   if (!targetFile || visitedFiles.has(targetFile)) {
     return null;
   }
@@ -478,6 +540,7 @@ export function resolveExportedLoaderMetadata(
               stmt.source.value,
               origName,
               visitedFiles,
+              aliases,
             );
             if (res) return res;
           }
@@ -492,6 +555,7 @@ export function resolveExportedLoaderMetadata(
         stmt.source.value,
         exportName,
         visitedFiles,
+        aliases,
       );
       if (res) return res;
     }
@@ -771,6 +835,7 @@ export function analyzeRouteModule(
   code: string,
   filePath: string,
   projectRoot?: string,
+  aliases?: PathAliasConfig,
 ): RouteModuleAnalysis {
   let hasHead = false;
   let hoistedLoaders: HoistedLoaderAnalysis[] = [];
@@ -795,7 +860,10 @@ export function analyzeRouteModule(
           importBindings.set(spec.local.name, { source: src, importedName });
         }
       }
-      if ((src.startsWith('.') || src.startsWith('@/')) && !/\.server(?:\.|$)/.test(src)) {
+      const isTrackableImport = projectRoot
+        ? isLocalOrAliasedImport(src, projectRoot, aliases)
+        : src.startsWith('.') || src.startsWith('@/');
+      if (isTrackableImport && !/\.server(?:\.|$)/.test(src)) {
         relativeImports.push(src);
       }
     } else if (
@@ -803,7 +871,10 @@ export function analyzeRouteModule(
       typeof node.source?.value === 'string'
     ) {
       const src: string = node.source.value;
-      if ((src.startsWith('.') || src.startsWith('@/')) && !/\.server(?:\.|$)/.test(src)) {
+      const isTrackableImport = projectRoot
+        ? isLocalOrAliasedImport(src, projectRoot, aliases)
+        : src.startsWith('.') || src.startsWith('@/');
+      if (isTrackableImport && !/\.server(?:\.|$)/.test(src)) {
         relativeImports.push(src);
       }
     } else if (
@@ -920,13 +991,18 @@ export function analyzeRouteModule(
     for (const l of hoistedLoaders) {
       const binding = importBindings.get(l.loaderName);
       if (binding) {
-        const targetFile = resolveModuleFilePath(projectRoot, filePath, binding.source);
+        if (!isLocalOrAliasedImport(binding.source, projectRoot, aliases)) {
+          continue;
+        }
+        const targetFile = resolveModuleFilePath(projectRoot, filePath, binding.source, aliases);
         if (targetFile) {
           const meta = resolveExportedLoaderMetadata(
             projectRoot,
             filePath,
             binding.source,
             binding.importedName,
+            new Set<string>(),
+            aliases,
           );
           if (!meta) {
             continue;
@@ -986,11 +1062,33 @@ export function extractHeadModule(code: string, filePath = 'head.tsx'): string {
       stmt.type === 'ExportNamedDeclaration' &&
       stmt.declaration?.type === 'VariableDeclaration'
     ) {
+      let containsHead = false;
+      const names = new Set<string>();
       for (const decl of stmt.declaration.declarations) {
-        if (decl.id?.type === 'Identifier' && decl.id.name === 'head') {
-          headExportNode = stmt;
+        if (decl.id?.type === 'Identifier') {
+          if (decl.id.name === 'head') {
+            headExportNode = stmt;
+            containsHead = true;
+          } else {
+            names.add(decl.id.name);
+          }
         }
       }
+      if (!containsHead && names.size > 0) {
+        topDecls.push({ node: stmt, names, included: false });
+      }
+    } else if (
+      stmt.type === 'ExportNamedDeclaration' &&
+      (stmt.declaration?.type === 'FunctionDeclaration' ||
+        stmt.declaration?.type === 'ClassDeclaration') &&
+      stmt.declaration.id?.type === 'Identifier' &&
+      stmt.declaration.id.name !== 'head'
+    ) {
+      topDecls.push({
+        node: stmt,
+        names: new Set([stmt.declaration.id.name]),
+        included: false,
+      });
     } else if (
       stmt.type === 'ExportNamedDeclaration' &&
       !stmt.declaration &&
@@ -1155,11 +1253,11 @@ function resolveStaticImportPath(
   projectRoot: string,
   fromRelPath: string,
   importSource: string,
+  aliases?: PathAliasConfig,
 ): string | null {
   const fromDir = dirname(join(projectRoot, fromRelPath));
-  const baseTarget = importSource.startsWith('@/')
-    ? join(projectRoot, 'src', importSource.slice(2))
-    : resolve(fromDir, importSource);
+  const aliasedTarget = applyPathAlias(importSource, projectRoot, aliases);
+  const baseTarget = aliasedTarget ?? resolve(fromDir, importSource);
 
   for (const ext of RESOLVE_CANDIDATE_EXTS) {
     const candidate = `${baseTarget}${ext}`;
@@ -1177,7 +1275,11 @@ function resolveStaticImportPath(
 /**
  * Generates full RouteManifest object by scanning app/ and analyzing AST.
  */
-export function generateRouteManifest(appDir: string, projectRoot: string): RouteManifest {
+export function generateRouteManifest(
+  appDir: string,
+  projectRoot: string,
+  aliases?: PathAliasConfig,
+): RouteManifest {
   const routes = scanRouteTree(appDir, projectRoot);
   const moduleCache = new Map<string, RouteModuleAnalysis>();
 
@@ -1189,7 +1291,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
     const fullPath = join(projectRoot, relPath);
     if (existsSync(fullPath)) {
       const code = readFileSync(fullPath, 'utf8');
-      const analysis = analyzeRouteModule(code, relPath, projectRoot);
+      const analysis = analyzeRouteModule(code, relPath, projectRoot, aliases);
       moduleCache.set(relPath, analysis);
       return analysis;
     }
@@ -1223,7 +1325,7 @@ export function generateRouteManifest(appDir: string, projectRoot: string): Rout
       combinedLoaders.push(...analysis.hoistedLoaders);
 
       for (const imp of analysis.relativeImports ?? []) {
-        const resolvedRel = resolveStaticImportPath(projectRoot, relPath, imp);
+        const resolvedRel = resolveStaticImportPath(projectRoot, relPath, imp, aliases);
         if (resolvedRel) {
           visit(resolvedRel, false);
         }

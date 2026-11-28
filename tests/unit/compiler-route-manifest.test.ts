@@ -447,4 +447,46 @@ export default function DocsPage() {
     );
     expect(route?.hoistedLoaders[0]?.loaderId).toBe(relMatch?.[1]);
   });
+
+  it('excludes external npm package .read() calls from hoistedLoaders and resolves custom path aliases', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'alias-test'), { recursive: true });
+    mkdirSync(join(srcDir, 'pages'), { recursive: true });
+    mkdirSync(join(srcDir, 'entities'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'entities', 'custom.server.ts'),
+      [
+        "import { serverLoader } from 'reknew/server';",
+        "export const customLoader = serverLoader(async () => ({ ok: true }), { scope: 'public' });",
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'pages', 'View.tsx'),
+      [
+        "import { externalStream } from 'some-npm-pkg';",
+        "import { customLoader } from '~/entities/custom.server';",
+        'export function View() {',
+        '  const streamVal = externalStream.read();',
+        '  const data = customLoader.read({});',
+        '  return <div>{String(streamVal)}{String(data.ok)}</div>;',
+        '}',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'alias-test', 'page.tsx'),
+      [
+        "import { View } from '~/pages/View';",
+        'export default function Page() { return <View />; }',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir, { '~': srcDir });
+    const route = manifest.routes.find((r) => r.path === '/alias-test');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders.map((l) => l.loaderName)).toEqual(['customLoader']);
+  });
 });
