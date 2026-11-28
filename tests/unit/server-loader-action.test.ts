@@ -241,4 +241,30 @@ describe('serverLoader, serverAction, and server control helpers', () => {
       expect(ctx.invalidatedTags.has('invalidateTargetLoader:{"id":"42"}')).toBe(false);
     });
   });
+
+  it('accepts optional input args on serverLoader and serverAction when schema applies defaults', async () => {
+    const defaultedSchema = {
+      parse: (raw: unknown): { page: number } => ({
+        page: (raw as { page?: number } | undefined)?.page ?? 1,
+      }),
+      _input: undefined as unknown as { page?: number },
+    };
+
+    const pagedLoader = serverLoader(async (args) => ({ currentPage: args.page }), {
+      id: 'defaultedPagedLoader',
+      scope: 'public',
+      schema: defaultedSchema,
+    });
+
+    const pagedAction = serverAction(async (args) => ({ savedPage: args.page }), {
+      id: 'defaultedPagedAction',
+      schema: defaultedSchema,
+    });
+
+    const loaderRes = await pagedLoader({});
+    const actionRes = await pagedAction({});
+
+    expect(loaderRes).toEqual({ currentPage: 1 });
+    expect(actionRes).toEqual({ savedPage: 1 });
+  });
 });

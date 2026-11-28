@@ -191,10 +191,24 @@ declare module 'reknew/types' {
       writeFileSync(
         entryFile,
         `/// <reference types="vite/client" />
-import type { CacheClient, ReknewConfig, RouteManifest } from 'reknew/types';
+import type { CacheClient, ReknewConfig, RouteManifest, Schema } from 'reknew/types';
 import type { TransformResult } from 'reknew/vite';
-import type { SsrHandlerOptions } from 'reknew/server';
+import { serverLoader, type SsrHandlerOptions } from 'reknew/server';
 import { type AppRoutePath, type DataCacheProvider, useParams } from 'reknew';
+
+const defaultedPageSchema: Schema<{ page: number }, { page?: number }> = {
+  parse: (raw: unknown) => ({
+    page: (raw as { page?: number } | undefined)?.page ?? 1,
+  }),
+};
+const pagedLoader = serverLoader(async (args) => ({ page: args.page }), {
+  id: 'contractPagedLoader',
+  scope: 'public',
+  schema: defaultedPageSchema,
+});
+function readDefaultedPage(): number {
+  return pagedLoader.read({}).page;
+}
 
 const cfg: ReknewConfig = { mode: 'stateful', security: { secrets: ['test-secret'] } };
 const metaEnvCheck: boolean = import.meta.env.DEV;
@@ -214,7 +228,7 @@ export type {
   TransformResult,
   SsrHandlerOptions,
 };
-export type { cfg, checkParams, metaEnvCheck, routePath };
+export type { cfg, checkParams, metaEnvCheck, readDefaultedPage, routePath };
 `,
         'utf8',
       );

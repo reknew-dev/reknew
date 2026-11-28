@@ -5,8 +5,10 @@ export type JsonArray = JsonSerializable[];
 export type JsonObject = { [key: string]: JsonSerializable | undefined };
 export type JsonSerializable = JsonPrimitive | JsonArray | JsonObject;
 
-export interface Schema<TInput> {
-  parse(data: unknown): TInput;
+/** Runtime schema validator compatible with Zod and custom parsers, supporting separate input and output types. */
+export interface Schema<TOutput, TInput = TOutput> {
+  parse(data: unknown): TOutput;
+  readonly _input?: TInput;
 }
 
 export type CacheTag = string & { readonly __brand: unique symbol };
@@ -73,27 +75,29 @@ export interface ReknewConfig {
   };
 }
 
-export type PublicLoaderOptions<TArgs> = {
+export type PublicLoaderOptions<TOutput, TInput = TOutput> = {
   scope: 'public';
-  schema?: Schema<TArgs>;
-  cacheTag?: (args: TArgs) => CacheTag[];
+  schema?: Schema<TOutput, TInput>;
+  cacheTag?: (args: TOutput) => CacheTag[];
   serverStaleTime?: number;
   staleTime?: number;
   gcTime?: number;
   revalidateOnFocus?: boolean;
 };
 
-export type PrivateLoaderOptions<TArgs> = {
+export type PrivateLoaderOptions<TOutput, TInput = TOutput> = {
   scope?: 'private';
-  schema?: Schema<TArgs>;
-  cacheTag?: (args: TArgs) => CacheTag[];
+  schema?: Schema<TOutput, TInput>;
+  cacheTag?: (args: TOutput) => CacheTag[];
   serverStaleTime?: never;
   staleTime?: number;
   gcTime?: number;
   revalidateOnFocus?: boolean;
 };
 
-export type LoaderOptions<TArgs> = PublicLoaderOptions<TArgs> | PrivateLoaderOptions<TArgs>;
+export type LoaderOptions<TOutput, TInput = TOutput> =
+  | PublicLoaderOptions<TOutput, TInput>
+  | PrivateLoaderOptions<TOutput, TInput>;
 
 export interface ClientLoaderMeta {
   scope: 'public' | 'private';
@@ -111,11 +115,11 @@ export interface LoaderClientProxy<TArgs = unknown, TData = unknown> {
 /**
  * Server-side loader with client reading capability.
  */
-export interface ServerLoader<TArgs = unknown, TData = unknown> {
+export interface ServerLoader<TArgs = unknown, TData = unknown, TValidatedArgs = TArgs> {
   (args: TArgs): Promise<TData>;
   readonly id: string;
   readonly scope: 'public' | 'private';
-  readonly options: LoaderOptions<TArgs>;
+  readonly options: LoaderOptions<TValidatedArgs, TArgs>;
   /** Whether the underlying loader handler accepts zero required arguments. */
   readonly acceptsZeroArgs?: boolean;
   read(...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): TData;
@@ -148,18 +152,18 @@ export type InferRouteParams<TArgs> = [TArgs] extends [Record<string, unknown>]
 /**
  * Options for declaring a server action.
  */
-export interface ServerActionOptions<TArgs = unknown> {
+export interface ServerActionOptions<TOutput = unknown, TInput = TOutput> {
   id?: string;
-  schema?: Schema<TArgs>;
+  schema?: Schema<TOutput, TInput>;
 }
 
 /**
  * Server-side action function with metadata.
  */
-export interface ServerAction<TArgs = unknown, TResult = unknown> {
+export interface ServerAction<TArgs = unknown, TResult = unknown, TValidatedArgs = TArgs> {
   (...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): Promise<TResult>;
   readonly id: string;
-  readonly schema?: Schema<TArgs>;
+  readonly schema?: Schema<TValidatedArgs, TArgs>;
 }
 
 export interface ActionClientProxy<TArgs = unknown, TResult = unknown> {

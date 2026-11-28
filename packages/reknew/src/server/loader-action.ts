@@ -153,15 +153,15 @@ export function notFound(): NotFoundEnvelope {
   };
 }
 
-export function serverLoader<TArgs, TData>(
-  handler: (args: TArgs) => Promise<TData> | TData,
-  options: LoaderOptions<TArgs> & { id?: string },
-): ServerLoader<TArgs, TData> {
+export function serverLoader<TOutput, TData, TInput = TOutput>(
+  handler: (args: TOutput) => Promise<TData> | TData,
+  options: LoaderOptions<TOutput, TInput> & { id?: string },
+): ServerLoader<TInput, TData, TOutput> {
   const id = options.id ?? `loader_${++loaderCounter}`;
   const scope = options.scope ?? 'private';
 
-  const loaderFn = async (args: TArgs): Promise<TData> => {
-    const validatedArgs = options.schema ? options.schema.parse(args) : args;
+  const loaderFn = async (args: TInput): Promise<TData> => {
+    const validatedArgs = (options.schema ? options.schema.parse(args) : args) as TOutput;
     const ctx = getRequestContext();
 
     if (ctx) {
@@ -209,7 +209,7 @@ export function serverLoader<TArgs, TData>(
     enumerable: true,
   });
 
-  const clientProxy = __createLoaderProxy<TArgs, TData>(id, {
+  const clientProxy = __createLoaderProxy<TInput, TData>(id, {
     scope,
     staleTime: options.staleTime ?? 0,
     gcTime: options.gcTime ?? 300000,
@@ -217,8 +217,10 @@ export function serverLoader<TArgs, TData>(
   });
 
   Object.defineProperty(loaderFn, 'read', {
-    value: (args: TArgs): TData => {
-      return clientProxy.read(args);
+    value: (args: TInput): TData => {
+      return clientProxy.read(
+        ...([args] as undefined extends TInput ? [args?: TInput] : [args: TInput]),
+      );
     },
     writable: false,
     enumerable: true,
@@ -226,17 +228,17 @@ export function serverLoader<TArgs, TData>(
 
   serverLoadersById.set(id, loaderFn as unknown as ServerLoader<unknown, unknown>);
 
-  return loaderFn as unknown as ServerLoader<TArgs, TData>;
+  return loaderFn as unknown as ServerLoader<TInput, TData, TOutput>;
 }
 
-export function serverAction<TArgs, TResult>(
-  handler: (args: TArgs) => Promise<TResult> | TResult,
-  options?: ServerActionOptions<TArgs>,
-): ServerAction<TArgs, TResult> {
+export function serverAction<TOutput, TResult, TInput = TOutput>(
+  handler: (args: TOutput) => Promise<TResult> | TResult,
+  options?: ServerActionOptions<TOutput, TInput>,
+): ServerAction<TInput, TResult, TOutput> {
   const id = options?.id ?? `action_${++actionCounter}`;
 
-  const actionFn = async (args: TArgs): Promise<TResult> => {
-    const validatedArgs = options?.schema ? options.schema.parse(args) : args;
+  const actionFn = async (args: TInput): Promise<TResult> => {
+    const validatedArgs = (options?.schema ? options.schema.parse(args) : args) as TOutput;
     return await handler(validatedArgs);
   };
 
@@ -254,5 +256,5 @@ export function serverAction<TArgs, TResult>(
 
   serverActionsById.set(id, actionFn as unknown as ServerAction<unknown, unknown>);
 
-  return actionFn as unknown as ServerAction<TArgs, TResult>;
+  return actionFn as unknown as ServerAction<TInput, TResult, TOutput>;
 }
