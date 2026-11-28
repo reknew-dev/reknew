@@ -1,0 +1,139 @@
+import React from 'react';
+import { describe, expect, it } from 'vitest';
+import {
+  createEdgeHandler,
+  resolveBootstrapAssets,
+  serverAction,
+  serverLoader,
+} from '../../packages/reknew/src/server/index';
+import type { RouteManifest } from '../../packages/reknew/src/types';
+
+const edgeGreetingLoader = serverLoader(async () => ({ message: 'Edge Hello' }), {
+  id: 'edgeGreetingLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+const edgeUpdateAction = serverAction(async (args: { text: string }) => ({ saved: args.text }), {
+  id: 'edgeUpdateAction',
+});
+
+function EdgeHomePage() {
+  const greeting = edgeGreetingLoader.read({});
+  return React.createElement('h1', null, greeting.message);
+}
+
+describe('Web Standards edge adapter and Vite manifest asset resolution', () => {
+  it('resolves entry bootstrapModules and deduplicates nested CSS imports without infinite loops', () => {
+    const viteManifest = {
+      'virtual:reknew/client-entry': {
+        file: 'assets/client-entry-abc123.js',
+        css: ['assets/main-111.css'],
+        imports: ['_vendor-chunk.js', '_shared-ui.js'],
+        isEntry: true,
+      },
+      '_vendor-chunk.js': {
+        file: 'assets/vendor-xyz.js',
+        css: ['assets/vendor-222.css', 'assets/main-111.css'],
+        imports: ['_shared-ui.js'],
+      },
+      '_shared-ui.js': {
+        file: 'assets/shared-ui-789.js',
+        css: ['assets/shared-333.css'],
+        imports: ['virtual:reknew/client-entry'],
+      },
+    };
+
+    const assets = resolveBootstrapAssets(viteManifest, 'virtual:reknew/client-entry');
+    expect(assets.bootstrapModules).toEqual(['/assets/client-entry-abc123.js']);
+    expect(assets.stylesheets).toEqual([
+      '/assets/main-111.css',
+      '/assets/vendor-222.css',
+      '/assets/shared-333.css',
+    ]);
+  });
+
+  it('handles public loader, action (maxBodyBytes + resolvePostActionContext), and SSR HTML with stylesheets and bootstrapModules', async () => {
+    const viteManifest = {
+      'virtual:reknew/client-entry': {
+        file: 'assets/entry-edge.js',
+        css: ['assets/app-edge.css'],
+        isEntry: true,
+      },
+    };
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'edge-home',
+            pattern: '^/$',
+            params: {},
+            component: EdgeHomePage as React.ComponentType<Record<string, unknown>>,
+            loaders: [edgeGreetingLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const handler = createEdgeHandler({
+      manifest,
+      loaders: { edgeGreetingLoader },
+      actions: { edgeUpdateAction },
+      viteManifest,
+      clientEntryKey: 'virtual:reknew/client-entry',
+      maxBodyBytes: 64,
+      resolvePostActionContext: async () => ({
+        userScope: 'hmac_edge_user',
+      }),
+    });
+
+    const ssrRes = await handler.fetch(new Request('https://edge.example.com/'));
+    expect(ssrRes.status).toBe(200);
+    const ssrHtml = await ssrRes.text();
+    expect(ssrHtml).toContain('Edge Hello');
+    expect(ssrHtml).toContain('<link rel="stylesheet" href="/assets/app-edge.css"/>');
+    expect(ssrHtml).toContain('/assets/entry-edge.js');
+
+    const loaderRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/loader/edgeGreetingLoader?args=%7B%7D', {
+        headers: { 'X-Reknew-Request': '1' },
+      }),
+    );
+    expect(loaderRes.status).toBe(200);
+    const loaderJson = (await loaderRes.json()) as { data: { message: string } };
+    expect(loaderJson.data).toEqual({ message: 'Edge Hello' });
+
+    const oversizeActionRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/action/edgeUpdateAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: { text: 'a'.repeat(100) } }),
+      }),
+    );
+    expect(oversizeActionRes.status).toBe(413);
+
+    const okActionRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/action/edgeUpdateAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ args: { text: 'ok' } }),
+      }),
+    );
+    expect(okActionRes.status).toBe(200);
+    const actionJson = (await okActionRes.json()) as {
+      actionResult: { saved: string };
+      userScope?: string;
+    };
+    expect(actionJson.actionResult).toEqual({ saved: 'ok' });
+    expect(actionJson.userScope).toBe('hmac_edge_user');
+  });
+});

@@ -38,6 +38,7 @@ export function createCspHeader(nonce: string, customTemplate?: string): string 
 export interface EarlyHeadOptions {
   nonce: string;
   headHtml?: string;
+  stylesheets?: string[];
   lang?: string;
   rootId?: string;
 }
@@ -49,6 +50,12 @@ export function generateEarlyHeadHtml(options: EarlyHeadOptions): string {
   const lang = escapeHtmlAttr(options.lang ?? 'en');
   const rootId = escapeHtmlAttr(options.rootId ?? 'root');
   const nonce = escapeHtmlAttr(options.nonce);
+  const stylesheetTags =
+    options.stylesheets && options.stylesheets.length > 0
+      ? options.stylesheets
+          .map((href) => `\n  <link rel="stylesheet" href="${escapeHtmlAttr(href)}"/>`)
+          .join('')
+      : '';
   const head = options.headHtml ? `\n  ${options.headHtml}` : '';
 
   return `<!DOCTYPE html>
@@ -59,7 +66,7 @@ export function generateEarlyHeadHtml(options: EarlyHeadOptions): string {
   <script nonce="${nonce}">
     window.__REKNEW_Q__ = [];
     window.__REKNEW_PUSH__ = function(k, v) { window.__REKNEW_Q__.push([k, v]); };
-  </script>${head}
+  </script>${stylesheetTags}${head}
 </head>
 <body>
   <div id="${rootId}">`;

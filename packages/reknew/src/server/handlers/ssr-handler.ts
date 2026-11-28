@@ -71,6 +71,7 @@ export interface SsrHandlerOptions {
   manifest: RouteManifest;
   buildId?: string;
   bootstrapModules?: string[];
+  stylesheets?: string[];
   lang?: string;
   rootId?: string;
   cspTemplate?: string;
@@ -845,6 +846,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         const earlyHeadHtml = generateEarlyHeadHtml({
           nonce: placeholderNonce,
           headHtml,
+          stylesheets: options.stylesheets,
           lang: options.lang,
           rootId: options.rootId,
         });
@@ -1565,6 +1567,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const earlyHeadHtml = generateEarlyHeadHtml({
         nonce,
         headHtml,
+        stylesheets: options.stylesheets,
         lang: options.lang,
         rootId: options.rootId,
       });
