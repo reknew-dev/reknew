@@ -1356,4 +1356,49 @@ describe('DataCache core store', () => {
     expect(snapshot.status).toBe('resolved');
     expect(snapshot.data).toBeUndefined();
   });
+
+  it('deduplicates concurrent refetchEntryWithGuards calls via inFlightPromises when invalidate is called twice', async () => {
+    let resolveFetch!: (val: { status: number; data: unknown }) => void;
+    const fetcher = vi.fn(
+      () =>
+        new Promise<{ status: number; data: unknown }>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    const c = createDataCache({ fetcher });
+    const key = 'dedupLoader:{}';
+    c.setEntryData(key, { count: 1 }, { scope: 'public', tags: ['items'], staleTime: 60_000 });
+    const unsub = c.subscribeKey(key, () => {});
+
+    const p1 = c.invalidate('items' as CacheTag);
+    const p2 = c.invalidate('items' as CacheTag);
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    resolveFetch({ status: 200, data: { count: 2 } });
+    await Promise.all([p1, p2]);
+
+    expect(c.getSnapshot(key).data).toEqual({ count: 2 });
+    unsub();
+  });
+
+  it('preserves resolved UI and data when background refetch triggered by invalidate throws', async () => {
+    const fetcher = vi.fn().mockRejectedValue(new Error('background network failure'));
+    const c = createDataCache({ fetcher });
+    const key = 'bgFailLoader:{}';
+    c.setEntryData(
+      key,
+      { title: 'Stable UI' },
+      { scope: 'public', tags: ['posts'], staleTime: 60_000 },
+    );
+    const unsub = c.subscribeKey(key, () => {});
+
+    await c.invalidate('posts' as CacheTag);
+
+    const snapshot = c.getSnapshot(key);
+    expect(snapshot.status).toBe('resolved');
+    expect(snapshot.data).toEqual({ title: 'Stable UI' });
+    unsub();
+  });
 });

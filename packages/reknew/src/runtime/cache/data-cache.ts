@@ -684,11 +684,19 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     if (!effectiveFetcher) {
       return Promise.resolve();
     }
+    const existingInFlight = inFlightPromises.get(key);
+    if (existingInFlight) {
+      return existingInFlight.then(
+        () => undefined,
+        () => undefined,
+      );
+    }
     const reqGen = baseWriteGen.get(key) ?? 0;
     const reqEpoch = externalScopeEpoch;
     const revToken = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
 
-    return effectiveFetcher(loaderId, args, {
+    let refetchPromise!: Promise<unknown>;
+    refetchPromise = effectiveFetcher(loaderId, args, {
       etag: entry.etag,
       scope: entry.scope,
       rev: revToken,
@@ -700,7 +708,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         if ((baseWriteGen.get(key) ?? 0) !== reqGen) {
           return;
         }
-        if (res.status === 200 && res.data !== undefined) {
+        if (res.status === 200) {
           if (isControlEnvelope(res.data)) {
             entries.delete(key);
             notifySubscribers(key);
@@ -725,10 +733,24 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         if ((baseWriteGen.get(key) ?? 0) !== reqGen) {
           return;
         }
-        if (err instanceof Error) {
+        const latestEntry = entries.get(key);
+        if (latestEntry?.status === 'resolved') {
+          latestEntry.isRevalidating = false;
+          latestEntry.lastRevalidateErrorAt = performance.now();
+        } else if (err instanceof Error) {
           setEntryError(key, err);
         }
+      })
+      .finally(() => {
+        if (inFlightPromises.get(key) === refetchPromise) {
+          inFlightPromises.delete(key);
+          inFlightScopes.delete(key);
+        }
       });
+
+    inFlightPromises.set(key, refetchPromise);
+    inFlightScopes.set(key, entry.scope);
+    return refetchPromise as Promise<void>;
   }
 
   function applyActionSuccess(
