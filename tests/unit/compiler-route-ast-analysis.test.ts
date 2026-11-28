@@ -205,4 +205,17 @@ export default function Page({ params, searchParams }: { params: { id: string };
       ]),
     );
   });
+
+  it('retains exported helper declarations referenced by head in extractHeadModule', () => {
+    const code = [
+      "import { createHead } from 'reknew';",
+      "export const SITE_NAME = 'Reknew';",
+      'export const head = createHead(() => ({ title: SITE_NAME }));',
+      'export default function Page() { return null; }',
+    ].join('\n');
+
+    const extracted = extractHeadModule(code, 'app/page.tsx');
+    expect(extracted).toContain("export const SITE_NAME = 'Reknew';");
+    expect(extracted).toContain('export const head = createHead');
+  });
 });
