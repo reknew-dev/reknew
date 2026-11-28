@@ -68,6 +68,14 @@ export interface ReknewConfig {
     serverOnlyPackages?: string[];
     preventPublicLoaderCrossSite?: boolean;
     requireReknewRequest?: boolean;
+    maxActionBodyBytes?: number;
+  };
+  ssr?: {
+    shellTimeoutMs?: number;
+    cacheQueryAllowlist?: string[];
+    cacheQueryIgnore?: string[];
+    disableShellCache?: boolean;
+    disableShellStreaming?: boolean;
   };
   images?: {
     breakpoints?: number[];
