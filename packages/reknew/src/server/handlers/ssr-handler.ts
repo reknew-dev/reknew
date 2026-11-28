@@ -506,6 +506,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   const isPurePublic = isPurePublicRoute(matchedRoute);
   const isGetOrHead = request.method === 'GET' || request.method === 'HEAD';
   const searchSuffix = buildCanonicalSearchSuffix(url.searchParams, options);
+  const routerInitialSearch =
+    options.cacheQueryAllowlist || options.cacheQueryIgnore ? searchSuffix : url.search;
   const cacheKey = `shell:${url.pathname}${searchSuffix}`;
 
   if (isPurePublic && isGetOrHead && options.serverMemoryCache && shellCacheMode !== 'off') {
@@ -837,7 +839,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         { cache: shellDataCache },
         React.createElement(RouterRoot, {
           manifest: options.manifest,
-          initialPath: `${url.pathname}${url.search}`,
+          initialPath: `${url.pathname}${routerInitialSearch}`,
           shellMode: true,
         }),
       );
@@ -1630,6 +1632,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               if (isRedirectEnvelope(entry) || isNotFoundEnvelope(entry)) {
                 return { status: 200, data: entry };
               }
+              requestContext.recordExecutedLoader?.({
+                loaderId,
+                args,
+                scope: 'public',
+                durationMs: entry.durationMs,
+                tags: entry.tags,
+                ttlSeconds: Math.max(0, Math.round(entry.remainingTtlMs / 1000)),
+                status: entry.status,
+              });
               resolvedUnhoistedEntries.push({
                 key: `${loaderId}:${canonicalJson(args)}`,
                 entry: {
@@ -1678,7 +1689,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         { initialData: initialCache, cache: serverCache },
         React.createElement(RouterRoot, {
           manifest: options.manifest,
-          initialPath: `${url.pathname}${url.search}`,
+          initialPath: `${url.pathname}${routerInitialSearch}`,
         }),
       );
 
