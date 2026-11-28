@@ -20,6 +20,15 @@ declare global {
   }
 }
 
+export function isExpectedShellAbortError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    message.includes('__REKNEW_SHELL_BOUNDARY__') ||
+    message.includes('Switched to client rendering') ||
+    message.includes('server rendering aborted')
+  );
+}
+
 function applyHydratedCacheValue(
   cache: DataCache,
   key: string,
@@ -255,6 +264,18 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
   const root = hydrateRoot(
     container,
     <DataCacheProvider cache={cache}>{options.element}</DataCacheProvider>,
+    {
+      onRecoverableError(error) {
+        if (isExpectedShellAbortError(error)) {
+          return;
+        }
+        if (typeof reportError === 'function') {
+          reportError(error);
+        } else {
+          console.error(error);
+        }
+      },
+    },
   );
 
   const durationMs = typeof performance !== 'undefined' ? performance.now() - startTime : 0;
