@@ -23,6 +23,44 @@ function EdgeHomePage() {
   return React.createElement('h1', null, greeting.message);
 }
 
+let shellPublicCalls = 0;
+let shellPrivateCalls = 0;
+
+const edgeShellPubLoader = serverLoader(
+  async () => {
+    shellPublicCalls++;
+    return { pub: shellPublicCalls };
+  },
+  { id: 'edgeShellPub', scope: 'public', serverStaleTime: 60_000 },
+);
+
+const edgeShellPrivLoader = serverLoader(
+  async () => {
+    shellPrivateCalls++;
+    return { priv: shellPrivateCalls };
+  },
+  { id: 'edgeShellPriv', scope: 'private' },
+);
+
+function EdgeMixedPrivPart() {
+  const priv = edgeShellPrivLoader.read({});
+  return React.createElement('span', null, String(priv.priv));
+}
+
+function EdgeMixedPage() {
+  const pub = edgeShellPubLoader.read({});
+  return React.createElement(
+    'div',
+    null,
+    `${pub.pub}:`,
+    React.createElement(
+      React.Suspense,
+      { fallback: '...' },
+      React.createElement(EdgeMixedPrivPart),
+    ),
+  );
+}
+
 describe('Web Standards edge adapter and Vite manifest asset resolution', () => {
   it('resolves entry bootstrapModules and deduplicates nested CSS imports without infinite loops', () => {
     const viteManifest = {
@@ -135,5 +173,57 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     };
     expect(actionJson.actionResult).toEqual({ saved: 'ok' });
     expect(actionJson.userScope).toBe('hmac_edge_user');
+  });
+
+  it('forwards shellCache static-only and off modes through createEdgeHandler', async () => {
+    shellPublicCalls = 0;
+    shellPrivateCalls = 0;
+
+    const mixedManifest: RouteManifest = {
+      routes: [
+        {
+          id: 'mixed',
+          pattern: '/mixed',
+          component: EdgeMixedPage,
+          loaders: [edgeShellPubLoader, edgeShellPrivLoader],
+        },
+      ],
+      match: (pathname: string) =>
+        pathname === '/mixed'
+          ? {
+              id: 'mixed',
+              pattern: '/mixed',
+              params: {},
+              component: EdgeMixedPage,
+              loaders: [edgeShellPubLoader, edgeShellPrivLoader],
+            }
+          : null,
+    };
+
+    const staticOnlyHandler = createEdgeHandler({
+      manifest: mixedManifest,
+      loaders: { edgeShellPub: edgeShellPubLoader, edgeShellPriv: edgeShellPrivLoader },
+      secrets: ['edge-shell-secret'],
+      shellCache: 'static-only',
+    });
+
+    const firstRes = await staticOnlyHandler.fetch(new Request('https://edge.example.com/mixed'));
+    expect(firstRes.status).toBe(200);
+    expect(await firstRes.text()).toContain('1:<!--$--><span>1</span>');
+
+    const secondRes = await staticOnlyHandler.fetch(new Request('https://edge.example.com/mixed'));
+    expect(secondRes.status).toBe(200);
+    expect(await secondRes.text()).toContain('1:<!--$--><span>2</span>');
+
+    const offHandler = createEdgeHandler({
+      manifest: mixedManifest,
+      loaders: { edgeShellPub: edgeShellPubLoader, edgeShellPriv: edgeShellPrivLoader },
+      secrets: ['edge-shell-secret'],
+      shellCache: 'off',
+    });
+
+    const thirdRes = await offHandler.fetch(new Request('https://edge.example.com/mixed'));
+    expect(thirdRes.status).toBe(200);
+    expect(await thirdRes.text()).toContain('2:<!--$--><span>3</span>');
   });
 });

@@ -162,7 +162,7 @@ export async function runServerThroughputBenchmark(options?: {
     const start = performance.now();
     const res = await handleSsr(new Request('https://bench.local/public'), {
       manifest,
-      disableShellCache: true,
+      shellCache: 'off',
       debug: false,
     });
     await res.text();

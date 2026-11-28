@@ -1113,7 +1113,8 @@ export default function Page() {
         ) => Promise<void> | void
       > = [];
 
-      let captured404DisableHtmlCache: boolean | undefined;
+      let captured404ShellCache: string | undefined;
+      let capturedShellCache: string | undefined;
       let capturedRequestUrl = '';
       const koreanBytes = Buffer.from(
         '<!DOCTYPE html><html><head><title>한글테스트</title></head><body>안녕</body></html>',
@@ -1134,10 +1135,11 @@ export default function Page() {
               handleRpcRequest: async () => null,
               getAllServerLoaders: () => new Map(),
               getAllServerActions: () => new Map(),
-              handleSsr: async (req: Request, opts: { disableShellCache?: boolean }) => {
+              handleSsr: async (req: Request, opts: { shellCache?: string }) => {
                 capturedRequestUrl = req.url;
+                capturedShellCache = opts.shellCache;
                 if (new URL(req.url).pathname === '/does-not-exist') {
-                  captured404DisableHtmlCache = opts.disableShellCache;
+                  captured404ShellCache = opts.shellCache;
                   return new Response('<html>404</html>', {
                     status: 200,
                     headers: {
@@ -1216,9 +1218,46 @@ export default function Page() {
         },
         () => {},
       );
-      expect(captured404DisableHtmlCache).toBe(true);
+      expect(captured404ShellCache).toBe('off');
       expect(headers404.get('cache-control')).toBe('no-cache, no-store');
       expect(headers404.has('etag')).toBe(false);
+
+      const pluginStaticOnly = reknew({ ssr: { shellCache: 'static-only' } });
+      await (
+        pluginStaticOnly.configResolved as (cfg: {
+          root: string;
+          command?: string;
+          mode?: string;
+        }) => Promise<void>
+      )({
+        root: tempDir,
+        command: 'serve',
+        mode: 'development',
+      });
+      const middlewaresStaticOnly: typeof middlewares = [];
+      (pluginStaticOnly.configureServer as (s: unknown) => void)({
+        ...mockServer,
+        middlewares: {
+          use: (fn: (typeof middlewares)[number]) => middlewaresStaticOnly.push(fn),
+        },
+      });
+      capturedShellCache = undefined;
+      await middlewaresStaticOnly[0]?.(
+        {
+          url: '/',
+          method: 'GET',
+          headers: { accept: 'text/html', host: 'localhost:5173' },
+        },
+        {
+          statusCode: 200,
+          statusMessage: 'OK',
+          setHeader: () => {},
+          write: () => {},
+          end: () => {},
+        },
+        () => {},
+      );
+      expect(capturedShellCache).toBe('static-only');
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

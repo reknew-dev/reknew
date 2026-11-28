@@ -20,6 +20,7 @@ import type {
   RedirectEnvelope,
   ReknewDebugOptions,
   RouteManifest,
+  SsrShellCacheMode,
 } from '../../types';
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
@@ -81,8 +82,8 @@ export interface SsrHandlerOptions {
   resolveUserScope?: (req: Request) => Promise<string> | string;
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
-  disableShellCache?: boolean;
-  disableShellStreaming?: boolean;
+  /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
+  shellCache?: SsrShellCacheMode;
   /** Maximum wait time in milliseconds for SHELL streaming rendering before falling back to DYNAMIC SSR. Default: 1000. */
   shellTimeoutMs?: number;
   /** Optional allowlist of query parameter keys included in SSR HTML/shell cache keys. */
@@ -441,12 +442,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     });
   }
 
+  const shellCacheMode = options.shellCache ?? 'all';
   const isPurePublic = isPurePublicRoute(matchedRoute);
   const isGetOrHead = request.method === 'GET' || request.method === 'HEAD';
   const searchSuffix = buildCanonicalSearchSuffix(url.searchParams, options);
   const cacheKey = `shell:${url.pathname}${searchSuffix}`;
 
-  if (isPurePublic && isGetOrHead && options.serverMemoryCache && !options.disableShellCache) {
+  if (isPurePublic && isGetOrHead && options.serverMemoryCache && shellCacheMode !== 'off') {
     const cached = await options.serverMemoryCache.get(cacheKey);
     if (cached) {
       const durationMs = performance.now() - ssrStartTime;
@@ -535,8 +537,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     loaderClassification.isMixed &&
     isGetOrHead &&
     options.serverMemoryCache &&
-    !options.disableShellCache &&
-    !options.disableShellStreaming
+    shellCacheMode === 'all'
   ) {
     const shellCacheKey = `shell:${url.pathname}${searchSuffix}`;
     let shellTemplate: string | null = null;
@@ -594,10 +595,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const publicStaleTimes: number[] = [];
       let headHtml = '';
 
-      const effectiveShellMemoryCache =
-        options.disableShellCache || options.disableShellStreaming
-          ? undefined
-          : options.serverMemoryCache;
+      const effectiveShellMemoryCache = options.serverMemoryCache;
       const publicShellCtx = createRequestContext({ currentScope: 'public' });
 
       const resolvedHeadPublicByKey = new Map<string, ResolvedPublicLoaderEntry>();
@@ -1126,9 +1124,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       let headHtml = '';
       const debugLoaders: DebugLoaderLogEntry[] = [];
 
-      const effectiveMemoryCache = options.disableShellCache
-        ? undefined
-        : options.serverMemoryCache;
+      const effectiveMemoryCache = shellCacheMode === 'off' ? undefined : options.serverMemoryCache;
 
       const hoistedKeys: string[] = [];
       for (const l of matchedRoute.loaders ?? []) {
@@ -1584,7 +1580,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           ? `${earlyHeadHtml.slice(0, rootDivIdx)}${cacheScriptTag}\n  ${earlyHeadHtml.slice(rootDivIdx)}`
           : `${earlyHeadHtml}${cacheScriptTag}`;
 
-      if (isPurePublic && isGetOrHead && !options.disableShellCache && minServerStaleTime > 0) {
+      if (isPurePublic && isGetOrHead && shellCacheMode !== 'off' && minServerStaleTime > 0) {
         const reader = reactStream.getReader();
         const decoder = new TextDecoder();
         let reactHtml = '';

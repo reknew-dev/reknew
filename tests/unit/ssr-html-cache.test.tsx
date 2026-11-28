@@ -337,7 +337,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(privateCallCount).toBe(2);
   });
 
-  it('does not cache HTML when disableShellCache is true', async () => {
+  it('does not cache HTML when shellCache is off', async () => {
     let callCount = 0;
     const memoryCache = createServerMemoryCache();
 
@@ -376,7 +376,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     await handleSsr(new Request('https://example.com/counted'), {
       manifest,
       serverMemoryCache: memoryCache,
-      disableShellCache: true,
+      shellCache: 'off',
     });
     expect(callCount).toBe(1);
 
@@ -386,7 +386,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     await handleSsr(new Request('https://example.com/counted'), {
       manifest,
       serverMemoryCache: memoryCache,
-      disableShellCache: true,
+      shellCache: 'off',
     });
     expect(callCount).toBe(2);
   });
