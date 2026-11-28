@@ -530,6 +530,10 @@ export function RouterRoot({
         window.location.reload();
         return;
       }
+      if (typeof window !== 'undefined' && window.__REKNEW_SHELL__) {
+        window.__REKNEW_SHELL__ = false;
+        cacheContext?.cache?.setSuspendOnMissing(false, { flushPending: true });
+      }
       const nextPathname = window.location.pathname;
       const nextSearchParams = new URLSearchParams(window.location.search);
       const isSameRoute =
@@ -571,6 +575,11 @@ export function RouterRoot({
       if (isReloadRequired()) {
         window.location.href = to;
         return;
+      }
+
+      if (typeof window !== 'undefined' && window.__REKNEW_SHELL__) {
+        window.__REKNEW_SHELL__ = false;
+        cacheContext?.cache?.setSuspendOnMissing(false, { flushPending: true });
       }
 
       const currentQueryStr = searchParams.toString();
