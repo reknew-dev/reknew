@@ -69,16 +69,13 @@ export async function createRevisionToken(options: CreateRevisionTokenOptions): 
     throw new Error('Revision token secret must be a non-empty string.');
   }
   const expireAt = Math.floor(options.expireAt ?? Date.now() + 15_000);
-  const userScopeHash = options.userScope ?? 'guest';
-  if (
-    typeof userScopeHash !== 'string' ||
-    userScopeHash.length === 0 ||
-    userScopeHash.includes('.')
-  ) {
-    throw new Error('Revision token userScope must be a non-empty string without ".".');
+  const userScope = options.userScope ?? 'guest';
+  if (typeof userScope !== 'string' || userScope.length === 0) {
+    throw new Error('Revision token userScope must be a non-empty string.');
   }
+  const encodedUserScope = toBase64Url(userScope);
   const encodedTags = toBase64Url(canonicalJson(options.invalidatedTags));
-  const payload = `${expireAt}.${userScopeHash}.${encodedTags}`;
+  const payload = `${expireAt}.${encodedUserScope}.${encodedTags}`;
   const signature = await computeHmacSha256(options.secret, payload);
   return `${payload}.${signature}`;
 }
@@ -144,7 +141,14 @@ export async function verifyRevisionToken(
     return { valid: false, reason: 'invalid_format' };
   }
 
-  if (options.expectedUserScope !== undefined && userScopeHash !== options.expectedUserScope) {
+  let decodedUserScope: string;
+  try {
+    decodedUserScope = fromBase64Url(userScopeHash);
+  } catch {
+    return { valid: false, reason: 'invalid_format' };
+  }
+
+  if (options.expectedUserScope !== undefined && decodedUserScope !== options.expectedUserScope) {
     return { valid: false, expireAt, tags, reason: 'mismatched_scope' };
   }
 
