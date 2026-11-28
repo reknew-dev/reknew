@@ -80,10 +80,10 @@ export interface SsrHandlerOptions {
   resolveUserScope?: (req: Request) => Promise<string> | string;
   userScopeSecret?: string;
   serverMemoryCache?: ServerMemoryCache;
-  disableHtmlCache?: boolean;
-  disablePpr?: boolean;
-  /** Maximum wait time in milliseconds for HYBRID PPR shell rendering before falling back to DYNAMIC SSR. Default: 1000. */
-  pprShellTimeoutMs?: number;
+  disableShellCache?: boolean;
+  disableShellStreaming?: boolean;
+  /** Maximum wait time in milliseconds for SHELL streaming rendering before falling back to DYNAMIC SSR. Default: 1000. */
+  shellTimeoutMs?: number;
   /** Optional allowlist of query parameter keys included in SSR HTML/shell cache keys. */
   cacheQueryAllowlist?: string[];
   /** Optional list of query parameter keys excluded from SSR HTML/shell cache keys (e.g. tracking params). */
@@ -443,9 +443,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   const isPurePublic = isPurePublicRoute(matchedRoute);
   const isGetOrHead = request.method === 'GET' || request.method === 'HEAD';
   const searchSuffix = buildCanonicalSearchSuffix(url.searchParams, options);
-  const cacheKey = `html:${url.pathname}${searchSuffix}`;
+  const cacheKey = `shell:${url.pathname}${searchSuffix}`;
 
-  if (isPurePublic && isGetOrHead && options.serverMemoryCache && !options.disableHtmlCache) {
+  if (isPurePublic && isGetOrHead && options.serverMemoryCache && !options.disableShellCache) {
     const cached = await options.serverMemoryCache.get(cacheKey);
     if (cached) {
       const durationMs = performance.now() - ssrStartTime;
@@ -534,7 +534,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     loaderClassification.isMixed &&
     isGetOrHead &&
     options.serverMemoryCache &&
-    !options.disablePpr
+    !options.disableShellCache &&
+    !options.disableShellStreaming
   ) {
     const shellCacheKey = `shell:${url.pathname}${searchSuffix}`;
     let shellTemplate: string | null = null;
@@ -592,7 +593,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const publicStaleTimes: number[] = [];
       let headHtml = '';
 
-      const effectiveShellMemoryCache = options.disablePpr ? undefined : options.serverMemoryCache;
+      const effectiveShellMemoryCache =
+        options.disableShellCache || options.disableShellStreaming
+          ? undefined
+          : options.serverMemoryCache;
       const publicShellCtx = createRequestContext({ currentScope: 'public' });
 
       const resolvedHeadPublicByKey = new Map<string, ResolvedPublicLoaderEntry>();
@@ -774,12 +778,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       );
 
       let hadShellRenderError = false;
-      const shellTimeoutMs = options.pprShellTimeoutMs ?? 1000;
+      const shellTimeoutMs = options.shellTimeoutMs ?? 1000;
       let shellTimedOut = false;
       const abortController = new AbortController();
       const shellTimer = setTimeout(() => {
         shellTimedOut = true;
-        abortController.abort(new Error('PPR shell render timed out'));
+        abortController.abort(new Error('Shell render timed out'));
       }, shellTimeoutMs);
       if (typeof (shellTimer as { unref?: () => void }).unref === 'function') {
         (shellTimer as { unref: () => void }).unref();
@@ -835,7 +839,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           ...publicCache,
           ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
         });
-        const shellCacheTag = `<script nonce="${placeholderNonce}">window.__REKNEW_PPR__ = true;</script>\n  <script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
+        const shellCacheTag = `<script nonce="${placeholderNonce}">window.__REKNEW_SHELL__ = true;</script>\n  <script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
         const shellRootIdx = earlyHeadHtml.lastIndexOf('<div id="');
         const shellHeadWithCache =
           shellRootIdx !== -1
@@ -873,7 +877,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       headers.set('Content-Type', 'text/html; charset=utf-8');
       headers.set('Content-Security-Policy', reqCsp);
       headers.set('Cache-Control', PERSONALIZED_HTML_CACHE_CONTROL);
-      headers.set('X-Reknew-PPR', '1');
+      headers.set('X-Reknew-Shell', '1');
 
       if (request.method === 'HEAD') {
         for (const loader of loaderClassification.privateLoaders) {
@@ -891,7 +895,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         const headDurationMs = performance.now() - ssrStartTime;
         emitDebugLog({
           kind: 'ssr',
-          mode: 'HYBRID',
+          mode: 'SHELL',
           path: url.pathname,
           shellStatus: cachedShell ? 'HIT' : 'MISS',
           shellDurationMs: headDurationMs,
@@ -922,7 +926,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const prefixBytes = encoder.encode(shellPrefix);
       const suffixBytes = encoder.encode(shellSuffix);
 
-      const pprStream = new ReadableStream<Uint8Array>({
+      const shellStream = new ReadableStream<Uint8Array>({
         async start(controller) {
           controller.enqueue(prefixBytes);
 
@@ -1029,7 +1033,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
           emitDebugLog({
             kind: 'ssr',
-            mode: 'HYBRID',
+            mode: 'SHELL',
             path: url.pathname,
             shellStatus: cachedShell ? 'HIT' : 'MISS',
             shellDurationMs,
@@ -1047,7 +1051,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         },
       });
 
-      return new Response(pprStream, {
+      return new Response(shellStream, {
         status: 200,
         headers,
       });
@@ -1085,7 +1089,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       let headHtml = '';
       const debugLoaders: DebugLoaderLogEntry[] = [];
 
-      const effectiveMemoryCache = options.disableHtmlCache ? undefined : options.serverMemoryCache;
+      const effectiveMemoryCache = options.disableShellCache
+        ? undefined
+        : options.serverMemoryCache;
 
       const hoistedKeys: string[] = [];
       for (const l of matchedRoute.loaders ?? []) {
@@ -1540,7 +1546,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           ? `${earlyHeadHtml.slice(0, rootDivIdx)}${cacheScriptTag}\n  ${earlyHeadHtml.slice(rootDivIdx)}`
           : `${earlyHeadHtml}${cacheScriptTag}`;
 
-      if (isPurePublic && isGetOrHead && !options.disableHtmlCache && minServerStaleTime > 0) {
+      if (isPurePublic && isGetOrHead && !options.disableShellCache && minServerStaleTime > 0) {
         const reader = reactStream.getReader();
         const decoder = new TextDecoder();
         let reactHtml = '';
