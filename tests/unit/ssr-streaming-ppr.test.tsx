@@ -1036,7 +1036,78 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(html).toContain('window.__REKNEW_SHELL__ = true;');
     expect(html).toContain('window.__REKNEW_PUSH__("__reknew_stream_end__", true)');
   });
+
+  it('guards shell stream controller against enqueue or close after client cancel during private loader execution', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname) {
+        if (pathname === '/shell-cancel') {
+          return {
+            id: 'shell-cancel',
+            pattern: '^/shell-cancel$',
+            params: {},
+            component: CancelMixedPage as React.ComponentType<Record<string, unknown>>,
+            loaders: [cancelPublicLoader, cancelPrivateLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/shell-cancel'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Reknew-Shell')).toBe('1');
+
+    const reader = res.body?.getReader();
+    expect(reader).toBeDefined();
+    if (reader) {
+      const firstChunk = await reader.read();
+      expect(firstChunk.done).toBe(false);
+      await reader.cancel('client-disconnect');
+    }
+
+    await new Promise((r) => setTimeout(r, 80));
+  });
 });
+
+const cancelPublicLoader = serverLoader(async () => ({ title: 'Cancel Public' }), {
+  id: 'cancelPublicLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+const cancelPrivateLoader = serverLoader(
+  async () => {
+    await new Promise((r) => setTimeout(r, 50));
+    return { secret: 'delayed-data' };
+  },
+  {
+    id: 'cancelPrivateLoader',
+    scope: 'private',
+  },
+);
+
+function CancelPrivateChild() {
+  const priv = cancelPrivateLoader.read({});
+  return <span>{priv.secret}</span>;
+}
+
+function CancelMixedPage() {
+  const pub = cancelPublicLoader.read({});
+  return (
+    <div>
+      <h1>{pub.title}</h1>
+      <Suspense fallback={<span>Loading...</span>}>
+        <CancelPrivateChild />
+      </Suspense>
+    </div>
+  );
+}
 
 const pprTimeoutPublicLoader = serverLoader(async () => ({ val: 'pub-ok' }), {
   id: 'pprTimeoutPublicLoader',

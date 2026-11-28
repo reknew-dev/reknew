@@ -925,12 +925,27 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const encoder = new TextEncoder();
       const prefixBytes = encoder.encode(shellPrefix);
       const suffixBytes = encoder.encode(shellSuffix);
+      let shellCancelled = false;
+      const enqueueShellChunk = (
+        controller: ReadableStreamDefaultController<Uint8Array>,
+        chunk: Uint8Array,
+      ) => {
+        if (shellCancelled) {
+          return;
+        }
+        try {
+          controller.enqueue(chunk);
+        } catch {
+          shellCancelled = true;
+        }
+      };
 
       const shellStream = new ReadableStream<Uint8Array>({
         async start(controller) {
-          controller.enqueue(prefixBytes);
+          enqueueShellChunk(controller, prefixBytes);
 
-          controller.enqueue(
+          enqueueShellChunk(
+            controller,
             encoder.encode(generatePushScript(reqNonce, '__reknew_userScope__', ssrUserScope)),
           );
 
@@ -1020,7 +1035,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 };
 
                 const pushScript = generatePushScript(reqNonce, cacheKey, entryMeta);
-                controller.enqueue(encoder.encode(pushScript));
+                enqueueShellChunk(controller, encoder.encode(pushScript));
               }),
             );
           });
@@ -1043,11 +1058,17 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
           });
 
-          controller.enqueue(
+          enqueueShellChunk(
+            controller,
             encoder.encode(generatePushScript(reqNonce, '__reknew_stream_end__', true)),
           );
-          controller.enqueue(suffixBytes);
-          controller.close();
+          enqueueShellChunk(controller, suffixBytes);
+          if (!shellCancelled) {
+            controller.close();
+          }
+        },
+        cancel() {
+          shellCancelled = true;
         },
       });
 
