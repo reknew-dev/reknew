@@ -273,10 +273,7 @@ async function resolvePublicLoaderEntry(
           computedInThisCall = true;
           let result: unknown;
           try {
-            result = await invokeValidatedLoader(
-              loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-              validatedArgs,
-            );
+            result = await invokeValidatedLoader(loader, validatedArgs);
           } catch (err) {
             if (isRedirectEnvelope(err) || isNotFoundEnvelope(err) || isErrorEnvelope(err)) {
               throw { [SSR_CONTROL_SENTINEL]: err };
@@ -369,10 +366,7 @@ async function resolvePublicLoaderEntry(
 
     let result: unknown;
     try {
-      result = await invokeValidatedLoader(
-        loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-        validatedArgs,
-      );
+      result = await invokeValidatedLoader(loader, validatedArgs);
     } catch (err) {
       if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
         return err;
@@ -998,10 +992,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 };
 
                 try {
-                  const result = await invokeValidatedLoader(
-                    loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-                    validatedArgs,
-                  );
+                  const result = await invokeValidatedLoader(loader, validatedArgs);
                   if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
                     entryMeta = {
                       data: normalizeLoaderData(result),
@@ -1249,10 +1240,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const validatedHeadPrivArgs = loader.options?.schema
               ? loader.options.schema.parse(args)
               : args;
-            const result = await invokeValidatedLoader(
-              loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-              validatedHeadPrivArgs,
-            );
+            const result = await invokeValidatedLoader(loader, validatedHeadPrivArgs);
             const headPrivDuration = performance.now() - headPrivStart;
 
             if (isRedirectEnvelope(result)) {
@@ -1364,10 +1352,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               : loader.options?.schema
                 ? loader.options.schema.parse(args)
                 : args;
-            const result = await invokeValidatedLoader(
-              loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-              validatedPrivArgs,
-            );
+            const result = await invokeValidatedLoader(loader, validatedPrivArgs);
             const privDuration = performance.now() - privLoaderStart;
             return {
               loader,
@@ -1554,16 +1539,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               return { status: 200, data: entry.data };
             }
 
-            const parsedPrivArgs = parseLoaderArgsSafe(l, args);
-            if (!parsedPrivArgs.ok) {
-              throw parsedPrivArgs.error;
-            }
-            const validatedUnhoistedArgs = parsedPrivArgs.value;
+            const validatedUnhoistedArgs = l.options?.schema ? l.options.schema.parse(args) : args;
             const data = await runWithRequestContext(requestContext, () =>
-              invokeValidatedLoader(
-                l as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-                validatedUnhoistedArgs,
-              ),
+              invokeValidatedLoader(l, validatedUnhoistedArgs),
             );
             const normalized = normalizeLoaderData(data);
             const etag = generateWeakEtag(canonicalJson(normalized));

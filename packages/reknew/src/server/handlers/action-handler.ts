@@ -164,10 +164,7 @@ export async function handleAction(
 
   const actionStartTime = performance.now();
   const actionResult = await runWithRequestContext(ctx, () =>
-    invokeValidatedAction(
-      action as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-      validatedActionArgs,
-    ),
+    invokeValidatedAction(action, validatedActionArgs),
   );
   const actionDurationMs = performance.now() - actionStartTime;
   if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
@@ -270,10 +267,7 @@ export async function handleAction(
           : privateRefetchCtx;
       const loaderStart = performance.now();
       const rawData = await runWithRequestContext(loaderCtx, () =>
-        invokeValidatedLoader(
-          loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-          loaderArgs,
-        ),
+        invokeValidatedLoader(loader, loaderArgs),
       );
       const loaderDurationMs = performance.now() - loaderStart;
       if (isControlEnvelope(rawData)) {

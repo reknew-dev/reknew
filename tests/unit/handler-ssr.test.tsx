@@ -10,35 +10,41 @@ import type { RouteManifest } from '../../packages/reknew/src/types';
 let ssrPubTransformParseCount = 0;
 let ssrPrivTransformParseCount = 0;
 
-const ssrPubTransformLoader = serverLoader(async (args: { id: number }) => ({ pubId: args.id }), {
-  id: 'ssrPubTransformLoader',
-  scope: 'public',
-  schema: {
-    parse: (raw: unknown): { id: number } => {
-      ssrPubTransformParseCount += 1;
-      const obj = raw as { id?: unknown };
-      if (typeof obj?.id !== 'string') {
-        throw new Error('Expected string id');
-      }
-      return { id: Number(obj.id) };
+const ssrPubTransformLoader = serverLoader<{ id: number }, { pubId: number }, { id: string }>(
+  async (args) => ({ pubId: args.id }),
+  {
+    id: 'ssrPubTransformLoader',
+    scope: 'public',
+    schema: {
+      parse: (raw: unknown): { id: number } => {
+        ssrPubTransformParseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id');
+        }
+        return { id: Number(obj.id) };
+      },
     },
   },
-});
+);
 
-const ssrPrivTransformLoader = serverLoader(async (args: { id: number }) => ({ privId: args.id }), {
-  id: 'ssrPrivTransformLoader',
-  scope: 'private',
-  schema: {
-    parse: (raw: unknown): { id: number } => {
-      ssrPrivTransformParseCount += 1;
-      const obj = raw as { id?: unknown };
-      if (typeof obj?.id !== 'string') {
-        throw new Error('Expected string id');
-      }
-      return { id: Number(obj.id) };
+const ssrPrivTransformLoader = serverLoader<{ id: number }, { privId: number }, { id: string }>(
+  async (args) => ({ privId: args.id }),
+  {
+    id: 'ssrPrivTransformLoader',
+    scope: 'private',
+    schema: {
+      parse: (raw: unknown): { id: number } => {
+        ssrPrivTransformParseCount += 1;
+        const obj = raw as { id?: unknown };
+        if (typeof obj?.id !== 'string') {
+          throw new Error('Expected string id');
+        }
+        return { id: Number(obj.id) };
+      },
     },
   },
-});
+);
 
 function TransformSsrPage() {
   const pubData = ssrPubTransformLoader.read({ id: '99' });
@@ -688,12 +694,12 @@ describe('handleSsr streaming SSR handler', () => {
     const wrappedPub = Object.defineProperties(
       (a: unknown) => ssrPubTransformLoader(a as { id: string }),
       Object.getOwnPropertyDescriptors(ssrPubTransformLoader),
-    );
+    ) as unknown as typeof ssrPubTransformLoader;
     Object.assign(wrappedPub, { argsSource: 'literal' as const, literalArgs: { id: '99' } });
     const wrappedPriv = Object.defineProperties(
       (a: unknown) => ssrPrivTransformLoader(a as { id: string }),
       Object.getOwnPropertyDescriptors(ssrPrivTransformLoader),
-    );
+    ) as unknown as typeof ssrPrivTransformLoader;
     Object.assign(wrappedPriv, { argsSource: 'literal' as const, literalArgs: { id: '55' } });
 
     const manifest: RouteManifest = {

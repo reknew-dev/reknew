@@ -228,10 +228,7 @@ export async function handlePublicLoader(
     let rawData: unknown;
     try {
       rawData = await runWithRequestContext(ctx, () =>
-        invokeValidatedLoader(
-          loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-          validatedArgs,
-        ),
+        invokeValidatedLoader(loader, validatedArgs),
       );
     } catch (err) {
       if (isControlEnvelope(err)) {

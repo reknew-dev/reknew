@@ -1587,13 +1587,14 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
       },
     };
 
+    const transformTag = createTag(() => 'transform-item');
     const transformActionLoader = serverLoader(
       async (args: { id: number }) => ({ loadedId: args.id }),
       {
         id: 'transformActionLoader',
         scope: 'private',
         schema: loaderTransformSchema,
-        cacheTag: () => ['transform-item'],
+        cacheTag: () => [transformTag()],
       },
     );
 

@@ -142,21 +142,27 @@ export function invalidate(target: unknown, args?: unknown): void {
 const EXECUTE_VALIDATED_SYMBOL = Symbol.for('reknew.executeValidated');
 
 export function invokeValidatedLoader<TData = unknown>(
-  loader: ((args: unknown) => Promise<TData>) & { [key: symbol]: unknown },
+  loader: ((args: never) => Promise<TData>) | ((args: unknown) => Promise<TData>),
   validatedArgs: unknown,
 ): Promise<TData> {
-  const exec = loader[EXECUTE_VALIDATED_SYMBOL] as ((args: unknown) => Promise<TData>) | undefined;
-  return typeof exec === 'function' ? exec(validatedArgs) : loader(validatedArgs);
+  const exec = (loader as unknown as Record<symbol, unknown>)[EXECUTE_VALIDATED_SYMBOL] as
+    | ((args: unknown) => Promise<TData>)
+    | undefined;
+  return typeof exec === 'function'
+    ? exec(validatedArgs)
+    : (loader as (args: unknown) => Promise<TData>)(validatedArgs);
 }
 
 export function invokeValidatedAction<TResult = unknown>(
-  action: ((args: unknown) => Promise<TResult>) & { [key: symbol]: unknown },
+  action: ((args: never) => Promise<TResult>) | ((args: unknown) => Promise<TResult>),
   validatedArgs: unknown,
 ): Promise<TResult> {
-  const exec = action[EXECUTE_VALIDATED_SYMBOL] as
+  const exec = (action as unknown as Record<symbol, unknown>)[EXECUTE_VALIDATED_SYMBOL] as
     | ((args: unknown) => Promise<TResult>)
     | undefined;
-  return typeof exec === 'function' ? exec(validatedArgs) : action(validatedArgs);
+  return typeof exec === 'function'
+    ? exec(validatedArgs)
+    : (action as (args: unknown) => Promise<TResult>)(validatedArgs);
 }
 
 export function redirect(location: string, status = 302): RedirectEnvelope {

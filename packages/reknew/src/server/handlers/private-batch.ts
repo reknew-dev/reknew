@@ -126,10 +126,7 @@ export async function handlePrivateBatch(
 
       try {
         const rawData = await runWithRequestContext(ctx, () =>
-          invokeValidatedLoader(
-            loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
-            validatedArgs,
-          ),
+          invokeValidatedLoader(loader, validatedArgs),
         );
         const data = normalizeLoaderData(rawData);
         if (isControlEnvelope(rawData)) {
