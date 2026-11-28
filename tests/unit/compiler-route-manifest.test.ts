@@ -489,4 +489,40 @@ export default function DocsPage() {
     expect(route).toBeDefined();
     expect(route?.hoistedLoaders.map((l) => l.loaderName)).toEqual(['customLoader']);
   });
+
+  it('resolves loader metadata across two-step aliased import and re-export chains', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'alias-reexport'), { recursive: true });
+    mkdirSync(join(srcDir, 'lib'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'lib', 'real-loader.ts'),
+      [
+        "import { serverLoader } from 'reknew';",
+        'export const chainedLoader = serverLoader(async () => ({ ok: true }), { id: "chainedLoaderId", scope: "public" });',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'lib', 'reexport.ts'),
+      [
+        "import { chainedLoader } from '~/lib/real-loader';",
+        'export { chainedLoader };',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'alias-reexport', 'page.tsx'),
+      [
+        "import { chainedLoader } from '~/lib/reexport';",
+        'export default function Page() { const d = chainedLoader.read({}); return <div>{String(d.ok)}</div>; }',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir, { '~': srcDir });
+    const route = manifest.routes.find((r) => r.path === '/alias-reexport');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders.map((l) => l.loaderId)).toEqual(['chainedLoaderId']);
+  });
 });
