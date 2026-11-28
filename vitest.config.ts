@@ -52,6 +52,7 @@ export default defineConfig({
   },
   test: {
     include: ['tests/**/*.{test,spec}.{ts,tsx}'],
+    exclude: ['tests/playwright/**', '**/node_modules/**'],
     environment: 'happy-dom',
     setupFiles: ['./tests/setup-integrity-gate.ts'],
   },
