@@ -4,6 +4,7 @@ import { isBuiltin } from 'node:module';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadConfigFromFile, type Plugin } from 'vite';
+import { configureImages } from '../runtime/react/image';
 import {
   type AnyServerLoader,
   createDebugLogger,
@@ -16,6 +17,7 @@ import {
 } from '../server';
 import type {
   AnyHeadDefinition,
+  ReknewConfig,
   ReknewDebugOptions,
   RouteManifest as RuntimeRouteManifest,
   ServerCacheStoreAdapter,
@@ -56,6 +58,7 @@ export interface ReknewPluginOptions {
     getSessionUser?: (req: Request) => Promise<unknown> | unknown;
     resolveUserScope?: (req: Request) => Promise<string> | string;
   };
+  images?: ReknewConfig['images'];
 }
 
 export type ViteAliasConfig =
@@ -634,6 +637,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let resolvedSsr = options.ssr;
   let resolvedDebug = options.debug;
   let resolvedDev = options.dev;
+  let resolvedImages = options.images;
 
   let projectRoot = process.cwd();
   let appDir = resolve(projectRoot, 'app');
@@ -717,6 +721,13 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         resolvedDebug = options.debug ?? fileConfig.debug;
         resolvedDev =
           fileConfig.dev || options.dev ? { ...fileConfig.dev, ...options.dev } : undefined;
+        resolvedImages =
+          fileConfig.images || options.images
+            ? { ...fileConfig.images, ...options.images }
+            : undefined;
+      }
+      if (resolvedImages) {
+        configureImages(resolvedImages);
       }
     },
     buildStart() {
@@ -1172,11 +1183,16 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         return `export default ${JSON.stringify(currentManifest ?? { version: 1, routes: [] })};`;
       }
       if (id === '\0virtual:reknew/client-entry') {
+        const hasBreakpoints = Boolean(resolvedImages?.breakpoints);
+        const imageImport = hasBreakpoints ? ', configureImages' : '';
+        const imageSetup = hasBreakpoints
+          ? `configureImages({ breakpoints: ${JSON.stringify(resolvedImages?.breakpoints)} });\n\n`
+          : '';
         return `import React from 'react';
-import { RouterRoot, hydrateClient } from 'reknew';
+import { RouterRoot, hydrateClient${imageImport} } from 'reknew';
 import manifest from 'virtual:reknew/routes';
 
-async function bootstrap() {
+${imageSetup}async function bootstrap() {
   const matched = manifest.match(window.location.pathname);
   if (matched && typeof matched.preload === 'function') {
     try {

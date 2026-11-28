@@ -25,7 +25,14 @@ export {
   escapeHtml,
   renderHeadElements,
 } from './runtime/react/head';
-export { Image, type ImageProps } from './runtime/react/image';
+export {
+  configureImages,
+  getImageConfig,
+  Image,
+  type ImageConfig,
+  type ImageLoader,
+  type ImageProps,
+} from './runtime/react/image';
 export {
   createPrefetchQueue,
   type PrefetchQueue,
