@@ -19,6 +19,7 @@ import type {
   ReknewDebugOptions,
   RouteManifest as RuntimeRouteManifest,
   ServerCacheStoreAdapter,
+  SsrShellCacheMode,
 } from '../types';
 import { parseModuleAst, transformServerCode } from './ast-transform';
 import {
@@ -48,8 +49,8 @@ export interface ReknewPluginOptions {
     shellTimeoutMs?: number;
     cacheQueryAllowlist?: string[];
     cacheQueryIgnore?: string[];
-    disableShellCache?: boolean;
-    disableShellStreaming?: boolean;
+    /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
+    shellCache?: SsrShellCacheMode;
   };
   dev?: {
     getSessionUser?: (req: Request) => Promise<unknown> | unknown;
@@ -962,7 +963,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
               getSessionUser: resolvedDev?.getSessionUser,
               resolveUserScope: resolvedDev?.resolveUserScope,
-              disableShellCache: true,
+              shellCache: 'off',
               debug: extractDebugFlag(resolvedDebug),
             });
             const nfHeaders = new Headers(nfResponse.headers);
@@ -1104,8 +1105,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             shellTimeoutMs: resolvedSsr?.shellTimeoutMs,
             cacheQueryAllowlist: resolvedSsr?.cacheQueryAllowlist,
             cacheQueryIgnore: resolvedSsr?.cacheQueryIgnore,
-            disableShellCache: resolvedSsr?.disableShellCache,
-            disableShellStreaming: resolvedSsr?.disableShellStreaming,
+            shellCache: resolvedSsr?.shellCache,
             debug: extractDebugFlag(resolvedDebug),
           });
 

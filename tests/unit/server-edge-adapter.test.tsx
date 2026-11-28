@@ -209,11 +209,11 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
 
     const firstRes = await staticOnlyHandler.fetch(new Request('https://edge.example.com/mixed'));
     expect(firstRes.status).toBe(200);
-    expect(await firstRes.text()).toContain('1:<span>1</span>');
+    expect(await firstRes.text()).toContain('1:<!--$--><span>1</span>');
 
     const secondRes = await staticOnlyHandler.fetch(new Request('https://edge.example.com/mixed'));
     expect(secondRes.status).toBe(200);
-    expect(await secondRes.text()).toContain('1:<span>2</span>');
+    expect(await secondRes.text()).toContain('1:<!--$--><span>2</span>');
 
     const offHandler = createEdgeHandler({
       manifest: mixedManifest,
@@ -224,6 +224,6 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
 
     const thirdRes = await offHandler.fetch(new Request('https://edge.example.com/mixed'));
     expect(thirdRes.status).toBe(200);
-    expect(await thirdRes.text()).toContain('2:<span>3</span>');
+    expect(await thirdRes.text()).toContain('2:<!--$--><span>3</span>');
   });
 });

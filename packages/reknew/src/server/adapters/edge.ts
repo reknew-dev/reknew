@@ -1,4 +1,9 @@
-import type { DebugLogEvent, ReknewDebugOptions, RouteManifest } from '../../types';
+import type {
+  DebugLogEvent,
+  ReknewDebugOptions,
+  RouteManifest,
+  SsrShellCacheMode,
+} from '../../types';
 import type { ActionHandlerOptions, AnyServerAction } from '../handlers/action-handler';
 import type { AnyServerLoader } from '../handlers/public-loader';
 import { handleRpcRequest } from '../handlers/rpc-dispatcher';
@@ -67,10 +72,8 @@ export interface ReknewServerOptions {
   preventCrossSite?: boolean;
   /** Requires `X-Reknew-Request: 1` header on RPC endpoints. */
   requireReknewRequest?: boolean;
-  /** Disables SSR shell caching for both STATIC and SHELL routes. */
-  disableShellCache?: boolean;
-  /** Disables SHELL streaming for mixed routes and falls back to DYNAMIC SSR. */
-  disableShellStreaming?: boolean;
+  /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
+  shellCache?: SsrShellCacheMode;
   /** Enables structured debug logging or configures debug log options. */
   debug?: boolean | ReknewDebugOptions;
   /** Callback invoked with structured debug log events. */
@@ -261,8 +264,7 @@ export function createRequestHandler(
       resolveUserScope: options.resolveUserScope,
       userScopeSecret: options.secrets?.[0],
       serverMemoryCache: effectiveMemoryCache,
-      disableShellCache: options.disableShellCache,
-      disableShellStreaming: options.disableShellStreaming,
+      shellCache: options.shellCache,
       shellTimeoutMs: options.shellTimeoutMs,
       cacheQueryAllowlist: options.cacheQueryAllowlist,
       cacheQueryIgnore: options.cacheQueryIgnore,
