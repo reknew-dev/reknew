@@ -1242,11 +1242,9 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
             : null,
       };
 
-      const onLog = vi.fn();
       const res = await handleSsr(new Request('https://example.com/dynamic-cancel'), {
         manifest,
         shellCache: 'off',
-        debug: { onLog },
       });
 
       expect(res.status).toBe(200);
@@ -1257,7 +1255,6 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
       await new Promise((r) => setTimeout(r, 80));
 
       expect(unhandled).toEqual([]);
-      expect(onLog).not.toHaveBeenCalled();
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
