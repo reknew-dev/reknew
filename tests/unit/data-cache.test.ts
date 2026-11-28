@@ -1371,8 +1371,8 @@ describe('DataCache core store', () => {
     c.setEntryData(key, { count: 1 }, { scope: 'public', tags: ['items'], staleTime: 60_000 });
     const unsub = c.subscribeKey(key, () => {});
 
-    const p1 = c.invalidate('items');
-    const p2 = c.invalidate('items');
+    const p1 = c.invalidate('items' as CacheTag);
+    const p2 = c.invalidate('items' as CacheTag);
 
     expect(fetcher).toHaveBeenCalledTimes(1);
 
@@ -1394,7 +1394,7 @@ describe('DataCache core store', () => {
     );
     const unsub = c.subscribeKey(key, () => {});
 
-    await c.invalidate('posts');
+    await c.invalidate('posts' as CacheTag);
 
     const snapshot = c.getSnapshot(key);
     expect(snapshot.status).toBe('resolved');
