@@ -218,6 +218,7 @@ interface ResolvedPublicLoaderEntry {
   remainingTtlMs: number;
   status: 'HIT' | 'MISS';
   durationMs: number;
+  validatedArgs: unknown;
 }
 
 async function resolvePublicLoaderEntry(
@@ -299,6 +300,7 @@ async function resolvePublicLoaderEntry(
             remainingTtlMs: 0,
             status: computedInThisCall ? 'MISS' : 'HIT',
             durationMs: performance.now() - start,
+            validatedArgs,
           };
         }
 
@@ -311,6 +313,7 @@ async function resolvePublicLoaderEntry(
           remainingTtlMs,
           status: computedInThisCall ? 'MISS' : 'HIT',
           durationMs: performance.now() - start,
+          validatedArgs,
         };
       } catch (err) {
         if (err && typeof err === 'object' && SSR_CONTROL_SENTINEL in err) {
@@ -330,6 +333,7 @@ async function resolvePublicLoaderEntry(
               remainingTtlMs: 0,
               status: 'MISS',
               durationMs: performance.now() - start,
+              validatedArgs,
             };
           }
           return sentinel;
@@ -355,6 +359,7 @@ async function resolvePublicLoaderEntry(
           remainingTtlMs: 0,
           status: 'MISS',
           durationMs: performance.now() - start,
+          validatedArgs,
         };
       }
       throw err;
@@ -373,6 +378,7 @@ async function resolvePublicLoaderEntry(
         remainingTtlMs: 0,
         status: 'MISS',
         durationMs,
+        validatedArgs,
       };
     }
 
@@ -391,6 +397,7 @@ async function resolvePublicLoaderEntry(
       remainingTtlMs: serverStaleTime,
       status: 'MISS',
       durationMs,
+      validatedArgs,
     };
   });
 }
@@ -618,7 +625,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             headLoaderData = entry.data;
-            const validatedHeadArgs = parseLoaderArgsSafe(loader, args).value;
+            const validatedHeadArgs = entry.validatedArgs;
             const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
             resolvedHeadPublicByKey.set(validatedCacheKey, entry);
             const rawCacheKey = buildLoaderCacheKey(loader.id, args);
@@ -634,6 +641,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             for (const tag of entry.tags) {
               publicTags.push(tag);
             }
+            publicTags.push(`__rk_loader:${loader.id}`);
+            publicTags.push(`__rk_key:${validatedCacheKey}`);
             publicStaleTimes.push(entry.remainingTtlMs);
           }
         }
@@ -670,14 +679,19 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const publicLoaderResults = await Promise.all(
         loaderClassification.publicLoaders.map(async (loader) => {
           const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
-          const validatedArgs = parseLoaderArgsSafe(loader, args).value;
-          const validatedKey = buildLoaderCacheKey(loader.id, validatedArgs);
+          const parsed = parseLoaderArgsSafe(loader, args);
+          const validatedKey = buildLoaderCacheKey(loader.id, parsed.value);
           const cacheKey = buildLoaderCacheKey(loader.id, args);
           const reused = resolvedHeadPublicByKey.get(validatedKey);
           const entry =
             reused ??
             (await runWithRequestContext(publicShellCtx, () =>
-              resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache),
+              resolvePublicLoaderEntry(
+                loader,
+                args,
+                effectiveShellMemoryCache,
+                parsed.ok ? { value: parsed.value } : undefined,
+              ),
             ));
           return { loader, args, cacheKey, validatedKey, entry };
         }),
@@ -961,9 +975,9 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
                 const cacheKey = buildLoaderCacheKey(loader.id, args);
                 const staleTime = loader.options?.staleTime ?? 0;
-                const validatedArgs = parseLoaderArgsSafe(loader, args).value;
+                let validatedArgs: unknown = args;
                 const loaderStart = performance.now();
-                let resolvedTags = evaluateLoaderTagsSafe(loader, validatedArgs);
+                let resolvedTags: string[] = [];
 
                 let entryMeta: {
                   data: unknown;
@@ -975,6 +989,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
                 };
 
                 try {
+                  validatedArgs = loader.options?.schema ? loader.options.schema.parse(args) : args;
                   const result = await invokeValidatedLoader(loader, validatedArgs);
                   if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
                     entryMeta = {
@@ -1138,6 +1153,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
         }
       }
+      let preParsedHead: ReturnType<typeof parseLoaderArgsSafe> | undefined;
       if (matchedRoute.head?.loader) {
         const headArgs = matchedRoute.head.getArgs
           ? matchedRoute.head.getArgs({
@@ -1147,6 +1163,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           : undefined;
         hoistedKeys.push(buildLoaderCacheKey(matchedRoute.head.loader.id, headArgs));
         const parsedHead = parseLoaderArgsSafe(matchedRoute.head.loader, headArgs);
+        preParsedHead = parsedHead;
         if (parsedHead.ok) {
           const validatedHeadKey = buildLoaderCacheKey(
             matchedRoute.head.loader.id,
@@ -1187,7 +1204,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
           const headScope = loader.options?.scope ?? loader.scope;
           if (headScope === 'public') {
-            const entry = await resolvePublicLoaderEntry(loader, args, effectiveMemoryCache);
+            const entry = await resolvePublicLoaderEntry(
+              loader,
+              args,
+              effectiveMemoryCache,
+              preParsedHead?.ok ? { value: preParsedHead.value } : undefined,
+            );
 
             if (isRedirectEnvelope(entry)) {
               return new Response(null, {
@@ -1208,7 +1230,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             headLoaderData = entry.data;
-            const validatedHeadArgs = parseLoaderArgsSafe(loader, args).value;
+            const validatedHeadArgs = entry.validatedArgs;
             const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
             resolvedHeadEntries.set(validatedCacheKey, { kind: 'public', entry });
             allTags.push(`__rk_loader:${loader.id}`);
@@ -1229,9 +1251,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             allStaleTimes.push(entry.remainingTtlMs);
           } else {
             const headPrivStart = performance.now();
-            const validatedHeadPrivArgs = loader.options?.schema
-              ? loader.options.schema.parse(args)
-              : args;
+            const validatedHeadPrivArgs = preParsedHead?.ok
+              ? preParsedHead.value
+              : loader.options?.schema
+                ? loader.options.schema.parse(args)
+                : args;
             const result = await invokeValidatedLoader(loader, validatedHeadPrivArgs);
             const headPrivDuration = performance.now() - headPrivStart;
 
@@ -1255,7 +1279,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
             const normalizedHeadData = normalizeLoaderData(result);
             headLoaderData = normalizedHeadData;
-            const validatedHeadArgs = parseLoaderArgsSafe(loader, args).value;
+            const validatedHeadArgs = validatedHeadPrivArgs;
             const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
             const rawCacheKey = buildLoaderCacheKey(loader.id, args);
             const headJsonStr = canonicalJson(normalizedHeadData);

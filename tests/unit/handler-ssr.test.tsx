@@ -856,6 +856,93 @@ describe('handleSsr streaming SSR handler', () => {
     expect(html).toContain('1:1');
     expect(html).toContain('"headRawArgsItemLoader:{\\"id\\":\\"1\\"}"');
   });
+
+  it('invokes schema.parse exactly once for public and private head.loader in standard SSR', async () => {
+    let publicParseCount = 0;
+    let privateParseCount = 0;
+
+    const pubHeadLoader = serverLoader(
+      async ({ id }: { id: string }) => ({ title: `Public ${id}` }),
+      {
+        id: 'singleParsePubHeadLoader',
+        scope: 'public',
+        staleTime: 60_000,
+        schema: {
+          parse(input: unknown) {
+            publicParseCount += 1;
+            const obj = (input ?? {}) as { id?: unknown };
+            return { id: String(obj.id ?? '1') };
+          },
+        },
+      },
+    );
+
+    const privHeadLoader = serverLoader(
+      async ({ id }: { id: string }) => ({ title: `Private ${id}` }),
+      {
+        id: 'singleParsePrivHeadLoader',
+        scope: 'private',
+        schema: {
+          parse(input: unknown) {
+            privateParseCount += 1;
+            const obj = (input ?? {}) as { id?: unknown };
+            return { id: String(obj.id ?? '1') };
+          },
+        },
+      },
+    );
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/pub-head') {
+          return {
+            id: 'pub-head',
+            pattern: '^/pub-head$',
+            params: {},
+            component: () => <div>Pub Head</div>,
+            loaders: [],
+            head: createHead(
+              pubHeadLoader,
+              () => ({ id: '1' }),
+              ({ data }) => ({ title: data.title }),
+            ),
+          };
+        }
+        if (pathname === '/priv-head') {
+          return {
+            id: 'priv-head',
+            pattern: '^/priv-head$',
+            params: {},
+            component: () => <div>Priv Head</div>,
+            loaders: [],
+            head: createHead(
+              privHeadLoader,
+              () => ({ id: '2' }),
+              ({ data }) => ({ title: data.title }),
+            ),
+          };
+        }
+        return null;
+      },
+    };
+
+    const pubRes = await handleSsr(new Request('https://example.com/pub-head'), {
+      manifest,
+      shellCache: 'off',
+    });
+    expect(pubRes.status).toBe(200);
+    await pubRes.text();
+    expect(publicParseCount).toBe(1);
+
+    const privRes = await handleSsr(new Request('https://example.com/priv-head'), {
+      manifest,
+      shellCache: 'off',
+    });
+    expect(privRes.status).toBe(200);
+    await privRes.text();
+    expect(privateParseCount).toBe(1);
+  });
 });
 
 function HeadRawArgsItemPage({
