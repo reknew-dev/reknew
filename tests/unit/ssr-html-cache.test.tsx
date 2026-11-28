@@ -874,6 +874,57 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(res3.status).toBe(200);
     expect(await res3.text()).toContain('Version 3');
   });
+
+  it('emits onLog telemetry once when STATIC MISS computes an ETag matching If-None-Match and returns 304', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/etag-miss-304') {
+          return {
+            id: 'etag-miss-304',
+            pattern: '/etag-miss-304',
+            params: {},
+            component: NoTagPublicPage,
+            loaders: [wrappedNoTagPublicLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const firstRes = await handleSsr(new Request('https://example.com/etag-miss-304'), {
+      manifest,
+      serverMemoryCache: memoryCache,
+    });
+    expect(firstRes.status).toBe(200);
+    const etag = firstRes.headers.get('etag');
+    expect(etag).toBeTruthy();
+
+    await memoryCache.clear();
+    const onLog = vi.fn();
+
+    const secondRes = await handleSsr(
+      new Request('https://example.com/etag-miss-304', {
+        headers: { 'if-none-match': etag ?? '' },
+      }),
+      {
+        manifest,
+        serverMemoryCache: memoryCache,
+        onLog,
+      },
+    );
+    expect(secondRes.status).toBe(304);
+    expect(onLog).toHaveBeenCalledTimes(1);
+    expect(onLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'ssr',
+        mode: 'STATIC',
+        status: 'MISS',
+        path: '/etag-miss-304',
+      }),
+    );
+  });
 });
 
 let noTagVersion = 1;

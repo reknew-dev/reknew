@@ -78,6 +78,7 @@ export interface RequestContextData {
   setCookie?(name: string, value: string, options?: SetCookieOptions): void;
   deleteCookie?(name: string, options?: Pick<SetCookieOptions, 'path' | 'domain'>): void;
   getResponseHeaders?(): Headers;
+  markHeadersSent?(): void;
   trackHoistedKeys?(keys: Iterable<string>): void;
   isHoistedKey?(key: string): boolean;
   recordExecutedLoader?(item: {
@@ -389,23 +390,38 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     return sessionUser as T | undefined;
   }
 
-  function setResponseHeader(name: string, value: string): void {
+  let headersSent = false;
+
+  function markHeadersSent(): void {
+    headersSent = true;
+  }
+
+  function assertHeadersMutable(): void {
     assertCanAccessPrivate('response headers');
+    if (headersSent) {
+      throw new Error(
+        '[reknew] Cannot modify response headers or cookies after SSR streaming headers have already been flushed.',
+      );
+    }
+  }
+
+  function setResponseHeader(name: string, value: string): void {
+    assertHeadersMutable();
     responseHeaders.set(name, value);
   }
 
   function appendResponseHeader(name: string, value: string): void {
-    assertCanAccessPrivate('response headers');
+    assertHeadersMutable();
     responseHeaders.append(name, value);
   }
 
   function setCookie(name: string, value: string, options?: SetCookieOptions): void {
-    assertCanAccessPrivate('response headers');
+    assertHeadersMutable();
     responseHeaders.append('Set-Cookie', serializeSetCookie(name, value, options));
   }
 
   function deleteCookie(name: string, options?: Pick<SetCookieOptions, 'path' | 'domain'>): void {
-    assertCanAccessPrivate('response headers');
+    assertHeadersMutable();
     setCookie(name, '', { ...options, maxAge: 0, expires: new Date(0) });
   }
 
@@ -429,6 +445,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     setCookie,
     deleteCookie,
     getResponseHeaders,
+    markHeadersSent,
     trackHoistedKeys,
     isHoistedKey,
     recordExecutedLoader,
@@ -441,6 +458,11 @@ const PROTECTED_RESPONSE_HEADERS = new Set([
   'content-type',
   'content-length',
   'transfer-encoding',
+  'cache-control',
+  'content-security-policy',
+  'etag',
+  'x-reknew-shell',
+  'x-reload-required',
 ]);
 
 export function mergeContextResponseHeaders(target: Headers, ctx: RequestContextData): void {
