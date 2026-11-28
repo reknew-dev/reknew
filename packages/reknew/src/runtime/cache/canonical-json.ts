@@ -1,8 +1,23 @@
+function unwrapToJson(value: unknown): unknown {
+  if (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as { toJSON?: unknown }).toJSON === 'function'
+  ) {
+    const next = (value as { toJSON: () => unknown }).toJSON();
+    if (next !== value) {
+      return unwrapToJson(next);
+    }
+  }
+  return value;
+}
+
 export function canonicalJson(args?: unknown): string {
-  if (args === undefined) {
+  const unwrapped = unwrapToJson(args);
+  if (unwrapped === undefined || typeof unwrapped === 'function' || typeof unwrapped === 'symbol') {
     return '{}';
   }
-  return serializeCanonical(args);
+  return serializeCanonical(unwrapped);
 }
 
 function serializeCanonical(value: unknown): string {
@@ -23,19 +38,27 @@ function serializeCanonical(value: unknown): string {
     return JSON.stringify(value);
   }
 
-  if (type === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
-    const jsonValue = (value as { toJSON: () => unknown }).toJSON();
-    if (jsonValue !== value) {
-      return serializeCanonical(jsonValue);
+  const unwrappedValue = unwrapToJson(value);
+  if (unwrappedValue !== value) {
+    if (
+      unwrappedValue === undefined ||
+      typeof unwrappedValue === 'function' ||
+      typeof unwrappedValue === 'symbol'
+    ) {
+      return 'null';
     }
+    return serializeCanonical(unwrappedValue);
   }
 
   if (Array.isArray(value)) {
-    const items = value.map((item) =>
-      item === undefined || typeof item === 'function' || typeof item === 'symbol'
+    const items = value.map((item) => {
+      const unwrapped = unwrapToJson(item);
+      return unwrapped === undefined ||
+        typeof unwrapped === 'function' ||
+        typeof unwrapped === 'symbol'
         ? 'null'
-        : serializeCanonical(item),
-    );
+        : serializeCanonical(unwrapped);
+    });
     return `[${items.join(',')}]`;
   }
 
@@ -45,13 +68,13 @@ function serializeCanonical(value: unknown): string {
     const entries: string[] = [];
 
     for (const key of sortedKeys) {
-      const propValue = record[key];
+      const unwrapped = unwrapToJson(record[key]);
       if (
-        propValue !== undefined &&
-        typeof propValue !== 'function' &&
-        typeof propValue !== 'symbol'
+        unwrapped !== undefined &&
+        typeof unwrapped !== 'function' &&
+        typeof unwrapped !== 'symbol'
       ) {
-        entries.push(`${JSON.stringify(key)}:${serializeCanonical(propValue)}`);
+        entries.push(`${JSON.stringify(key)}:${serializeCanonical(unwrapped)}`);
       }
     }
 
@@ -168,4 +191,21 @@ export function parseCacheKey(key: string): { loaderId: string; args: unknown } 
     loaderId: fallbackIdx !== -1 ? key.slice(0, fallbackIdx) : key,
     args: undefined,
   };
+}
+
+export function isFullCacheKey(key: string): boolean {
+  let searchFrom = 0;
+  while (searchFrom < key.length) {
+    const sepIdx = key.indexOf(':', searchFrom);
+    if (sepIdx === -1) {
+      return false;
+    }
+    try {
+      JSON.parse(key.slice(sepIdx + 1));
+      return true;
+    } catch {
+      searchFrom = sepIdx + 1;
+    }
+  }
+  return false;
 }

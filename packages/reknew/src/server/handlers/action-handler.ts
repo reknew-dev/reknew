@@ -1,6 +1,7 @@
 import {
   assertJsonSerializable,
   canonicalJson,
+  isFullCacheKey,
   normalizeLoaderData,
 } from '../../runtime/cache/canonical-json';
 import type {
@@ -180,7 +181,7 @@ export async function handleAction(
       await options.memoryCache.invalidateTags(invalidatedTags);
     }
     for (const key of invalidatedKeys) {
-      if (key.includes(':')) {
+      if (isFullCacheKey(key)) {
         await options.memoryCache.delete(key);
       } else {
         await options.memoryCache.deleteByPrefix(`${key}:`);
@@ -188,7 +189,7 @@ export async function handleAction(
     }
     if (invalidatedKeys.length > 0) {
       const syntheticTags = invalidatedKeys.map((key) =>
-        key.includes(':') ? `__rk_key:${key}` : `__rk_loader:${key}`,
+        isFullCacheKey(key) ? `__rk_key:${key}` : `__rk_loader:${key}`,
       );
       await options.memoryCache.invalidateTags(syntheticTags);
     }
