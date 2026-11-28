@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "bench": "vitest run tests/unit/benchmark-suite.test.ts",
     "changeset": "changeset",
     "release": "pnpm build && changeset publish"
   },
