@@ -1726,4 +1726,40 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     expect(cancelCount).toBe(1);
     expect(pulledChunks).toBeLessThan(20);
   });
+
+  it('deletes parameterized memoryCache entries on bare invalidate(loader) when loaderId contains a colon', async () => {
+    const colonLoader = serverLoader(async ({ id }: { id: string }) => ({ id }), {
+      id: 'ns:posts',
+      scope: 'public',
+    });
+    const memoryCache = createServerMemoryCache();
+    await memoryCache.set('ns:posts:{"id":"1"}', {
+      jsonPayload: JSON.stringify({ id: '1' }),
+      etag: 'W/"1"',
+      tags: [],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    const action = serverAction(async () => {
+      await invalidate(colonLoader);
+      return { ok: true };
+    });
+
+    const req = new Request('https://example.com/_reknew/action/colonBareAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ args: {} }),
+    });
+
+    const res = await handleAction(req, {
+      actions: { colonBareAction: action },
+      memoryCache,
+    });
+    expect(res.status).toBe(200);
+    expect(await memoryCache.get('ns:posts:{"id":"1"}')).toBeNull();
+  });
 });

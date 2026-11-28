@@ -157,4 +157,9 @@ describe('normalizeLoaderData', () => {
     expect(canonicalJson({ a: 1, fn: () => {}, sym: Symbol('x') })).toBe('{"a":1}');
     expect(canonicalJson([1, () => {}, Symbol('x')])).toBe('[1,null,null]');
   });
+
+  it('omits object properties whose toJSON returns undefined and serializes them as null in arrays', () => {
+    expect(canonicalJson({ a: 1, b: { toJSON: () => undefined } })).toBe('{"a":1}');
+    expect(canonicalJson([{ toJSON: () => undefined }])).toBe('[null]');
+  });
 });
