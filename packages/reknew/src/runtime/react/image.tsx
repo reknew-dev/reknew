@@ -3,8 +3,22 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { preload } from 'react-dom';
 
 const DEFAULT_BREAKPOINTS = [384, 640, 750, 1080, 1200, 1920];
+const IMAGE_CONFIG_SYMBOL = Symbol.for('reknew.ImageConfig');
 
 export type ImageLoader = (params: { src: string; width: number; quality: number }) => string;
+
+export interface ImageConfig {
+  breakpoints?: number[];
+  loader?: 'built-in' | ImageLoader;
+}
+
+export function configureImages(config: ImageConfig): void {
+  (globalThis as Record<symbol, ImageConfig | undefined>)[IMAGE_CONFIG_SYMBOL] = { ...config };
+}
+
+export function getImageConfig(): ImageConfig {
+  return (globalThis as Record<symbol, ImageConfig | undefined>)[IMAGE_CONFIG_SYMBOL] ?? {};
+}
 
 export interface ImageProps
   extends Omit<ImgHTMLAttributes<HTMLImageElement>, 'placeholder' | 'ref'> {
@@ -34,8 +48,12 @@ function buildImageUrl(
   const hashIndex = src.indexOf('#');
   const basePart = hashIndex !== -1 ? src.slice(0, hashIndex) : src;
   const hashPart = hashIndex !== -1 ? src.slice(hashIndex) : '';
-  const separator = basePart.includes('?') ? '&' : '?';
-  return `${basePart}${separator}w=${width}&q=${quality}${hashPart}`;
+  const queryIndex = basePart.indexOf('?');
+  const pathnamePart = queryIndex !== -1 ? basePart.slice(0, queryIndex) : basePart;
+  const searchParams = new URLSearchParams(queryIndex !== -1 ? basePart.slice(queryIndex + 1) : '');
+  searchParams.set('w', String(width));
+  searchParams.set('q', String(quality));
+  return `${pathnamePart}?${searchParams.toString()}${hashPart}`;
 }
 
 function findReusedImageSource(src: string): string | undefined {
@@ -86,8 +104,8 @@ export function Image({
   priority = false,
   placeholder = 'empty',
   quality = 80,
-  breakpoints = DEFAULT_BREAKPOINTS,
-  loader = 'built-in',
+  breakpoints,
+  loader,
   loading: loadingProp,
   decoding: decodingProp,
   style: styleProp,
@@ -141,16 +159,20 @@ export function Image({
     setReused(found ? { forSrc: src, url: found } : null);
   }, [placeholder, isLoaded, src]);
 
+  const globalConfig = getImageConfig();
+  const resolvedBreakpoints = breakpoints ?? globalConfig.breakpoints ?? DEFAULT_BREAKPOINTS;
+  const resolvedLoader = loader ?? globalConfig.loader ?? 'built-in';
+
   const isNonTransformableSrc = /^(?:data:|blob:)/i.test(src.trim());
   let srcset: string | undefined;
 
-  if (!(loader === 'built-in' && isNonTransformableSrc)) {
+  if (!(resolvedLoader === 'built-in' && isNonTransformableSrc)) {
     if (sizes) {
-      srcset = breakpoints
-        .map((bp) => `${buildImageUrl(src, bp, quality, loader)} ${bp}w`)
+      srcset = resolvedBreakpoints
+        .map((bp) => `${buildImageUrl(src, bp, quality, resolvedLoader)} ${bp}w`)
         .join(', ');
     } else if (typeof width === 'number') {
-      srcset = `${buildImageUrl(src, width, quality, loader)} 1x, ${buildImageUrl(src, width * 2, quality, loader)} 2x`;
+      srcset = `${buildImageUrl(src, width, quality, resolvedLoader)} 1x, ${buildImageUrl(src, width * 2, quality, resolvedLoader)} 2x`;
     }
   }
 
