@@ -980,4 +980,125 @@ describe('<Link> component', () => {
     await vi.waitFor(() => expect(isoFetchCount).toBe(2));
     r2.unmount();
   });
+
+  it('pools a single shared IntersectionObserver instance across multiple Link components', () => {
+    const originalIo = window.IntersectionObserver;
+    let ctorCalls = 0;
+    const observed = new Set<Element>();
+    const unobserved = new Set<Element>();
+
+    class MockPooledObserver {
+      constructor(_cb: IntersectionObserverCallback) {
+        ctorCalls += 1;
+      }
+      observe(el: Element) {
+        observed.add(el);
+      }
+      unobserve(el: Element) {
+        unobserved.add(el);
+      }
+      disconnect() {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+      root = null;
+      rootMargin = '';
+      thresholds = [];
+    }
+
+    window.IntersectionObserver = MockPooledObserver as unknown as typeof IntersectionObserver;
+    try {
+      const cache = createDataCache({
+        fetcher: async () => ({ status: 200, data: { ok: true } }),
+      });
+      const manifest: RouteManifest = {
+        routes: [],
+        match: (pathname) => ({
+          id: pathname,
+          pattern: `^${pathname}$`,
+          params: {},
+          component: () => <div>{pathname}</div>,
+        }),
+      };
+
+      const { unmount } = render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/">
+            <Link to="/a">A</Link>
+            <Link to="/b">B</Link>
+            <Link to="/c">C</Link>
+            <Link to="/d">D</Link>
+            <Link to="/e">E</Link>
+          </RouterRoot>
+        </DataCacheProvider>,
+      );
+
+      expect(ctorCalls).toBe(1);
+      expect(observed.size).toBe(5);
+
+      unmount();
+      expect(unobserved.size).toBe(5);
+    } finally {
+      window.IntersectionObserver = originalIo;
+    }
+  });
+
+  it('re-prefetches stale or invalidated public loaders on hover under prefetch="public"', async () => {
+    defaultPrefetchQueue.clear();
+    let fetchCount = 0;
+    const pubLoader = serverLoader(async () => ({ count: fetchCount }), {
+      id: 'stalePublicHoverLoader',
+      scope: 'public',
+      staleTime: 60_000,
+    });
+
+    const cache = createDataCache({
+      fetcher: async () => {
+        fetchCount += 1;
+        return { status: 200, data: { count: fetchCount }, staleTime: 60_000 };
+      },
+    });
+
+    await cache.prefetch(pubLoader as unknown as AnyServerLoader, {});
+    expect(fetchCount).toBe(1);
+
+    cache.invalidate(pubLoader as unknown as AnyServerLoader, {});
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/stale-pub') {
+          return {
+            id: 'stale-pub',
+            pattern: '^/stale-pub$',
+            params: {},
+            component: () => <div>Stale Pub</div>,
+            loaders: [pubLoader as unknown as AnyServerLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const { container, unmount } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/stale-pub" prefetch="public">
+            Stale Pub
+          </Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    expect(anchor).not.toBeNull();
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+
+    await vi.waitFor(() => {
+      expect(fetchCount).toBe(2);
+    });
+    unmount();
+  });
 });
