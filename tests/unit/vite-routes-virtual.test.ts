@@ -184,4 +184,17 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(serverManifestCode).toContain("import { configureImages } from 'reknew';");
     expect(serverManifestCode).toContain('configureImages({ breakpoints: [320,640] })');
   });
+
+  it('throws an explicit error when virtual:reknew/server-manifest is resolved in client builds', () => {
+    const plugin = reknew();
+    const resolveId = plugin.resolveId as (
+      source: string,
+      importer?: string,
+      opts?: { ssr?: boolean },
+    ) => string | null;
+
+    expect(() =>
+      resolveId('virtual:reknew/server-manifest', '/src/page.tsx', { ssr: false }),
+    ).toThrow('server-only virtual module');
+  });
 });

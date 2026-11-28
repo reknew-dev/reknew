@@ -587,6 +587,7 @@ export function resolveExportedLoaderMetadata(
             stmt.source.value,
             origName,
             visitedFiles,
+            aliases,
           );
           if (res) return res;
         }

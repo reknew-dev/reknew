@@ -925,7 +925,45 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
       }),
     );
   });
+
+  it('strips cacheQueryIgnore params from RouterRoot searchParams during SSR HTML caching', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/query-sanitized') {
+          return {
+            id: 'query-sanitized',
+            pattern: '/query-sanitized',
+            params: {},
+            component: QueryParamsEchoPage,
+            loaders: [],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(
+      new Request('https://example.com/query-sanitized?utm_source=fb&q=react'),
+      {
+        manifest,
+        serverMemoryCache: memoryCache,
+        cacheQueryIgnore: ['utm_source'],
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('q=react');
+    expect(html).not.toContain('utm_source');
+    expect(html).not.toContain('fb');
+  });
 });
+
+function QueryParamsEchoPage({ searchParams }: { searchParams: URLSearchParams }) {
+  return <div data-testid="qs-echo">{searchParams.toString()}</div>;
+}
 
 let noTagVersion = 1;
 
