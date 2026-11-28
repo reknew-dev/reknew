@@ -1,6 +1,6 @@
 import type React from 'react';
 import { hydrateRoot, type Root } from 'react-dom/client';
-import type { DataCache, DebugLoaderLogEntry, RouteManifest } from '../types';
+import type { ControlEnvelope, DataCache, DebugLoaderLogEntry, RouteManifest } from '../types';
 import { createDataCache } from './cache/data-cache';
 import {
   createLoaderDebugEntry,
@@ -18,6 +18,38 @@ declare global {
     __REKNEW_BUILD_ID__?: string;
     __REKNEW_SHELL__?: boolean;
   }
+}
+
+function applyHydratedCacheValue(
+  cache: DataCache,
+  key: string,
+  data: unknown,
+  meta?: {
+    etag?: string;
+    tags?: string[];
+    scope?: 'public' | 'private';
+    serverRemainingTtlMs?: number;
+    staleTime?: number;
+  },
+): void {
+  if (data && typeof data === 'object' && '$type' in data) {
+    const typed = data as { $type?: unknown; message?: unknown };
+    if (typed.$type === 'error') {
+      cache.setEntryError(
+        key,
+        new Error(typeof typed.message === 'string' ? typed.message : 'Loader error'),
+      );
+      return;
+    }
+    if (typed.$type === 'redirect' || typed.$type === 'notFound') {
+      cache.setEphemeralControlEnvelope?.(key, data as ControlEnvelope);
+      return;
+    }
+  }
+  cache.setEntryData(key, data, {
+    ...meta,
+    hydrated: true,
+  });
 }
 
 function applyCacheScriptElement(
@@ -60,16 +92,15 @@ function applyCacheScriptElement(
             serverStaleTime?: number;
             staleTime?: number;
           };
-          cache.setEntryData(key, entry.data, {
+          applyHydratedCacheValue(cache, key, entry.data, {
             etag: entry.etag,
             tags: entry.tags,
             scope: entry.scope,
             serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
             staleTime: entry.staleTime,
-            hydrated: true,
           });
         } else {
-          cache.setEntryData(key, value, { hydrated: true });
+          applyHydratedCacheValue(cache, key, value);
         }
       }
     }
@@ -122,16 +153,15 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
           serverStaleTime?: number;
           staleTime?: number;
         };
-        cache.setEntryData(key, entry.data, {
+        applyHydratedCacheValue(cache, key, entry.data, {
           etag: entry.etag,
           tags: entry.tags,
           scope: entry.scope,
           serverRemainingTtlMs: entry.serverRemainingTtlMs ?? entry.serverStaleTime,
           staleTime: entry.staleTime,
-          hydrated: true,
         });
       } else {
-        cache.setEntryData(key, val, { hydrated: true });
+        applyHydratedCacheValue(cache, key, val);
       }
     };
 
