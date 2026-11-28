@@ -413,7 +413,7 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
       updated: Record<string, { data: { parsedId: number; isNumber: boolean } }>;
     };
     expect(json.errors).toBeUndefined();
-    expect(json.updated['transformPrivLoader:{"id":42}']?.data).toEqual({
+    expect(json.updated['transformPrivLoader:{"id":"42"}']?.data).toEqual({
       parsedId: 42,
       isNumber: true,
     });

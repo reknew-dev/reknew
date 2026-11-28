@@ -1,5 +1,6 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
+import { invokeValidatedLoader } from '../loader-action';
 import {
   createRequestContext,
   type RequestContextOptions,
@@ -124,7 +125,12 @@ export async function handlePrivateBatch(
       }
 
       try {
-        const rawData = await runWithRequestContext(ctx, () => loader(validatedArgs));
+        const rawData = await runWithRequestContext(ctx, () =>
+          invokeValidatedLoader(
+            loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
+            validatedArgs,
+          ),
+        );
         const data = normalizeLoaderData(rawData);
         if (isControlEnvelope(rawData)) {
           updated[responseKey] = { data, etag: '', tags: [] };

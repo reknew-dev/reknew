@@ -1575,9 +1575,12 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
 
     const loaderTransformSchema = {
       parse: (raw: unknown): { id: number } => {
-        loaderParseCount += 1;
         const obj = raw as { id?: unknown };
-        if (typeof obj?.id !== 'string') {
+        if (!raw || typeof raw !== 'object' || !('id' in raw)) {
+          throw new Error('Missing id');
+        }
+        loaderParseCount += 1;
+        if (typeof obj.id !== 'string') {
           throw new Error('Expected string id in loader');
         }
         return { id: Number(obj.id) };
@@ -1590,11 +1593,15 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
         id: 'transformActionLoader',
         scope: 'private',
         schema: loaderTransformSchema,
+        cacheTag: () => ['transform-item'],
       },
     );
 
     const transformSaveAction = serverAction(
-      async (args: { id: number }) => ({ savedId: args.id }),
+      async (args: { id: number }) => {
+        invalidate('transform-item');
+        return { savedId: args.id };
+      },
       {
         id: 'transformSaveAction',
         schema: actionTransformSchema,
@@ -1625,7 +1632,9 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
       updatedLoaders?: Record<string, { data: { loadedId: number } }>;
     };
     expect(body.actionResult).toEqual({ savedId: 7 });
-    expect(body.updatedLoaders?.['transformActionLoader:{"id":7}']?.data).toEqual({ loadedId: 7 });
+    expect(body.updatedLoaders?.['transformActionLoader:{"id":"7"}']?.data).toEqual({
+      loadedId: 7,
+    });
     expect(actionParseCount).toBe(1);
     expect(loaderParseCount).toBe(1);
   });

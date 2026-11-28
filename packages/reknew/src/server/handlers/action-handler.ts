@@ -11,7 +11,7 @@ import type {
 } from '../../types';
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag } from '../etag';
-import type { ServerAction } from '../loader-action';
+import { invokeValidatedAction, invokeValidatedLoader, type ServerAction } from '../loader-action';
 import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
 import {
@@ -163,7 +163,12 @@ export async function handleAction(
   });
 
   const actionStartTime = performance.now();
-  const actionResult = await runWithRequestContext(ctx, () => action(validatedActionArgs));
+  const actionResult = await runWithRequestContext(ctx, () =>
+    invokeValidatedAction(
+      action as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
+      validatedActionArgs,
+    ),
+  );
   const actionDurationMs = performance.now() - actionStartTime;
   if (typeof process !== 'undefined' && process.env?.NODE_ENV !== 'production') {
     assertJsonSerializable(actionResult, 'actionResult');
@@ -264,7 +269,12 @@ export async function handleAction(
             })
           : privateRefetchCtx;
       const loaderStart = performance.now();
-      const rawData = await runWithRequestContext(loaderCtx, () => loader(loaderArgs));
+      const rawData = await runWithRequestContext(loaderCtx, () =>
+        invokeValidatedLoader(
+          loader as ((args: unknown) => Promise<unknown>) & { [key: symbol]: unknown },
+          loaderArgs,
+        ),
+      );
       const loaderDurationMs = performance.now() - loaderStart;
       if (isControlEnvelope(rawData)) {
         return;
