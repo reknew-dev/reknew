@@ -217,18 +217,22 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
     typeof window !== 'undefined' &&
     window.__REKNEW_SHELL__ === true
   ) {
-    cache.setSuspendOnMissing(true);
-    if (typeof document !== 'undefined' && document.readyState === 'loading') {
-      document.addEventListener(
-        'DOMContentLoaded',
-        () => {
-          if (window.__REKNEW_SHELL__) {
-            window.__REKNEW_SHELL__ = false;
-            cache.setSuspendOnMissing(false, { flushPending: true });
-          }
-        },
-        { once: true },
-      );
+    if (typeof document !== 'undefined' && document.readyState !== 'loading') {
+      window.__REKNEW_SHELL__ = false;
+    } else {
+      cache.setSuspendOnMissing(true);
+      if (typeof document !== 'undefined') {
+        document.addEventListener(
+          'DOMContentLoaded',
+          () => {
+            if (window.__REKNEW_SHELL__) {
+              window.__REKNEW_SHELL__ = false;
+              cache.setSuspendOnMissing(false, { flushPending: true });
+            }
+          },
+          { once: true },
+        );
+      }
     }
   }
 

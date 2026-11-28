@@ -231,61 +231,95 @@ describe('Multi-Suspense selective hydration and streaming timing', () => {
   });
 
   it('auto-enables suspendOnMissing when __REKNEW_SHELL__ is true and flushes unpushed pending entries on __reknew_stream_end__', async () => {
-    const script = document.createElement('script');
-    script.id = '__REKNEW_CACHE__';
-    script.type = 'application/json';
-    script.textContent = JSON.stringify({
-      'fastLoader:{}': { data: { title: 'Fast SSR Header' } },
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'readyState');
+    Object.defineProperty(document, 'readyState', {
+      configurable: true,
+      get: () => 'loading',
     });
-    document.body.appendChild(script);
 
+    try {
+      const script = document.createElement('script');
+      script.id = '__REKNEW_CACHE__';
+      script.type = 'application/json';
+      script.textContent = JSON.stringify({
+        'fastLoader:{}': { data: { title: 'Fast SSR Header' } },
+      });
+      document.body.appendChild(script);
+
+      window.__REKNEW_SHELL__ = true;
+      window.__REKNEW_Q__ = [];
+
+      const fetcherSpy = vi.fn().mockImplementation(async (loaderId: string) => {
+        if (loaderId === 'slowLoader') {
+          return { status: 200, data: { title: 'Unhoisted Slow Fetched' } };
+        }
+        return { status: 200, data: { title: `Fetched:${loaderId}` } };
+      });
+      const clientCache = createDataCache({ fetcher: fetcherSpy });
+
+      hydrateClient({ cache: clientCache });
+
+      await act(async () => {
+        render(
+          <DataCacheProvider cache={clientCache}>
+            <MultiSuspenseApp />
+          </DataCacheProvider>,
+        );
+      });
+
+      expect(screen.getByTestId('fast-view').textContent).toBe('Fast SSR Header');
+      expect(screen.getByTestId('medium-fallback').textContent).toBe('Loading Medium...');
+      expect(screen.getByTestId('slow-fallback').textContent).toBe('Loading Slow...');
+      expect(fetcherSpy).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        window.__REKNEW_PUSH__?.('mediumLoader:{}', {
+          data: { title: 'Pushed Medium' },
+        });
+      });
+      expect(screen.getByTestId('medium-view').textContent).toBe('Pushed Medium');
+      expect(fetcherSpy).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        window.__REKNEW_PUSH__?.('__reknew_stream_end__', true);
+      });
+      expect(window.__REKNEW_SHELL__).toBe(false);
+      expect(screen.getByTestId('slow-view').textContent).toBe('Unhoisted Slow Fetched');
+      expect(fetcherSpy).toHaveBeenCalledWith('slowLoader', undefined, expect.anything());
+
+      await clientCache.getOrCreatePromise(
+        __createLoaderProxy<void, { title: string }>('afterStreamLoader', { scope: 'public' }),
+        undefined,
+        'afterStreamLoader:{}',
+      );
+      expect(fetcherSpy).toHaveBeenCalledWith('afterStreamLoader', undefined, expect.anything());
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'readyState', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'readyState');
+      }
+    }
+  });
+
+  it('clears __REKNEW_SHELL__ without enabling suspendOnMissing when document.readyState is already complete', async () => {
     window.__REKNEW_SHELL__ = true;
     window.__REKNEW_Q__ = [];
 
-    const fetcherSpy = vi.fn().mockImplementation(async (loaderId: string) => {
-      if (loaderId === 'slowLoader') {
-        return { status: 200, data: { title: 'Unhoisted Slow Fetched' } };
-      }
-      return { status: 200, data: { title: `Fetched:${loaderId}` } };
-    });
+    const fetcherSpy = vi.fn().mockResolvedValue({ status: 200, data: { title: 'Fetched' } });
     const clientCache = createDataCache({ fetcher: fetcherSpy });
 
     hydrateClient({ cache: clientCache });
 
-    await act(async () => {
-      render(
-        <DataCacheProvider cache={clientCache}>
-          <MultiSuspenseApp />
-        </DataCacheProvider>,
-      );
-    });
-
-    expect(screen.getByTestId('fast-view').textContent).toBe('Fast SSR Header');
-    expect(screen.getByTestId('medium-fallback').textContent).toBe('Loading Medium...');
-    expect(screen.getByTestId('slow-fallback').textContent).toBe('Loading Slow...');
-    expect(fetcherSpy).toHaveBeenCalledTimes(0);
-
-    await act(async () => {
-      window.__REKNEW_PUSH__?.('mediumLoader:{}', {
-        data: { title: 'Pushed Medium' },
-      });
-    });
-    expect(screen.getByTestId('medium-view').textContent).toBe('Pushed Medium');
-    expect(fetcherSpy).toHaveBeenCalledTimes(0);
-
-    await act(async () => {
-      window.__REKNEW_PUSH__?.('__reknew_stream_end__', true);
-    });
     expect(window.__REKNEW_SHELL__).toBe(false);
-    expect(screen.getByTestId('slow-view').textContent).toBe('Unhoisted Slow Fetched');
-    expect(fetcherSpy).toHaveBeenCalledWith('slowLoader', undefined, expect.anything());
 
-    await clientCache.getOrCreatePromise(
-      __createLoaderProxy<void, { title: string }>('afterStreamLoader', { scope: 'public' }),
+    const result = await clientCache.getOrCreatePromise(
+      __createLoaderProxy<void, { title: string }>('completeDocLoader', { scope: 'public' }),
       undefined,
-      'afterStreamLoader:{}',
+      'completeDocLoader:{}',
     );
-    expect(fetcherSpy).toHaveBeenCalledWith('afterStreamLoader', undefined, expect.anything());
+    expect(result).toEqual({ title: 'Fetched' });
+    expect(fetcherSpy).toHaveBeenCalledTimes(1);
   });
 
   it('updates React 19 Thenable status, value, and reason when flushing pending entries', async () => {
