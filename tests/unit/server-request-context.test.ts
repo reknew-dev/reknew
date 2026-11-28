@@ -354,4 +354,38 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
     await expect(second).resolves.toEqual({ ok: true });
     expect(attempt).toBe(2);
   });
+
+  it('blocks setCookie and setResponseHeader in public scope with PublicLoaderSecurityError', () => {
+    const publicCtx = createRequestContext({ currentScope: 'public' });
+    expect(() => publicCtx.setCookie?.('sid', 'abc')).toThrow(PublicLoaderSecurityError);
+    expect(() => publicCtx.setResponseHeader?.('X-Test', '1')).toThrow(PublicLoaderSecurityError);
+    expect(() => publicCtx.appendResponseHeader?.('X-Test', '2')).toThrow(
+      PublicLoaderSecurityError,
+    );
+    expect(() => publicCtx.deleteCookie?.('sid')).toThrow(PublicLoaderSecurityError);
+  });
+
+  it('serializes multiple Set-Cookie headers via setCookie and deleteCookie in private scope', () => {
+    const privateCtx = createRequestContext({ currentScope: 'private' });
+    privateCtx.setCookie?.('sid', 'tok123', {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Lax',
+      maxAge: 3600,
+    });
+    privateCtx.setCookie?.('prefs', 'a=1&b=2', { path: '/app' });
+    privateCtx.deleteCookie?.('old_sid', { path: '/' });
+
+    const cookies = privateCtx.getResponseHeaders?.().getSetCookie() ?? [];
+    expect(cookies).toHaveLength(3);
+    expect(cookies[0]).toContain('sid=tok123');
+    expect(cookies[0]).toContain('HttpOnly');
+    expect(cookies[0]).toContain('Secure');
+    expect(cookies[0]).toContain('SameSite=Lax');
+    expect(cookies[0]).toContain('Max-Age=3600');
+    expect(cookies[1]).toContain('prefs=a%3D1%26b%3D2');
+    expect(cookies[1]).toContain('Path=/app');
+    expect(cookies[2]).toContain('old_sid=');
+    expect(cookies[2]).toContain('Max-Age=0');
+  });
 });
