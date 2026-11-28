@@ -1735,10 +1735,13 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
   });
 
   it('releases suspendOnMissing and clears __REKNEW_SHELL__ when CSR navigate starts', async () => {
-    const nextLoader = __createLoaderProxy<Record<string, never>, { ok: boolean }>('nextShellLoader', {
-      scope: 'public',
-      staleTime: 60_000,
-    });
+    const nextLoader = __createLoaderProxy<Record<string, never>, { ok: boolean }>(
+      'nextShellLoader',
+      {
+        scope: 'public',
+        staleTime: 60_000,
+      },
+    );
     const fetcher = vi.fn().mockResolvedValue({ status: 200, data: { ok: true } });
     const cache = createDataCache({ fetcher, suspendOnMissing: true });
     window.__REKNEW_SHELL__ = true;
