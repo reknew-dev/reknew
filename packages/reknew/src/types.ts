@@ -523,7 +523,7 @@ export interface DebugChunkLogGroup {
  */
 export interface DebugSsrLogEvent {
   kind: 'ssr';
-  mode: 'STATIC' | 'HYBRID' | 'DYNAMIC';
+  mode: 'STATIC' | 'SHELL' | 'DYNAMIC';
   path: string;
   status?: 'HIT' | 'MISS';
   shellStatus?: 'HIT' | 'MISS';

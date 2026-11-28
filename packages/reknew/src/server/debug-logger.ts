@@ -74,11 +74,11 @@ function formatSsrLog(event: DebugSsrLogEvent): string {
       parts.push(`ttl: ${event.ttlSeconds}s`);
     }
     lines.push(parts.join(' | '));
-  } else if (event.mode === 'HYBRID') {
+  } else if (event.mode === 'SHELL') {
     const shellDuration = (event.shellDurationMs ?? 0).toFixed(1);
     const totalDuration = (event.totalDurationMs ?? 0).toFixed(1);
     const parts = [
-      `[SSR:HYBRID] ${event.path} | shell: ${event.shellStatus ?? 'MISS'} (${shellDuration}ms) | total: ${totalDuration}ms`,
+      `[SSR:SHELL] ${event.path} | ${event.shellStatus ?? 'MISS'} (${shellDuration}ms) | total: ${totalDuration}ms`,
     ];
     if (event.ttlSeconds !== undefined) {
       parts.push(`ttl: ${event.ttlSeconds}s`);

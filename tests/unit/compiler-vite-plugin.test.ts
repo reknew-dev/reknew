@@ -1134,10 +1134,10 @@ export default function Page() {
               handleRpcRequest: async () => null,
               getAllServerLoaders: () => new Map(),
               getAllServerActions: () => new Map(),
-              handleSsr: async (req: Request, opts: { disableHtmlCache?: boolean }) => {
+              handleSsr: async (req: Request, opts: { disableShellCache?: boolean }) => {
                 capturedRequestUrl = req.url;
                 if (new URL(req.url).pathname === '/does-not-exist') {
-                  captured404DisableHtmlCache = opts.disableHtmlCache;
+                  captured404DisableHtmlCache = opts.disableShellCache;
                   return new Response('<html>404</html>', {
                     status: 200,
                     headers: {

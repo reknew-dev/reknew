@@ -108,7 +108,7 @@ describe('SSR and Action debug logging integration', () => {
     expect(formattedHit).toContain('└─ [public] postDetailLoader({"id":"1"}) | HIT');
   });
 
-  it('emits SSR:HYBRID debug log event for mixed public/private route', async () => {
+  it('emits SSR:SHELL debug log event for mixed public/private route', async () => {
     const memoryCache = createServerMemoryCache();
     const logs: DebugLogEvent[] = [];
     const onLog = (event: DebugLogEvent) => {
@@ -158,14 +158,14 @@ describe('SSR and Action debug logging integration', () => {
 
     expect(logs.length).toBe(1);
     const hybridLog = logs[0] as DebugSsrLogEvent;
-    expect(hybridLog.mode).toBe('HYBRID');
+    expect(hybridLog.mode).toBe('SHELL');
     expect(hybridLog.shellStatus).toBe('MISS');
     expect(hybridLog.loaders?.length).toBe(2);
     expect(hybridLog.loaders?.[0]?.scope).toBe('public');
     expect(hybridLog.loaders?.[1]?.scope).toBe('private');
 
     const formatted = formatDebugLog(hybridLog);
-    expect(formatted).toContain('[SSR:HYBRID] /mixed | shell: MISS');
+    expect(formatted).toContain('[SSR:SHELL] /mixed | MISS');
     expect(formatted).toContain('├─ [public] pubLoader()');
     expect(formatted).toContain('└─ [private] privLoader()');
   });

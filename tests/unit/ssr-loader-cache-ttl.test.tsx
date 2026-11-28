@@ -202,7 +202,7 @@ describe('SSR per-loader public cache reuse and remaining TTL', () => {
     });
 
     expect(res1.status).toBe(200);
-    expect(res1.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res1.headers.get('X-Reknew-Shell')).toBe('1');
     expect(pprPublicCalls).toBe(1);
     expect(pprPrivateCalls).toBe(1);
 
@@ -220,7 +220,7 @@ describe('SSR per-loader public cache reuse and remaining TTL', () => {
     });
 
     expect(res2.status).toBe(200);
-    expect(res2.headers.get('X-Reknew-PPR')).toBe('1');
+    expect(res2.headers.get('X-Reknew-Shell')).toBe('1');
     expect(pprPublicCalls).toBe(1);
     expect(pprPrivateCalls).toBe(2);
 

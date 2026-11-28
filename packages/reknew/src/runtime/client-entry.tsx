@@ -16,7 +16,7 @@ declare global {
     __REKNEW_Q__?: Array<[string, unknown]>;
     __REKNEW_PUSH__?: (key: string, value: unknown) => void;
     __REKNEW_BUILD_ID__?: string;
-    __REKNEW_PPR__?: boolean;
+    __REKNEW_SHELL__?: boolean;
   }
 }
 
@@ -103,7 +103,7 @@ export function ingestInitialCache(cache: DataCache, doc?: Document, win?: Windo
     const applyPushEntry = (key: string, val: unknown) => {
       if (key === '__reknew_stream_end__') {
         if (currentWin) {
-          currentWin.__REKNEW_PPR__ = false;
+          currentWin.__REKNEW_SHELL__ = false;
         }
         cache.setSuspendOnMissing(false, { flushPending: true });
         return;
@@ -176,15 +176,15 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
   if (
     options.suspendOnMissing === undefined &&
     typeof window !== 'undefined' &&
-    window.__REKNEW_PPR__ === true
+    window.__REKNEW_SHELL__ === true
   ) {
     cache.setSuspendOnMissing(true);
     if (typeof document !== 'undefined' && document.readyState === 'loading') {
       document.addEventListener(
         'DOMContentLoaded',
         () => {
-          if (window.__REKNEW_PPR__) {
-            window.__REKNEW_PPR__ = false;
+          if (window.__REKNEW_SHELL__) {
+            window.__REKNEW_SHELL__ = false;
             cache.setSuspendOnMissing(false, { flushPending: true });
           }
         },
