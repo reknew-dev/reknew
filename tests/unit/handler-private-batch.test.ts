@@ -419,4 +419,41 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
     });
     expect(parseCount).toBe(1);
   });
+
+  it('cancels chunked ReadableStream immediately with 413 when incremental bytes exceed 64KB without Content-Length', async () => {
+    let pulledChunks = 0;
+    let cancelCount = 0;
+    const encoder = new TextEncoder();
+
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks += 1;
+        if (pulledChunks > 10) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(encoder.encode('b'.repeat(20_000)));
+      },
+      cancel() {
+        cancelCount += 1;
+      },
+    });
+
+    const req = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    const res = await handlePrivateBatch(req, options);
+    expect(res.status).toBe(413);
+    expect(cancelCount).toBe(1);
+    expect(pulledChunks).toBeLessThan(10);
+  });
 });

@@ -1,6 +1,7 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader } from '../loader-action';
+import { readTextWithLimit } from '../read-body';
 import {
   createRequestContext,
   mergeContextResponseHeaders,
@@ -56,15 +57,11 @@ export async function handlePrivateBatch(
   const isReloadRequired =
     options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
 
-  const contentLength = request.headers.get('content-length');
-  if (contentLength && Number(contentLength) > 65536) {
+  const bodyRead = await readTextWithLimit(request, 65536);
+  if (!bodyRead.ok) {
     return new Response('Payload Too Large', { status: 413 });
   }
-
-  const rawBody = await request.text();
-  if (new TextEncoder().encode(rawBody).length > 65536) {
-    return new Response('Payload Too Large', { status: 413 });
-  }
+  const rawBody = bodyRead.text;
 
   let payload: {
     loaders?: Array<{ loaderId: string; args: unknown; etag?: string }>;

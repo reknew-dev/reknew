@@ -1686,4 +1686,44 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
       appendSpy.mockRestore();
     }
   });
+
+  it('cancels chunked ReadableStream immediately with 413 when incremental bytes exceed maxBodyBytes without Content-Length', async () => {
+    const action = serverAction(async () => ({ ok: true }), { id: 'streamLimitAction' });
+    let pulledChunks = 0;
+    let cancelCount = 0;
+    const encoder = new TextEncoder();
+
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks += 1;
+        if (pulledChunks > 20) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(encoder.encode('a'.repeat(200)));
+      },
+      cancel() {
+        cancelCount += 1;
+      },
+    });
+
+    const req = new Request('https://example.com/_reknew/action/streamLimitAction', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        'Content-Type': 'application/json',
+      },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+
+    const res = await handleAction(req, {
+      actions: { streamLimitAction: action },
+      maxBodyBytes: 512,
+    });
+
+    expect(res.status).toBe(413);
+    expect(cancelCount).toBe(1);
+    expect(pulledChunks).toBeLessThan(20);
+  });
 });
