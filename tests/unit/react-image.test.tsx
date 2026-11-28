@@ -3,8 +3,8 @@ import { createRef } from 'react';
 import * as reactDom from 'react-dom';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Image } from '../../packages/reknew/src/runtime/react/image';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureImages, Image } from '../../packages/reknew/src/runtime/react/image';
 
 vi.mock('react-dom', async () => {
   const actual = await vi.importActual<typeof reactDom>('react-dom');
@@ -17,6 +17,10 @@ vi.mock('react-dom', async () => {
 describe('<Image> component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    configureImages({});
   });
 
   it('generates 1x and 2x descriptor when sizes is omitted (Rule 1)', () => {
@@ -293,5 +297,24 @@ describe('<Image> component', () => {
     expect(imgs[0]?.getAttribute('srcset')).toBeNull();
     expect(imgs[1]?.getAttribute('src')).toBe('blob:https://example.com/123');
     expect(imgs[1]?.getAttribute('srcset')).toBeNull();
+  });
+
+  it('overwrites existing w and q query parameters without duplicating them in srcset', () => {
+    const { container } = render(
+      <Image src="/images/gallery.jpg?w=1200&q=50&fit=cover" alt="x" width={400} />,
+    );
+
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('srcset')).toBe(
+      '/images/gallery.jpg?w=400&q=80&fit=cover 1x, /images/gallery.jpg?w=800&q=80&fit=cover 2x',
+    );
+  });
+
+  it('uses global breakpoints configured via configureImages()', () => {
+    configureImages({ breakpoints: [320, 640] });
+
+    const { container } = render(<Image src="/a.jpg" alt="a" sizes="100vw" />);
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('srcset')).toBe('/a.jpg?w=320&q=80 320w, /a.jpg?w=640&q=80 640w');
   });
 });
