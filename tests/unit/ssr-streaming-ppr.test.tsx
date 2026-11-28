@@ -1208,7 +1208,85 @@ describe('Static Shell Streaming PPR (Partial Prerendering)', () => {
     expect(cached?.tags).toContain('__rk_loader:shellTaglessHeadLoader');
     expect(cached?.tags).toContain('__rk_key:shellTaglessHeadLoader:{"slug":"hello"}');
   });
+
+  it('produces no unhandledRejection when client cancels DYNAMIC combinedStream mid-stream', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const privLoader = serverLoader(
+        async () => {
+          await new Promise((r) => setTimeout(r, 50));
+          return { text: 'delayed' };
+        },
+        {
+          id: 'dynamicCancelPrivLoader',
+          scope: 'private',
+        },
+      );
+
+      const manifest: RouteManifest = {
+        routes: [],
+        match: (pathname: string) =>
+          pathname === '/dynamic-cancel'
+            ? {
+                id: 'dynamic-cancel',
+                pattern: '^/dynamic-cancel$',
+                params: {},
+                component: () => <DynamicCancelPage privLoader={privLoader} />,
+                loaders: [],
+              }
+            : null,
+      };
+
+      const onLog = vi.fn();
+      const res = await handleSsr(new Request('https://example.com/dynamic-cancel'), {
+        manifest,
+        shellCache: 'off',
+        debug: { onLog },
+      });
+
+      expect(res.status).toBe(200);
+      const reader = res.body?.getReader();
+      expect(reader).toBeDefined();
+      await reader?.read();
+      await reader?.cancel('abort');
+      await new Promise((r) => setTimeout(r, 80));
+
+      expect(unhandled).toEqual([]);
+      expect(onLog).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
+
+function DynamicCancelChild({
+  privLoader,
+}: {
+  privLoader: { read: (args: Record<string, never>) => { text: string } };
+}) {
+  const data = privLoader.read({});
+  return <span>{data.text}</span>;
+}
+
+function DynamicCancelPage({
+  privLoader,
+}: {
+  privLoader: { read: (args: Record<string, never>) => { text: string } };
+}) {
+  return (
+    <div>
+      <h1>Dynamic Shell</h1>
+      <Suspense fallback={<span>Loading...</span>}>
+        <DynamicCancelChild privLoader={privLoader} />
+      </Suspense>
+    </div>
+  );
+}
 
 function ShellBadSchemaPrivChild({
   privLoader,
