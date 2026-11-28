@@ -480,7 +480,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     }
 
     const existing = entries.get(key);
-    const scope = meta?.scope ?? existing?.scope ?? 'public';
+    const scope = meta?.scope ?? existing?.scope ?? 'private';
     const staleTimeMs = meta?.staleTime ?? existing?.staleTimeMs ?? meta?.serverRemainingTtlMs ?? 0;
     const gcTimeMs = meta?.gcTime ?? existing?.gcTimeMs ?? defaultGcTimeMs;
     const effectiveTtl =
@@ -561,7 +561,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       error,
       etag: existing?.etag,
       tags: existing?.tags ?? [],
-      scope: existing?.scope ?? 'public',
+      scope: existing?.scope ?? 'private',
       staleAt: 0,
       staleTimeMs: existing?.staleTimeMs ?? 0,
       gcTimeMs: existing?.gcTimeMs ?? defaultGcTimeMs,
@@ -786,7 +786,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
       const existing = entries.get(key);
       const prevRev = existing?.snapshot?.revision ?? 0;
       const gcTimeMs = existing?.gcTimeMs ?? defaultGcTimeMs;
-      const scope = update.scope ?? existing?.scope ?? 'public';
+      const scope = update.scope ?? existing?.scope ?? 'private';
       const staleTimeMs = update.staleTime ?? existing?.staleTimeMs ?? 0;
       const effectiveTtl =
         scope === 'public' && update.serverStaleTime !== undefined

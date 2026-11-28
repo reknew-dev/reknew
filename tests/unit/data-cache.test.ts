@@ -1294,4 +1294,21 @@ describe('DataCache core store', () => {
     expect(c.getMemoizedKey('altLoader', argsA)).toBe('altLoader:{"id":"a"}');
     expect(c.getMemoizedKey('altLoader', argsB)).toBe('altLoader:{"id":"b"}');
   });
+
+  it('defaults scope to private fail-closed in setEntryData, setEntryError, and applyActionSuccess', () => {
+    const c = createDataCache();
+    c.hydrateUserScope('user_1');
+
+    c.setEntryData('noScopeData:{}', { ok: true });
+    c.setEntryError('noScopeErr:{}', new Error('boom'));
+    c.applyActionSuccess({ 'noScopeAction:{}': { data: { saved: true } } }, []);
+    c.setEntryData('explicitPub:{}', { pub: true }, { scope: 'public' });
+
+    c.setUserScope('guest');
+
+    expect(c.getSnapshot('noScopeData:{}').status).toBe('pending');
+    expect(c.getSnapshot('noScopeErr:{}').status).toBe('pending');
+    expect(c.getSnapshot('noScopeAction:{}').status).toBe('pending');
+    expect(c.getSnapshot('explicitPub:{}').status).toBe('resolved');
+  });
 });
