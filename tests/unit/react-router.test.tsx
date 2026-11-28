@@ -1752,6 +1752,8 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       match(pathname: string) {
         if (pathname === '/') {
           return {
+            id: 'root',
+            pattern: '/',
             path: '/',
             params: {},
             loaders: [],
@@ -1760,6 +1762,8 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
         }
         if (pathname === '/next') {
           return {
+            id: 'next',
+            pattern: '/next',
             path: '/next',
             params: {},
             loaders: [nextLoader],
