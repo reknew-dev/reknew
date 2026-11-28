@@ -244,4 +244,38 @@ describe('client-entry hydration and streaming queue', () => {
       }
     }
   });
+
+  it('routes streamed error and redirect control envelopes away from permanent resolved cache', async () => {
+    const cache = createDataCache({ suspendOnMissing: true });
+    ingestInitialCache(cache, document, window);
+
+    const pendingRedirectPromise = cache.getOrCreatePromise(
+      { id: 'redirKey', options: { scope: 'private' }, read: () => undefined as never },
+      {},
+      'redirKey:{}',
+    );
+
+    window.__REKNEW_PUSH__?.('failKey:{}', {
+      data: { $type: 'error', message: 'DB failed' },
+      scope: 'private',
+    });
+
+    const failSnap = cache.getSnapshot('failKey:{}');
+    expect(failSnap.status).toBe('error');
+    expect(failSnap.error?.message).toBe('DB failed');
+    cache.clearErrorEntries?.();
+    expect(cache.getSnapshot('failKey:{}').status).toBe('pending');
+
+    window.__REKNEW_PUSH__?.('redirKey:{}', {
+      data: { $type: 'redirect', location: '/login', status: 302 },
+      scope: 'private',
+    });
+
+    await expect(pendingRedirectPromise).resolves.toEqual({
+      $type: 'redirect',
+      location: '/login',
+      status: 302,
+    });
+    expect(cache.getSnapshot('redirKey:{}').status).toBe('pending');
+  });
 });

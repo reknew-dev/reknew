@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import React, { type ReactNode, useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
+import { ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
 import { loadedChunks } from '../../packages/reknew/src/runtime/react/client-telemetry';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provider';
@@ -1197,6 +1198,71 @@ describe('RouterRoot & hooks', () => {
       });
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+
+  it('recovers from streamed __REKNEW_PUSH__ error envelope when error.tsx reset() is clicked', async () => {
+    const streamedErrorLoader = __createLoaderProxy<Record<string, never>, { status: string }>(
+      'streamedErrorLoader',
+      { scope: 'private', staleTime: 60_000, gcTime: 60_000 },
+    );
+    const cache = createDataCache({
+      fetcher: async () => ({ status: 200, data: { status: 'recovered-from-stream' } }),
+    });
+    ingestInitialCache(cache, document, window);
+    window.__REKNEW_PUSH__?.('streamedErrorLoader:{}', {
+      data: { $type: 'error', message: 'Transient error' },
+      scope: 'private',
+    });
+
+    const recoveryManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/stream-recover') {
+          return {
+            id: 'stream-recover-route',
+            pattern: '^/stream-recover$',
+            params: {},
+            component: () => <ErrorRecoveryPage loader={streamedErrorLoader} />,
+          };
+        }
+        return null;
+      },
+    };
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await act(async () => {
+        render(
+          <DataCacheProvider cache={cache}>
+            <RouterRoot
+              manifest={recoveryManifest}
+              initialPath="/stream-recover"
+              errorComponent={({ reset }) => (
+                <button type="button" data-testid="stream-retry-btn" onClick={reset}>
+                  Retry
+                </button>
+              )}
+            />
+          </DataCacheProvider>,
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('stream-retry-btn')).toBeDefined();
+      });
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('stream-retry-btn'));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('recovered-value').textContent).toBe('recovered-from-stream');
+      });
+    } finally {
+      errorSpy.mockRestore();
+      Reflect.deleteProperty(window, '__REKNEW_PUSH__');
+      Reflect.deleteProperty(window, '__REKNEW_Q__');
     }
   });
 });
