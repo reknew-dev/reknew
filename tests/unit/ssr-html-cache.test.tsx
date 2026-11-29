@@ -959,6 +959,45 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(html).not.toContain('utm_source');
     expect(html).not.toContain('fb');
   });
+
+  it('passes sanitized effectiveSearchParams to searchParams loaders under cacheQueryIgnore and caches under canonical shell key', async () => {
+    const memoryCache = createServerMemoryCache();
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'search-all',
+          pattern: '/search-all',
+          component: SearchAllPage,
+          loaders: [searchAllPublicLoader],
+        },
+      ],
+      match: (p) =>
+        p === '/search-all'
+          ? {
+              id: 'search-all',
+              pattern: '/search-all',
+              params: {},
+              component: SearchAllPage,
+              loaders: [searchAllPublicLoader],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(
+      new Request('https://example.com/search-all?utm_source=fb&q=react'),
+      {
+        manifest,
+        serverMemoryCache: memoryCache,
+        cacheQueryIgnore: ['utm_source'],
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('"searchAllPublicLoader:{\\"q\\":\\"react\\"}"');
+    expect(html).not.toContain('utm_source');
+    expect(memoryCache.get('shell:/search-all?q=react')).toBeDefined();
+  });
 });
 
 function QueryParamsEchoPage({ searchParams }: { searchParams: URLSearchParams }) {
@@ -1091,4 +1130,19 @@ const rawEmptyArgsSchemaLoader = Object.assign(
 function RawEmptyArgsSchemaPage() {
   const data = rawEmptyArgsSchemaLoader.read({} as { page: number });
   return <div>RawPage: {data.page}</div>;
+}
+
+const searchAllPublicLoader = Object.assign(
+  serverLoader(async (args: Record<string, string>) => ({ q: args.q ?? '' }), {
+    id: 'searchAllPublicLoader',
+    scope: 'public',
+    serverStaleTime: 60_000,
+  }),
+  { argsSource: 'searchParams' as const },
+);
+
+function SearchAllPage({ searchParams }: { searchParams: URLSearchParams }) {
+  const args = Object.fromEntries(searchParams.entries());
+  const data = searchAllPublicLoader.read(args);
+  return <div data-testid="search-all">{data.q}</div>;
 }
