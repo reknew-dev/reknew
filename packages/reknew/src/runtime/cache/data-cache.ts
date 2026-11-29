@@ -695,7 +695,7 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     const reqEpoch = externalScopeEpoch;
     const revToken = entry.scope === 'public' ? getRevisionTokenForTags(entry.tags) : undefined;
 
-    let refetchPromise!: Promise<unknown>;
+    let refetchPromise!: TrackedThenable;
     refetchPromise = effectiveFetcher(loaderId, args, {
       etag: entry.etag,
       scope: entry.scope,
@@ -703,16 +703,24 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
     })
       .then((res) => {
         if (entry.scope === 'private' && reqEpoch !== externalScopeEpoch) {
-          return;
+          const staleErr = new Error('Stale userScope response discarded');
+          refetchPromise.status = 'rejected';
+          refetchPromise.reason = staleErr;
+          throw staleErr;
         }
         if ((baseWriteGen.get(key) ?? 0) !== reqGen) {
-          return;
+          const currentVal = entries.get(key)?.baseData;
+          refetchPromise.status = 'fulfilled';
+          refetchPromise.value = currentVal;
+          return currentVal;
         }
         if (res.status === 200) {
           if (isControlEnvelope(res.data)) {
             entries.delete(key);
             notifySubscribers(key);
-            return;
+            refetchPromise.status = 'fulfilled';
+            refetchPromise.value = res.data;
+            return res.data;
           }
           setEntryData(key, res.data, {
             etag: res.etag,
@@ -722,24 +730,56 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
             staleTime: entry.staleTimeMs,
             gcTime: entry.gcTimeMs,
           });
-        } else if (res.status === 304) {
+          refetchPromise.status = 'fulfilled';
+          refetchPromise.value = res.data;
+          return res.data;
+        }
+        if (res.status === 304) {
           touchEntry(key, res.serverRemainingTtlMs);
-        }
-      })
-      .catch((err: unknown) => {
-        if (entry.scope === 'private' && reqEpoch !== externalScopeEpoch) {
-          return;
-        }
-        if ((baseWriteGen.get(key) ?? 0) !== reqGen) {
-          return;
+          const currentVal = entries.get(key)?.baseData;
+          refetchPromise.status = 'fulfilled';
+          refetchPromise.value = currentVal;
+          return currentVal;
         }
         const latestEntry = entries.get(key);
         if (latestEntry?.status === 'resolved') {
           latestEntry.isRevalidating = false;
           latestEntry.lastRevalidateErrorAt = performance.now();
-        } else if (err instanceof Error) {
-          setEntryError(key, err);
+          refetchPromise.status = 'fulfilled';
+          refetchPromise.value = latestEntry.baseData;
+          return latestEntry.baseData;
         }
+        const statusErr = new Error(`Fetcher returned status ${res.status}`);
+        setEntryError(key, statusErr);
+        refetchPromise.status = 'rejected';
+        refetchPromise.reason = statusErr;
+        throw statusErr;
+      })
+      .catch((err: unknown) => {
+        if (entry.scope === 'private' && reqEpoch !== externalScopeEpoch) {
+          refetchPromise.status = 'rejected';
+          refetchPromise.reason = err;
+          throw err;
+        }
+        if ((baseWriteGen.get(key) ?? 0) !== reqGen) {
+          const currentVal = entries.get(key)?.baseData;
+          refetchPromise.status = 'fulfilled';
+          refetchPromise.value = currentVal;
+          return currentVal;
+        }
+        const latestEntry = entries.get(key);
+        if (latestEntry?.status === 'resolved') {
+          latestEntry.isRevalidating = false;
+          latestEntry.lastRevalidateErrorAt = performance.now();
+          refetchPromise.status = 'fulfilled';
+          refetchPromise.value = latestEntry.baseData;
+          return latestEntry.baseData;
+        }
+        const errorObj = err instanceof Error ? err : new Error(String(err));
+        setEntryError(key, errorObj);
+        refetchPromise.status = 'rejected';
+        refetchPromise.reason = errorObj;
+        throw errorObj;
       })
       .finally(() => {
         if (inFlightPromises.get(key) === refetchPromise) {
@@ -748,9 +788,13 @@ export function createDataCache(options: DataCacheOptions = {}): DataCache {
         }
       });
 
+    refetchPromise.status = 'pending';
     inFlightPromises.set(key, refetchPromise);
     inFlightScopes.set(key, entry.scope);
-    return refetchPromise as Promise<void>;
+    return refetchPromise.then(
+      () => undefined,
+      () => undefined,
+    );
   }
 
   function applyActionSuccess(
