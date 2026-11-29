@@ -1219,6 +1219,12 @@ ${imageSetup}async function bootstrap() {
     try {
       await matched.preload();
     } catch {}
+  } else if (!matched) {
+    try {
+      await Promise.all(
+        [manifest.rootLayout?.preload?.(), manifest.notFound?.preload?.()].filter(Boolean),
+      );
+    } catch {}
   }
 
   hydrateClient({

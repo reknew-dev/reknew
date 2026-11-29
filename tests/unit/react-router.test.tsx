@@ -1948,16 +1948,12 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       ),
     }));
 
-    function ThrowingPage() {
-      throw new Error('Lazy boundary boom');
-    }
-
     const manifest: RouteManifest = {
       routes: [
         {
           id: 'boom',
           pattern: '/boom',
-          component: ThrowingPage,
+          component: LazyBoundaryThrowingPage,
           loaders: [],
           error: LazyErrorComp,
         },
@@ -1968,18 +1964,23 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
               id: 'boom',
               pattern: '/boom',
               params: {},
-              component: ThrowingPage,
+              component: LazyBoundaryThrowingPage,
               loaders: [],
               error: LazyErrorComp,
             }
           : null,
     };
 
-    render(<RouterRoot initialPath="/boom" manifest={manifest} />);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(<RouterRoot initialPath="/boom" manifest={manifest} />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('lazy-error').textContent).toBe('Caught: Lazy boundary boom');
-    });
+      await waitFor(() => {
+        expect(screen.getByTestId('lazy-error').textContent).toBe('Caught: Lazy boundary boom');
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 
@@ -2061,4 +2062,8 @@ function GatedLoginPage() {
       <TestNavButton to="/gated" />
     </div>
   );
+}
+
+function LazyBoundaryThrowingPage() {
+  throw new Error('Lazy boundary boom');
 }
