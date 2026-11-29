@@ -414,4 +414,27 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
       'Cannot modify response headers or cookies after SSR streaming headers have already been flushed',
     );
   });
+
+  it('validates Set-Cookie path, domain, maxAge, and expires attributes and preserves existing headers on appendResponseHeader merge', () => {
+    const ctx = createRequestContext({ currentScope: 'private' });
+
+    expect(() => ctx.setCookie?.('sid', '1', { maxAge: Number.NaN })).toThrow(
+      'Invalid cookie maxAge',
+    );
+    expect(() => ctx.setCookie?.('sid', '1', { path: '/; Secure' })).toThrow('Invalid cookie path');
+    expect(() => ctx.setCookie?.('sid', '1', { domain: 'a.com\r\nX-Evil: 1' })).toThrow(
+      'Invalid cookie domain',
+    );
+    expect(() => ctx.setCookie?.('sid', '1', { expires: new Date('invalid') })).toThrow(
+      'Invalid cookie expires date',
+    );
+
+    ctx.appendResponseHeader?.('Vary', 'Accept-Language');
+    const target = new Headers({ Vary: 'Accept-Encoding' });
+    mergeContextResponseHeaders(target, ctx);
+
+    const varyHeader = target.get('Vary') ?? '';
+    expect(varyHeader).toContain('Accept-Encoding');
+    expect(varyHeader).toContain('Accept-Language');
+  });
 });
