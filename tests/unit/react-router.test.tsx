@@ -2064,6 +2064,6 @@ function GatedLoginPage() {
   );
 }
 
-function LazyBoundaryThrowingPage() {
+function LazyBoundaryThrowingPage(): React.ReactElement {
   throw new Error('Lazy boundary boom');
 }
