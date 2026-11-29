@@ -30,6 +30,18 @@ export function serializeSetCookie(
   if (!COOKIE_NAME_RE.test(name)) {
     throw new Error(`Invalid cookie name: ${name}`);
   }
+  if (options?.path !== undefined && /[;\r\n]/.test(options.path)) {
+    throw new Error('Invalid cookie path');
+  }
+  if (options?.domain !== undefined && /[;\r\n]/.test(options.domain)) {
+    throw new Error('Invalid cookie domain');
+  }
+  if (options?.maxAge !== undefined && !Number.isFinite(options.maxAge)) {
+    throw new Error('Invalid cookie maxAge');
+  }
+  if (options?.expires !== undefined && Number.isNaN(options.expires.getTime())) {
+    throw new Error('Invalid cookie expires date');
+  }
   const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options?.path ?? '/'}`];
   if (options?.domain) {
     parts.push(`Domain=${options.domain}`);
@@ -78,6 +90,7 @@ export interface RequestContextData {
   setCookie?(name: string, value: string, options?: SetCookieOptions): void;
   deleteCookie?(name: string, options?: Pick<SetCookieOptions, 'path' | 'domain'>): void;
   getResponseHeaders?(): Headers;
+  getAppendedResponseHeaderNames?(): ReadonlySet<string>;
   markHeadersSent?(): void;
   trackHoistedKeys?(keys: Iterable<string>): void;
   isHoistedKey?(key: string): boolean;
@@ -200,6 +213,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   const loaderCache = new Map<string, Promise<unknown>>();
   const fetchCache = new Map<string, Promise<CachedResponseData>>();
   const responseHeaders = new Headers();
+  const appendedHeaderNames = new Set<string>();
   const trackedHoistedKeys = new Set<string>();
   let hasTrackedHoistedKeys = false;
   const executedLoaders = new Map<
@@ -407,11 +421,13 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
 
   function setResponseHeader(name: string, value: string): void {
     assertHeadersMutable();
+    appendedHeaderNames.delete(name.toLowerCase());
     responseHeaders.set(name, value);
   }
 
   function appendResponseHeader(name: string, value: string): void {
     assertHeadersMutable();
+    appendedHeaderNames.add(name.toLowerCase());
     responseHeaders.append(name, value);
   }
 
@@ -445,6 +461,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     setCookie,
     deleteCookie,
     getResponseHeaders,
+    getAppendedResponseHeaderNames: () => appendedHeaderNames,
     markHeadersSent,
     trackHoistedKeys,
     isHoistedKey,
@@ -474,9 +491,15 @@ export function mergeContextResponseHeaders(target: Headers, ctx: RequestContext
   for (const cookie of cookies) {
     target.append('Set-Cookie', cookie);
   }
+  const appendedNames = ctx.getAppendedResponseHeaderNames?.();
   source.forEach((value, key) => {
-    if (!PROTECTED_RESPONSE_HEADERS.has(key.toLowerCase())) {
-      target.set(key, value);
+    const lower = key.toLowerCase();
+    if (!PROTECTED_RESPONSE_HEADERS.has(lower)) {
+      if (appendedNames?.has(lower)) {
+        target.append(key, value);
+      } else {
+        target.set(key, value);
+      }
     }
   });
 }
