@@ -292,5 +292,22 @@ describe('client-entry hydration and streaming queue', () => {
     expect(isExpectedShellAbortError('__REKNEW_SHELL_BOUNDARY__')).toBe(true);
     expect(isExpectedShellAbortError(new Error('Hydration failed due to mismatch'))).toBe(false);
     expect(isExpectedShellAbortError(null)).toBe(false);
+    expect(
+      isExpectedShellAbortError(
+        new Error('Minified React error #419; visit https://react.dev/errors/419'),
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      isExpectedShellAbortError(
+        new Error('Minified React error #419; visit https://react.dev/errors/419'),
+      ),
+    ).toBe(false);
+    expect(
+      isExpectedShellAbortError(
+        new Error('Minified React error #418; visit https://react.dev/errors/418'),
+        true,
+      ),
+    ).toBe(false);
   });
 });

@@ -20,13 +20,22 @@ declare global {
   }
 }
 
-export function isExpectedShellAbortError(error: unknown): boolean {
+export function isExpectedShellAbortError(error: unknown, isShellHydration = false): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
-  return (
+  if (
     message.includes('__REKNEW_SHELL_BOUNDARY__') ||
     message.includes('Switched to client rendering') ||
     message.includes('server rendering aborted')
-  );
+  ) {
+    return true;
+  }
+  if (
+    isShellHydration &&
+    (/Minified React error #419\b/i.test(message) || /react\.dev\/errors\/419\b/i.test(message))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function applyHydratedCacheValue(
@@ -211,6 +220,7 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
   if (options.suspendOnMissing !== undefined) {
     cache.setSuspendOnMissing(options.suspendOnMissing);
   }
+  const isShellHydration = typeof window !== 'undefined' && window.__REKNEW_SHELL__ === true;
   ingestInitialCache(cache);
   if (
     options.suspendOnMissing === undefined &&
@@ -270,7 +280,7 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
     <DataCacheProvider cache={cache}>{options.element}</DataCacheProvider>,
     {
       onRecoverableError(error) {
-        if (isExpectedShellAbortError(error)) {
+        if (isExpectedShellAbortError(error, isShellHydration)) {
           return;
         }
         if (typeof reportError === 'function') {
