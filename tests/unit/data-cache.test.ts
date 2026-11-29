@@ -1417,4 +1417,41 @@ describe('DataCache core store', () => {
     expect(c.getSnapshot(key).data).toEqual({ id: '1', fresh: true });
     unsub();
   });
+
+  it('resolves concurrent fetch during invalidate refetch with actual data and React 19 Thenable metadata', async () => {
+    let resolveFetch!: (val: { status: number; data: { count: number } }) => void;
+    const fetcher = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ status: number; data: { count: number } }>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+    const c = createDataCache({ fetcher });
+    const itemsLoader = {
+      id: 'itemsLoader',
+      scope: 'public' as const,
+      read: () => ({ count: 1 }),
+      prefetch: () => {},
+      key: () => 'itemsLoader:{}',
+    };
+    const key = 'itemsLoader:{}';
+    c.setEntryData(key, { count: 1 }, { scope: 'public', tags: ['items'], staleTime: 60_000 });
+    const unsub = c.subscribeKey(key, () => {});
+
+    const invalidatePromise = c.invalidate('items' as CacheTag);
+    const concurrentPromise = c.fetch(itemsLoader as never, {}) as Promise<unknown> & {
+      status?: string;
+      value?: unknown;
+    };
+
+    resolveFetch({ status: 200, data: { count: 2 } });
+    await invalidatePromise;
+    const resolvedData = await concurrentPromise;
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(resolvedData).toEqual({ count: 2 });
+    expect(concurrentPromise.status).toBe('fulfilled');
+    expect(concurrentPromise.value).toEqual({ count: 2 });
+    unsub();
+  });
 });
