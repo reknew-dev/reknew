@@ -179,6 +179,7 @@ interface RouteErrorBoundaryProps {
   onNotFound: () => void;
   onError?: (error: unknown) => void;
   onReset?: () => void;
+  loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
   children: ReactNode;
@@ -234,14 +235,26 @@ class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteE
         return null;
       }
 
+      const LoadingFallback = this.props.loadingComponent
+        ? React.createElement(this.props.loadingComponent)
+        : null;
+
       if (isNotFoundEnvelope(this.state.error)) {
         const NotFound = this.props.notFoundComponent ?? DefaultNotFound;
-        return <NotFound />;
+        return (
+          <Suspense fallback={LoadingFallback}>
+            <NotFound />
+          </Suspense>
+        );
       }
 
       if (this.props.errorComponent) {
         const ErrorComponent = this.props.errorComponent;
-        return <ErrorComponent error={this.state.error} reset={this.reset} />;
+        return (
+          <Suspense fallback={LoadingFallback}>
+            <ErrorComponent error={this.state.error} reset={this.reset} />
+          </Suspense>
+        );
       }
       const message = isErrorEnvelope(this.state.error)
         ? this.state.error.message
@@ -735,13 +748,30 @@ export function RouterRoot({
     };
   }, [matched, currentParams, searchParamsKey, cacheContext, resolvedVersion]);
 
-  const EffectiveNotFound = matched?.notFound ?? notFoundComponent ?? DefaultNotFound;
-  const EffectiveError = matched?.error ?? errorComponent;
+  const EffectiveNotFound =
+    matched?.notFound ?? notFoundComponent ?? manifest?.notFound ?? DefaultNotFound;
+  const EffectiveError = matched?.error ?? errorComponent ?? manifest?.error;
   const EffectiveLoading = matched?.loading ?? loadingComponent;
 
   let routeElement: ReactNode = null;
   if (manifest) {
     if (!matched || notFoundTriggered) {
+      let notFoundContent: ReactNode = (
+        <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
+          <EffectiveNotFound />
+          <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
+        </Suspense>
+      );
+      if (!matched && manifest.rootLayout) {
+        const RootLayoutComp = manifest.rootLayout;
+        notFoundContent = (
+          <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
+            <RootLayoutComp params={currentParams} searchParams={searchParams}>
+              {notFoundContent}
+            </RootLayoutComp>
+          </Suspense>
+        );
+      }
       routeElement = (
         <RouteErrorBoundary
           key={pathname}
@@ -749,11 +779,11 @@ export function RouterRoot({
           onNotFound={() => setNotFoundTriggered(true)}
           onError={() => setIsNavigating(false)}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
+          loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
-          <EffectiveNotFound />
-          <RouteResolvedMarker pathname={pathname} onResolved={handleRouteResolved} />
+          {notFoundContent}
         </RouteErrorBoundary>
       );
     } else {
@@ -773,6 +803,7 @@ export function RouterRoot({
           onNotFound={() => {}}
           onError={() => setIsNavigating(false)}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
+          loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >
@@ -809,6 +840,7 @@ export function RouterRoot({
           onNotFound={() => setNotFoundTriggered(true)}
           onError={() => setIsNavigating(false)}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
+          loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
           errorComponent={EffectiveError}
         >

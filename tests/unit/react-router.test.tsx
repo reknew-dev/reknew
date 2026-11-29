@@ -1915,6 +1915,73 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
 
     expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
   });
+
+  it('renders lazy rootLayout and lazy notFound inside Suspense on unmatched path without crashing', async () => {
+    const LazyRootLayout = lazy(async () => ({
+      default: ({ children }: { children: ReactNode }) => (
+        <div data-testid="lazy-root-layout">{children}</div>
+      ),
+    }));
+    const LazyNotFound = lazy(async () => ({
+      default: () => <div data-testid="lazy-not-found">Lazy 404</div>,
+    }));
+
+    const manifest: RouteManifest = {
+      routes: [],
+      rootLayout: LazyRootLayout,
+      notFound: LazyNotFound,
+      match: () => null,
+    };
+
+    render(<RouterRoot initialPath="/missing-lazy" manifest={manifest} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lazy-root-layout')).toBeTruthy();
+      expect(screen.getByTestId('lazy-not-found').textContent).toBe('Lazy 404');
+    });
+  });
+
+  it('renders lazy errorComponent inside Suspense when a route component throws', async () => {
+    const LazyErrorComp = lazy(async () => ({
+      default: ({ error }: { error: unknown }) => (
+        <div data-testid="lazy-error">Caught: {(error as Error).message}</div>
+      ),
+    }));
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'boom',
+          pattern: '/boom',
+          component: LazyBoundaryThrowingPage,
+          loaders: [],
+          error: LazyErrorComp,
+        },
+      ],
+      match: (p) =>
+        p === '/boom'
+          ? {
+              id: 'boom',
+              pattern: '/boom',
+              params: {},
+              component: LazyBoundaryThrowingPage,
+              loaders: [],
+              error: LazyErrorComp,
+            }
+          : null,
+    };
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      render(<RouterRoot initialPath="/boom" manifest={manifest} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('lazy-error').textContent).toBe('Caught: Lazy boundary boom');
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 function SameRouteProbe({
@@ -1995,4 +2062,8 @@ function GatedLoginPage() {
       <TestNavButton to="/gated" />
     </div>
   );
+}
+
+function LazyBoundaryThrowingPage(): React.ReactElement {
+  throw new Error('Lazy boundary boom');
 }

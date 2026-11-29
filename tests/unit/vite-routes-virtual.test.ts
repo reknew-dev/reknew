@@ -197,4 +197,23 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
       resolveId('virtual:reknew/server-manifest', '/src/page.tsx', { ssr: false }),
     ).toThrow('server-only virtual module');
   });
+
+  it('preloads manifest.rootLayout and manifest.notFound in virtual:reknew/client-entry when no route matches', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(appDir, 'page.tsx'), 'export default function HomePage() {}');
+
+    const plugin = reknew();
+    const configResolved = plugin.configResolved as (config: { root: string }) => void;
+    configResolved({ root: tempDir });
+
+    const buildStart = plugin.buildStart as () => void;
+    buildStart();
+
+    const load = plugin.load as (id: string) => string | null;
+    const clientEntryCode = load('\0virtual:reknew/client-entry') ?? '';
+
+    expect(clientEntryCode).toContain('manifest.rootLayout?.preload?.()');
+    expect(clientEntryCode).toContain('manifest.notFound?.preload?.()');
+  });
 });
