@@ -585,6 +585,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   const searchSuffix = buildCanonicalSearchSuffix(url.searchParams, options);
   const routerInitialSearch =
     options.cacheQueryAllowlist || options.cacheQueryIgnore ? searchSuffix : url.search;
+  const effectiveSearchParams =
+    options.cacheQueryAllowlist || options.cacheQueryIgnore
+      ? new URLSearchParams(searchSuffix)
+      : url.searchParams;
   const cacheKey = `shell:${url.pathname}${searchSuffix}`;
 
   if (isPurePublic && isGetOrHead && options.serverMemoryCache && shellCacheMode !== 'off') {
@@ -595,7 +599,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const ttlSeconds = Math.max(0, Math.round(remainingHtmlTtlMs / 1000));
       const debugLoaders: DebugLoaderLogEntry[] = await Promise.all(
         (matchedRoute.loaders ?? []).map(async (loader) => {
-          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
           const validatedArgs = parseLoaderArgsSafe(loader, rawArgs).value;
           const tags = evaluateLoaderTagsSafe(loader, validatedArgs);
           let loaderTtlSeconds = ttlSeconds;
@@ -695,7 +699,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       );
       shellTtlMs = remainingShellTtlMs;
       for (const loader of loaderClassification.publicLoaders) {
-        const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+        const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
         const args = parseLoaderArgsSafe(loader, rawArgs).value;
         const tags = evaluateLoaderTagsSafe(loader, args);
         let loaderTtlSeconds = Math.max(0, Math.round(remainingShellTtlMs / 1000));
@@ -751,7 +755,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const args = matchedRoute.head.getArgs
               ? matchedRoute.head.getArgs({
                   params: matchedRoute.params,
-                  searchParams: url.searchParams,
+                  searchParams: effectiveSearchParams,
                 })
               : undefined;
 
@@ -802,7 +806,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           const headMeta = await matchedRoute.head.resolve({
             data: headLoaderData,
             params: matchedRoute.params,
-            searchParams: url.searchParams,
+            searchParams: effectiveSearchParams,
           });
 
           headHtml = renderHeadElements(headMeta);
@@ -827,7 +831,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const publicLoaderResults = await Promise.all(
         loaderClassification.publicLoaders.map(async (loader) => {
-          const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+          const args = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
           const parsed = parseLoaderArgsSafe(loader, args);
           const validatedKey = buildLoaderCacheKey(loader.id, parsed.value);
           const cacheKey = buildLoaderCacheKey(loader.id, args);
@@ -1039,7 +1043,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       if (request.method === 'HEAD') {
         for (const loader of loaderClassification.privateLoaders) {
-          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
           const args = parseLoaderArgsSafe(loader, rawArgs).value;
           const tags = evaluateLoaderTagsSafe(loader, args);
           debugLoaders.push({
@@ -1119,7 +1123,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           await runWithRequestContext(requestContext, async () => {
             await Promise.allSettled(
               loaderClassification.privateLoaders.map(async (loader, idx) => {
-                const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+                const args = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
                 const cacheKey = buildLoaderCacheKey(loader.id, args);
                 const staleTime = loader.options?.staleTime ?? 0;
                 let validatedArgs: unknown = args;
@@ -1296,7 +1300,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         ReturnType<typeof parseLoaderArgsSafe>
       >();
       for (const l of matchedRoute.loaders ?? []) {
-        const rawArgs = resolveLoaderArgs(l, matchedRoute.params, url.searchParams);
+        const rawArgs = resolveLoaderArgs(l, matchedRoute.params, effectiveSearchParams);
         hoistedKeys.push(buildLoaderCacheKey(l.id, rawArgs));
         const parsed = parseLoaderArgsSafe(l, rawArgs);
         preParsedRouteLoaders.set(l, parsed);
@@ -1312,7 +1316,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         const headArgs = matchedRoute.head.getArgs
           ? matchedRoute.head.getArgs({
               params: matchedRoute.params,
-              searchParams: url.searchParams,
+              searchParams: effectiveSearchParams,
             })
           : undefined;
         hoistedKeys.push(buildLoaderCacheKey(matchedRoute.head.loader.id, headArgs));
@@ -1352,7 +1356,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           const args = matchedRoute.head.getArgs
             ? matchedRoute.head.getArgs({
                 params: matchedRoute.params,
-                searchParams: url.searchParams,
+                searchParams: effectiveSearchParams,
               })
             : undefined;
 
@@ -1479,13 +1483,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               routeHead.resolve({
                 data: headLoaderData,
                 params: matchedRoute.params,
-                searchParams: url.searchParams,
+                searchParams: effectiveSearchParams,
               }),
             )
           : await routeHead.resolve({
               data: headLoaderData,
               params: matchedRoute.params,
-              searchParams: url.searchParams,
+              searchParams: effectiveSearchParams,
             });
 
         headHtml = renderHeadElements(headMeta);
@@ -1496,7 +1500,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           matchedRoute.loaders.map(async (loader) => {
             const scope =
               (loader.options?.scope ?? loader.scope) === 'public' ? 'public' : 'private';
-            const args = resolveLoaderArgs(loader, matchedRoute.params, url.searchParams);
+            const args = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
             const preParsed =
               preParsedRouteLoaders.get(loader) ?? parseLoaderArgsSafe(loader, args);
             const validatedArgs = preParsed.value;
