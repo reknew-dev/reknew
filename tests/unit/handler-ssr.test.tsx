@@ -1126,7 +1126,7 @@ function RootLayoutWithLinkAndLoader({ children }: { children: React.ReactNode }
   const data = rootLayoutNavLoader.read({});
   return (
     <div data-testid="root-nav-layout">
-      <Link href="/">{data.nav}</Link>
+      <Link to="/">{data.nav}</Link>
       {children}
     </div>
   );
@@ -1136,7 +1136,7 @@ function NotFoundWithLink() {
   return (
     <div data-testid="nf-with-link">
       <h1>404</h1>
-      <Link href="/">Back Home</Link>
+      <Link to="/">Back Home</Link>
     </div>
   );
 }
