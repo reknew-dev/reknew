@@ -421,9 +421,7 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
     expect(() => ctx.setCookie?.('sid', '1', { maxAge: Number.NaN })).toThrow(
       'Invalid cookie maxAge',
     );
-    expect(() => ctx.setCookie?.('sid', '1', { path: '/; Secure' })).toThrow(
-      'Invalid cookie path',
-    );
+    expect(() => ctx.setCookie?.('sid', '1', { path: '/; Secure' })).toThrow('Invalid cookie path');
     expect(() => ctx.setCookie?.('sid', '1', { domain: 'a.com\r\nX-Evil: 1' })).toThrow(
       'Invalid cookie domain',
     );
