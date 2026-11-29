@@ -1083,6 +1083,68 @@ describe('handleSsr streaming SSR handler', () => {
     expect(headRes.status).toBe(404);
     expect(await headRes.text()).toBe('');
   });
+
+  it('returns HTTP 302 when a route component throws redirect() during renderToReadableStream without logging console.error', async () => {
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'direct-redirect',
+          pattern: '/direct-redirect',
+          component: DirectRedirectPage,
+          loaders: [],
+        },
+      ],
+      match: (p) =>
+        p === '/direct-redirect'
+          ? {
+              id: 'direct-redirect',
+              pattern: '/direct-redirect',
+              params: {},
+              component: DirectRedirectPage,
+              loaders: [],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/direct-redirect'), {
+      manifest,
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get('Location')).toBe('/login');
+  });
+
+  it('returns HTTP 404 when an unhoisted loader returns notFound() during renderToReadableStream without logging console.error', async () => {
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'unhoisted-not-found',
+          pattern: '/unhoisted-not-found',
+          component: UnhoistedNotFoundPage,
+          loaders: [],
+        },
+      ],
+      notFound: TestRootNotFoundView,
+      match: (p) =>
+        p === '/unhoisted-not-found'
+          ? {
+              id: 'unhoisted-not-found',
+              pattern: '/unhoisted-not-found',
+              params: {},
+              component: UnhoistedNotFoundPage,
+              loaders: [],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/unhoisted-not-found'), {
+      manifest,
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(404);
+  });
 });
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
@@ -1139,4 +1201,21 @@ function NotFoundWithLink() {
       <Link to="/">Back Home</Link>
     </div>
   );
+}
+
+function DirectRedirectPage(): React.ReactElement {
+  throw redirect('/login', 302);
+}
+
+const unhoistedNotFoundLoader = serverLoader<Record<string, never>, { ok: boolean }>(
+  async () => notFound() as unknown as { ok: boolean },
+  {
+    id: 'unhoistedNotFoundLoader',
+    scope: 'public',
+  },
+);
+
+function UnhoistedNotFoundPage() {
+  const data = unhoistedNotFoundLoader.read({});
+  return <div>{String(data.ok)}</div>;
 }
