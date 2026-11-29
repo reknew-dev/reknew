@@ -1,5 +1,6 @@
 import type React from 'react';
 import { Suspense } from 'react';
+import { Link } from 'reknew';
 import { describe, expect, it, vi } from 'vitest';
 import { createHead } from '../../packages/reknew/src/runtime/react/head';
 import { handleSsr } from '../../packages/reknew/src/server/handlers/ssr-handler';
@@ -1051,6 +1052,37 @@ describe('handleSsr streaming SSR handler', () => {
       appendSpy.mockRestore();
     }
   });
+
+  it('renders 404 HTML with RouterRoot for Link, resolves rootLayout loader into __REKNEW_CACHE__, and returns empty body for HEAD', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      rootLayout: RootLayoutWithLinkAndLoader,
+      notFound: NotFoundWithLink,
+      match: () => null,
+    };
+
+    const getRes = await handleSsr(new Request('https://example.com/does-not-exist'), {
+      manifest,
+      buildId: 'test-404-build',
+    });
+
+    expect(getRes.status).toBe(404);
+    const html = await getRes.text();
+    expect(html).toContain('<a href="/"');
+    expect(html).toContain('NavLoaded');
+    expect(html).toContain('id="__REKNEW_CACHE__"');
+    expect(html).toContain('rootLayoutNavLoader');
+
+    const headRes = await handleSsr(
+      new Request('https://example.com/does-not-exist', { method: 'HEAD' }),
+      {
+        manifest,
+      },
+    );
+
+    expect(headRes.status).toBe(404);
+    expect(await headRes.text()).toBe('');
+  });
 });
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
@@ -1080,4 +1112,31 @@ function HeadRawArgsItemPage({
 }) {
   const data = loader.read({ id: '1' } as unknown as { id: string; page: number });
   return <div data-testid="item">{`${data.id}:${data.page}`}</div>;
+}
+
+const rootLayoutNavLoader = serverLoader<Record<string, never>, { nav: string }>(
+  async () => ({ nav: 'NavLoaded' }),
+  {
+    id: 'rootLayoutNavLoader',
+    scope: 'public',
+  },
+);
+
+function RootLayoutWithLinkAndLoader({ children }: { children: React.ReactNode }) {
+  const data = rootLayoutNavLoader.read({});
+  return (
+    <div data-testid="root-nav-layout">
+      <Link to="/">{data.nav}</Link>
+      {children}
+    </div>
+  );
+}
+
+function NotFoundWithLink() {
+  return (
+    <div data-testid="nf-with-link">
+      <h1>404</h1>
+      <Link to="/">Back Home</Link>
+    </div>
+  );
 }

@@ -404,6 +404,7 @@ async function resolvePublicLoaderEntry(
 }
 
 async function renderNotFoundHtmlResponse(
+  request: Request,
   options: SsrHandlerOptions,
   // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found component
   notFoundComp: React.ComponentType<any> | undefined,
@@ -418,7 +419,7 @@ async function renderNotFoundHtmlResponse(
     if (requestContext) {
       mergeContextResponseHeaders(nfHeaders, requestContext);
     }
-    return new Response('Not Found', {
+    return new Response(request.method === 'HEAD' ? null : 'Not Found', {
       status: 404,
       headers: nfHeaders,
     });
@@ -426,44 +427,6 @@ async function renderNotFoundHtmlResponse(
 
   const nonce = generateCspNonce();
   const csp = createCspHeader(nonce, options.cspTemplate);
-  const cache = createDataCache({ disableGc: true });
-  let element: React.ReactElement = React.createElement(notFoundComp);
-  for (let i = layouts.length - 1; i >= 0; i--) {
-    const Layout = layouts[i];
-    if (Layout) {
-      element = React.createElement(Layout, null, element);
-    }
-  }
-  const tree = React.createElement(DataCacheProvider, { cache }, element);
-  const reactStream = await renderToReadableStream(tree, {
-    bootstrapModules: options.bootstrapModules,
-    nonce,
-  });
-  await reactStream.allReady;
-
-  const reader = reactStream.getReader();
-  const decoder = new TextDecoder();
-  let reactHtml = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    if (value) {
-      reactHtml += decoder.decode(value, { stream: true });
-    }
-  }
-  reactHtml += decoder.decode();
-
-  const earlyHeadHtml = generateEarlyHeadHtml({
-    nonce,
-    headHtml: '',
-    stylesheets: options.stylesheets,
-    lang: options.lang,
-    rootId: options.rootId,
-  });
-  const html = `${earlyHeadHtml}${reactHtml}</div>\n</body>\n</html>`;
-
   const nfHeaders = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-cache, no-store',
@@ -472,6 +435,120 @@ async function renderNotFoundHtmlResponse(
   if (requestContext) {
     mergeContextResponseHeaders(nfHeaders, requestContext);
   }
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 404, headers: nfHeaders });
+  }
+
+  const reqUrl = new URL(request.url);
+  const initialPath = `${reqUrl.pathname}${reqUrl.search}`;
+  const effectiveMemoryCache =
+    (options.shellCache ?? 'all') === 'off' ? undefined : options.serverMemoryCache;
+  const effectiveCtx =
+    requestContext ??
+    createRequestContext({
+      requestId: nonce,
+      currentScope: 'private',
+      cookies: options.getCookies ? options.getCookies(request) : {},
+      headers: options.getHeaders ? options.getHeaders(request) : request.headers,
+      sessionUser: options.getSessionUser ? await options.getSessionUser(request) : undefined,
+    });
+  const resolvedNotFoundCache: Record<string, unknown> = {};
+  const cache = createDataCache({
+    disableGc: true,
+    fetcher: async (loaderId, args) => {
+      const l = getServerLoaderById(loaderId);
+      if (!l) {
+        return { status: 404 };
+      }
+      const loaderScope = (l.options?.scope ?? l.scope) === 'public' ? 'public' : 'private';
+      if (loaderScope === 'public') {
+        const entry = await runWithRequestContext(effectiveCtx, () =>
+          resolvePublicLoaderEntry(l, args, effectiveMemoryCache),
+        );
+        if (isRedirectEnvelope(entry) || isNotFoundEnvelope(entry)) {
+          return { status: 200, data: entry };
+        }
+        resolvedNotFoundCache[`${loaderId}:${canonicalJson(args)}`] = {
+          data: entry.data,
+          etag: entry.etag,
+          tags: entry.tags,
+          scope: 'public',
+          serverStaleTime: entry.remainingTtlMs,
+          staleTime: entry.staleTime,
+        };
+        return { status: 200, data: entry.data };
+      }
+      const validatedArgs = l.options?.schema ? l.options.schema.parse(args) : args;
+      const data = await runWithRequestContext(effectiveCtx, () =>
+        invokeValidatedLoader(l, validatedArgs),
+      );
+      const normalized = normalizeLoaderData(data);
+      resolvedNotFoundCache[`${loaderId}:${canonicalJson(args)}`] = {
+        data: normalized,
+        etag: generateWeakEtag(canonicalJson(normalized)),
+        tags: evaluateLoaderTagsSafe(l, validatedArgs),
+        scope: 'private',
+        serverStaleTime: l.options?.serverStaleTime ?? l.options?.staleTime ?? 300_000,
+        staleTime: l.options?.staleTime ?? 0,
+      };
+      return { status: 200, data: normalized };
+    },
+  });
+
+  let element: React.ReactElement = React.createElement(notFoundComp);
+  for (let i = layouts.length - 1; i >= 0; i--) {
+    const Layout = layouts[i];
+    if (Layout) {
+      element = React.createElement(Layout, null, element);
+    }
+  }
+  const tree = React.createElement(
+    DataCacheProvider,
+    { cache },
+    React.createElement(RouterRoot, { initialPath }, element),
+  );
+
+  const reactHtml = await runWithRequestContext(effectiveCtx, async () => {
+    const reactStream = await renderToReadableStream(tree, {
+      bootstrapModules: options.bootstrapModules,
+      nonce,
+    });
+    await reactStream.allReady;
+
+    const reader = reactStream.getReader();
+    const decoder = new TextDecoder();
+    let output = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value) {
+        output += decoder.decode(value, { stream: true });
+      }
+    }
+    output += decoder.decode();
+    return output;
+  });
+
+  const earlyHeadHtml = generateEarlyHeadHtml({
+    nonce,
+    headHtml: '',
+    stylesheets: options.stylesheets,
+    lang: options.lang,
+    rootId: options.rootId,
+  });
+  const initialCacheJson = safeJsonSerialize({
+    ...resolvedNotFoundCache,
+    ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
+  });
+  const cacheScriptTag = `<script type="application/json" id="__REKNEW_CACHE__">${initialCacheJson}</script>`;
+  const rootDivIdx = earlyHeadHtml.lastIndexOf('<div id="');
+  const streamHeadHtml =
+    rootDivIdx !== -1
+      ? `${earlyHeadHtml.slice(0, rootDivIdx)}${cacheScriptTag}\n  ${earlyHeadHtml.slice(rootDivIdx)}`
+      : `${earlyHeadHtml}${cacheScriptTag}`;
+  const html = `${streamHeadHtml}${reactHtml}</div>\n</body>\n</html>`;
 
   return new Response(html, {
     status: 404,
@@ -497,7 +574,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   const matchedRoute = options.manifest.match(url.pathname);
 
   if (!matchedRoute) {
-    return renderNotFoundHtmlResponse(options, options.manifest.notFound, [
+    return renderNotFoundHtmlResponse(request, options, options.manifest.notFound, [
       options.manifest.rootLayout,
     ]);
   }
@@ -695,7 +772,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
               const layouts =
                 matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+              return renderNotFoundHtmlResponse(request, options, notFoundComp, layouts);
             }
 
             headLoaderData = entry.data;
@@ -742,7 +819,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
             const layouts =
               matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-            return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+            return renderNotFoundHtmlResponse(request, options, notFoundComp, layouts);
           }
           throw err;
         }
@@ -783,7 +860,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
           const layouts =
             matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-          return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+          return renderNotFoundHtmlResponse(request, options, notFoundComp, layouts);
         }
       }
 
@@ -1301,7 +1378,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
               const layouts =
                 matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+              return renderNotFoundHtmlResponse(request, options, notFoundComp, layouts);
             }
 
             headLoaderData = entry.data;
@@ -1347,7 +1424,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
               const layouts =
                 matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(options, notFoundComp, layouts, requestContext);
+              return renderNotFoundHtmlResponse(
+                request,
+                options,
+                notFoundComp,
+                layouts,
+                requestContext,
+              );
             }
 
             const normalizedHeadData = normalizeLoaderData(result);
@@ -1472,7 +1555,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
               const layouts =
                 matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(options, notFoundComp, layouts);
+              return renderNotFoundHtmlResponse(request, options, notFoundComp, layouts);
             }
           } else if (task.scope === 'private') {
             if (isRedirectEnvelope(task.result)) {
@@ -1487,7 +1570,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
               const layouts =
                 matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(options, notFoundComp, layouts, requestContext);
+              return renderNotFoundHtmlResponse(
+                request,
+                options,
+                notFoundComp,
+                layouts,
+                requestContext,
+              );
             }
           }
         }
@@ -2003,7 +2092,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       if (isNotFoundEnvelope(error)) {
         const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
         const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-        return renderNotFoundHtmlResponse(options, notFoundComp, layouts, requestContext);
+        return renderNotFoundHtmlResponse(request, options, notFoundComp, layouts, requestContext);
       }
 
       throw error;
