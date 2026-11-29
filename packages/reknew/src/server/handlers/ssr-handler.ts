@@ -1784,6 +1784,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       let streamCancelled = false;
       let hadRenderError = false;
+      let ssrControlError: RedirectEnvelope | NotFoundEnvelope | null = null;
       const renderAbortController = new AbortController();
       const reactStream = await renderToReadableStream(appTree, {
         bootstrapModules: options.bootstrapModules,
@@ -1793,10 +1794,39 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           if (streamCancelled) {
             return;
           }
+          if (isRedirectEnvelope(error) || isNotFoundEnvelope(error)) {
+            if (!ssrControlError) {
+              ssrControlError = error;
+            }
+            return;
+          }
           hadRenderError = true;
           console.error(error);
         },
       });
+
+      const respondForSsrControlError = async (
+        controlErr: RedirectEnvelope | NotFoundEnvelope,
+      ): Promise<Response> => {
+        if (isRedirectEnvelope(controlErr)) {
+          const redirectHeaders = new Headers({ Location: controlErr.location });
+          mergeContextResponseHeaders(redirectHeaders, requestContext);
+          return new Response(null, {
+            status: controlErr.status ?? 302,
+            headers: redirectHeaders,
+          });
+        }
+        const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+        const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+        return renderNotFoundHtmlResponse(request, options, notFoundComp, layouts, requestContext);
+      };
+
+      if (ssrControlError) {
+        streamCancelled = true;
+        renderAbortController.abort();
+        await reactStream.cancel().catch(() => {});
+        return respondForSsrControlError(ssrControlError);
+      }
 
       const earlyHeadHtml = generateEarlyHeadHtml({
         nonce,
@@ -1832,6 +1862,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
         }
         reactHtml += decoder.decode();
+
+        if (ssrControlError) {
+          return respondForSsrControlError(ssrControlError);
+        }
 
         const executedDuringRender = requestContext.getExecutedLoaders?.() ?? [];
         const hasUnhoistedNonPublicOrUntracked =

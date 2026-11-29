@@ -1140,7 +1140,6 @@ describe('handleSsr streaming SSR handler', () => {
 
     const res = await handleSsr(new Request('https://example.com/unhoisted-not-found'), {
       manifest,
-      shellCache: 'off',
     });
 
     expect(res.status).toBe(404);
