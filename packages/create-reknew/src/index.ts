@@ -1,0 +1,232 @@
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { fileURLToPath } from 'node:url';
+
+function buildTemplateFiles(projectName: string): Record<string, string> {
+  const pkgJson = {
+    name: projectName,
+    private: true,
+    type: 'module',
+    scripts: {
+      dev: 'reknew dev',
+      build: 'reknew build',
+      start: 'reknew start',
+      typecheck: 'tsc --noEmit',
+    },
+    dependencies: {
+      react: '^19.2.0',
+      'react-dom': '^19.2.0',
+      reknew: '^0.1.0',
+    },
+    devDependencies: {
+      '@types/react': '^19.0.0',
+      '@types/react-dom': '^19.0.0',
+      typescript: '^5.8.0',
+      vite: '^8.3.6',
+    },
+  };
+
+  const tsconfigJson = {
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'ESNext',
+      moduleResolution: 'Bundler',
+      jsx: 'react-jsx',
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      skipLibCheck: true,
+      noEmit: true,
+    },
+    include: ['app/**/*', 'src/**/*', '.reknew/routes.d.ts', 'vite.config.ts'],
+  };
+
+  return {
+    'package.json': `${JSON.stringify(pkgJson, null, 2)}\n`,
+    'tsconfig.json': `${JSON.stringify(tsconfigJson, null, 2)}\n`,
+    'vite.config.ts': `import reknew from 'reknew/vite';
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  plugins: [reknew()],
+});
+`,
+    '.gitignore': `node_modules
+dist
+.reknew
+.env
+`,
+    'app/layout.tsx': `import type { ReactNode } from 'react';
+import { Link } from 'reknew';
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <div style={{ fontFamily: 'system-ui, sans-serif', margin: '0 auto', maxWidth: 720, padding: '2rem' }}>
+      <header style={{ borderBottom: '1px solid #e5e7eb', marginBottom: '2rem', paddingBottom: '1rem' }}>
+        <nav>
+          <Link to="/" style={{ fontWeight: 700, textDecoration: 'none' }}>
+            Reknew App
+          </Link>
+        </nav>
+      </header>
+      <main>{children}</main>
+    </div>
+  );
+}
+`,
+    'app/page.tsx': `import { createHead, serverLoader } from 'reknew';
+
+const greetingLoader = serverLoader(
+  async () => ({
+    heading: 'Render what is new, reuse what you knew.',
+    timestamp: new Date().toISOString(),
+  }),
+  {
+    id: 'homeGreetingLoader',
+    scope: 'public',
+    staleTime: 30_000,
+  },
+);
+
+export const head = createHead(
+  greetingLoader,
+  () => ({}),
+  ({ data }) => ({
+    title: data.heading,
+  }),
+);
+
+export default function HomePage() {
+  const data = greetingLoader.read({});
+
+  return (
+    <section>
+      <h1>{data.heading}</h1>
+      <p>Server data loaded at: {data.timestamp}</p>
+    </section>
+  );
+}
+`,
+    'app/not-found.tsx': `import { Link } from 'reknew';
+
+export default function NotFoundPage() {
+  return (
+    <section>
+      <h1>404 - Page Not Found</h1>
+      <p>The page you requested could not be found.</p>
+      <Link to="/">Return Home</Link>
+    </section>
+  );
+}
+`,
+    'app/error.tsx': `export default function ErrorPage({
+  error,
+  reset,
+}: {
+  error: Error;
+  reset: () => void;
+}) {
+  return (
+    <section>
+      <h1>Something went wrong</h1>
+      <p>{error.message}</p>
+      <button type="button" onClick={reset}>
+        Try again
+      </button>
+    </section>
+  );
+}
+`,
+    'app/api/health/route.ts': `export function GET() {
+  return Response.json({ ok: true });
+}
+`,
+  };
+}
+
+/**
+ * Scaffolds a zero-friction single-template Reknew application into `targetDir`.
+ */
+export function scaffoldProject(targetDir: string, projectName: string): void {
+  const resolvedTarget = resolve(targetDir);
+  if (existsSync(resolvedTarget)) {
+    if (!statSync(resolvedTarget).isDirectory()) {
+      throw new Error(
+        `[create-reknew] Target path "${resolvedTarget}" already exists and is not a directory.`,
+      );
+    }
+    if (readdirSync(resolvedTarget).length > 0) {
+      throw new Error(
+        `[create-reknew] Target directory "${resolvedTarget}" already exists and is not empty.`,
+      );
+    }
+  } else {
+    mkdirSync(resolvedTarget, { recursive: true });
+  }
+
+  const sanitizedName = projectName.trim() || 'my-reknew-app';
+  const files = buildTemplateFiles(sanitizedName);
+
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = resolve(resolvedTarget, relPath);
+    mkdirSync(dirname(absPath), { recursive: true });
+    writeFileSync(absPath, content, 'utf8');
+  }
+}
+
+/**
+ * Executes the `create-reknew` CLI with optional project name argument or single readline prompt.
+ */
+export async function runCreateCli(argv: string[], cwd = process.cwd()): Promise<void> {
+  const rawArg = argv.find((arg) => arg.length > 0 && !arg.startsWith('-'));
+  let rawProjectInput = rawArg?.trim();
+
+  if (!rawProjectInput) {
+    const rl = createInterface({
+      input: process.stdin,
+      output: process.stdout,
+    });
+    try {
+      const answer = await rl.question('Project name (my-reknew-app): ');
+      rawProjectInput = answer.trim() || 'my-reknew-app';
+    } finally {
+      rl.close();
+    }
+  }
+
+  const resolvedCwd = resolve(cwd);
+  const targetDir = resolve(resolvedCwd, rawProjectInput);
+  const projectName = rawProjectInput === '.' ? basename(resolvedCwd) : basename(rawProjectInput);
+
+  scaffoldProject(targetDir, projectName);
+
+  const displayDir = rawProjectInput === '.' ? '.' : rawProjectInput;
+  console.log(`\nCreated Reknew app "${projectName}" at ${targetDir}`);
+  console.log('\nNext steps:');
+  if (displayDir !== '.') {
+    console.log(`  cd ${displayDir}`);
+  }
+  console.log('  pnpm install');
+  console.log('  pnpm dev');
+}
+
+function resolveRealPath(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return resolve(target);
+  }
+}
+
+const mainArg = process.argv[1];
+const isDirectExecution =
+  typeof mainArg === 'string' &&
+  mainArg.length > 0 &&
+  resolveRealPath(fileURLToPath(import.meta.url)) === resolveRealPath(mainArg);
+
+if (isDirectExecution) {
+  void runCreateCli(process.argv.slice(2)).catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}
