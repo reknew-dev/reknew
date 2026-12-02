@@ -738,6 +738,113 @@ function walkAst(node: any, visitor: (node: any) => void): void {
   }
 }
 
+interface InheritedScopeSeed {
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST function node
+  targetNode: any;
+  bindings: Map<string, SymbolicBinding>;
+}
+
+interface SymbolScopeState {
+  destructuredParams: Map<string, string>;
+  symbolicBindings: Map<string, SymbolicBinding>;
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST node
+function isFunctionScopeNode(node: any): boolean {
+  return (
+    node?.type === 'FunctionDeclaration' ||
+    node?.type === 'FunctionExpression' ||
+    node?.type === 'ArrowFunctionExpression'
+  );
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Babel AST pattern node
+function collectParamBindingNames(pattern: any, out: string[]): void {
+  if (!pattern || typeof pattern !== 'object') {
+    return;
+  }
+  if (pattern.type === 'Identifier' && typeof pattern.name === 'string') {
+    out.push(pattern.name);
+  } else if (pattern.type === 'AssignmentPattern') {
+    collectParamBindingNames(pattern.left, out);
+  } else if (pattern.type === 'RestElement') {
+    collectParamBindingNames(pattern.argument, out);
+  } else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties ?? []) {
+      if (prop.type === 'ObjectProperty') {
+        collectParamBindingNames(prop.value, out);
+      } else if (prop.type === 'RestElement') {
+        collectParamBindingNames(prop.argument, out);
+      }
+    }
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const elem of pattern.elements ?? []) {
+      collectParamBindingNames(elem, out);
+    }
+  }
+}
+
+function walkScopedAst(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node
+  node: any,
+  scope: SymbolScopeState,
+  inheritedSeed: InheritedScopeSeed | null,
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node
+  visitor: (node: any, scope: SymbolScopeState) => void,
+): void {
+  if (!node || typeof node !== 'object') {
+    return;
+  }
+
+  let activeScope = scope;
+  if (isFunctionScopeNode(node)) {
+    const nextDestructured = new Map(scope.destructuredParams);
+    const nextSymbolic = new Map(scope.symbolicBindings);
+    const shadowedNames: string[] = [];
+    for (const param of node.params ?? []) {
+      collectParamBindingNames(param, shadowedNames);
+    }
+    for (const name of shadowedNames) {
+      nextDestructured.delete(name);
+      nextSymbolic.delete(name);
+    }
+    if (inheritedSeed && inheritedSeed.targetNode === node) {
+      for (const [k, v] of inheritedSeed.bindings) {
+        nextSymbolic.set(k, v);
+      }
+    }
+    activeScope = {
+      destructuredParams: nextDestructured,
+      symbolicBindings: nextSymbolic,
+    };
+  }
+
+  visitor(node, activeScope);
+
+  for (const key of Object.keys(node)) {
+    if (
+      key === 'loc' ||
+      key === 'start' ||
+      key === 'end' ||
+      key === 'comments' ||
+      key === 'leadingComments' ||
+      key === 'trailingComments'
+    ) {
+      continue;
+    }
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item && typeof item === 'object' && typeof item.type === 'string') {
+          walkScopedAst(item, activeScope, inheritedSeed, visitor);
+        }
+      }
+    } else if (val && typeof val === 'object' && typeof val.type === 'string') {
+      walkScopedAst(val, activeScope, inheritedSeed, visitor);
+    }
+  }
+}
+
 function resolveExprToSymbolicBinding(
   // biome-ignore lint/suspicious/noExplicitAny: Babel AST expression
   expr: any,
@@ -1006,22 +1113,23 @@ function registerInheritedParameters(
   // biome-ignore lint/suspicious/noExplicitAny: Babel AST program
   ast: any,
   inheritedContext: InheritedModuleContext | undefined,
-  symbolicBindings: Map<string, SymbolicBinding>,
-): void {
+): InheritedScopeSeed | null {
   if (!inheritedContext) {
-    return;
+    return null;
   }
 
   const targetName = inheritedContext.jsxProps?.targetName ?? inheritedContext.hookCall?.targetName;
 
   // biome-ignore lint/suspicious/noExplicitAny: Babel AST node
-  const candidates: Array<{ name: string | null; isDefault: boolean; params: any[] }> = [];
+  const candidates: Array<{ name: string | null; isDefault: boolean; params: any[]; fnNode: any }> =
+    [];
   for (const stmt of ast.program?.body ?? []) {
     if (stmt.type === 'FunctionDeclaration') {
       candidates.push({
         name: stmt.id?.name ?? null,
         isDefault: false,
         params: stmt.params ?? [],
+        fnNode: stmt,
       });
     } else if (stmt.type === 'VariableDeclaration') {
       for (const decl of stmt.declarations ?? []) {
@@ -1034,6 +1142,7 @@ function registerInheritedParameters(
             name: decl.id.name,
             isDefault: false,
             params: decl.init.params ?? [],
+            fnNode: decl.init,
           });
         }
       }
@@ -1044,6 +1153,7 @@ function registerInheritedParameters(
           name: decl.id?.name ?? null,
           isDefault: false,
           params: decl.params ?? [],
+          fnNode: decl,
         });
       } else if (decl.type === 'VariableDeclaration') {
         for (const d of decl.declarations ?? []) {
@@ -1055,6 +1165,7 @@ function registerInheritedParameters(
               name: d.id.name,
               isDefault: false,
               params: d.init.params ?? [],
+              fnNode: d.init,
             });
           }
         }
@@ -1070,6 +1181,7 @@ function registerInheritedParameters(
           name: decl.id?.name ?? null,
           isDefault: true,
           params: decl.params ?? [],
+          fnNode: decl,
         });
       }
     }
@@ -1079,8 +1191,10 @@ function registerInheritedParameters(
     candidates.find((c) => (c.isDefault && targetName === 'default') || c.name === targetName) ??
     (candidates.length === 1 ? candidates[0] : undefined);
   if (!matched) {
-    return;
+    return null;
   }
+
+  const bindings = new Map<string, SymbolicBinding>();
 
   if (inheritedContext.jsxProps) {
     const rawParam = matched.params[0];
@@ -1095,14 +1209,14 @@ function registerInheritedParameters(
             const valTarget =
               prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
             if (valTarget?.type === 'Identifier') {
-              symbolicBindings.set(valTarget.name, binding);
+              bindings.set(valTarget.name, binding);
             }
           }
         }
       }
     } else if (param0?.type === 'Identifier') {
       for (const [propKey, binding] of Object.entries(jsxProps)) {
-        symbolicBindings.set(`${param0.name}.${propKey}`, binding);
+        bindings.set(`${param0.name}.${propKey}`, binding);
       }
     }
   }
@@ -1114,10 +1228,15 @@ function registerInheritedParameters(
       const rawParam = matched.params[i];
       const param = rawParam?.type === 'AssignmentPattern' ? rawParam.left : rawParam;
       if (binding && param?.type === 'Identifier') {
-        symbolicBindings.set(param.name, binding);
+        bindings.set(param.name, binding);
       }
     }
   }
+
+  return {
+    targetNode: matched.fnNode,
+    bindings,
+  };
 }
 
 /**
@@ -1136,11 +1255,13 @@ export function analyzeRouteModule(
   const propagatedCalls: PropagatedCallSite[] = [];
   const seenLoaders = new Set<string>();
   const importBindings = new Map<string, { source: string; importedName: string }>();
-  const destructuredParams = new Map<string, string>();
-  const symbolicBindings = new Map<string, SymbolicBinding>();
+  const rootScope: SymbolScopeState = {
+    destructuredParams: new Map<string, string>(),
+    symbolicBindings: new Map<string, SymbolicBinding>(),
+  };
 
   const ast = parseModuleAst(code, filePath);
-  registerInheritedParameters(ast, inheritedContext, symbolicBindings);
+  const inheritedSeed = registerInheritedParameters(ast, inheritedContext);
 
   const isTrackableNonServer = (src: string): boolean =>
     (projectRoot
@@ -1208,7 +1329,7 @@ export function analyzeRouteModule(
     }
   }
 
-  walkAst(ast, (node) => {
+  walkScopedAst(ast, rootScope, inheritedSeed, (node, { destructuredParams, symbolicBindings }) => {
     if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
       const src: string = node.source.value;
       for (const spec of node.specifiers) {
