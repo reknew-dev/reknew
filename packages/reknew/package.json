@@ -10,6 +10,9 @@
     "directory": "packages/reknew"
   },
   "sideEffects": false,
+  "bin": {
+    "reknew": "./dist/cli.js"
+  },
   "engines": {
     "node": ">=20"
   },
@@ -37,7 +40,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsup"
+    "build": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\" && tsup"
   },
   "peerDependencies": {
     "react": "^19.2.0",

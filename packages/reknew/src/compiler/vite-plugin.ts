@@ -1293,7 +1293,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         }
         return '\0virtual:reknew/server-manifest';
       }
-      if (source === 'virtual:reknew/server-entry') {
+      if (
+        source === 'virtual:reknew/server-entry' ||
+        source.endsWith('/virtual:reknew/server-entry')
+      ) {
         if (!resolveOptions?.ssr) {
           throw new Error(
             `[reknew] "virtual:reknew/server-entry" is a server-only virtual module and cannot be imported in client code (imported by ${importer ?? 'unknown'}).`,
@@ -1463,7 +1466,7 @@ bootstrap();
     notFound: ${notFoundMod}?.default,
     head: resolveHead(${pageMod}, [${layoutMods.join(', ')}]),
     loaders: [${loaderRefs.join(', ')}].filter(Boolean),
-    preloadLoaders: typeof ${pageMod}?.preload === 'function' ? ${pageMod}.preload : undefined,
+    preloadLoaders: resolvePreload(${pageMod}),
     chunks: ${JSON.stringify(route.chunks ?? [])},
     layoutChunks: ${JSON.stringify(route.layoutChunks ?? [])},
   }`);
@@ -1517,6 +1520,10 @@ function resolveHead(pageMod, layoutMods) {
     if (layoutMods[i]?.head) return layoutMods[i].head;
   }
   return null;
+}
+
+function resolvePreload(pageMod) {
+  return typeof pageMod?.preload === 'function' ? pageMod.preload : undefined;
 }
 
 const routes = [

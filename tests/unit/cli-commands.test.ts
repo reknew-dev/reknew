@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -112,11 +113,28 @@ describe('reknew CLI (dev / build / start)', () => {
       true,
     );
 
-    const serverEntry = await import(pathToFileURL(serverEntryPath).href);
-    expect(typeof serverEntry.manifest?.match).toBe('function');
-    expect(serverEntry.manifest.match('/')).not.toBeNull();
-    expect(typeof serverEntry.getLoaders).toBe('function');
-    expect(typeof serverEntry.getActions).toBe('function');
-    expect(serverEntry.config?.security?.secrets).toEqual(['cli-build-secret']);
+    const stdout = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import * as m from ${JSON.stringify(pathToFileURL(serverEntryPath).href)}; console.log(JSON.stringify({ hasMatch: typeof m.manifest?.match === 'function', rootMatched: m.manifest.match('/') !== null, hasGetLoaders: typeof m.getLoaders === 'function', hasGetActions: typeof m.getActions === 'function', secrets: m.config?.security?.secrets ?? null }));`,
+      ],
+      { cwd: tempDir, encoding: 'utf8' },
+    );
+    const verified = JSON.parse(stdout.trim()) as {
+      hasMatch: boolean;
+      rootMatched: boolean;
+      hasGetLoaders: boolean;
+      hasGetActions: boolean;
+      secrets: string[] | null;
+    };
+    expect(verified).toEqual({
+      hasMatch: true,
+      rootMatched: true,
+      hasGetLoaders: true,
+      hasGetActions: true,
+      secrets: ['cli-build-secret'],
+    });
   }, 30_000);
 });

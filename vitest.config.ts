@@ -43,12 +43,24 @@ if (!('groupBy' in Object)) {
 
 export default defineConfig({
   resolve: {
-    alias: {
-      reknew: resolve(import.meta.dirname, './packages/reknew/src/index.ts'),
-      'reknew/server': resolve(import.meta.dirname, './packages/reknew/src/server/index.ts'),
-      'reknew/vite': resolve(import.meta.dirname, './packages/reknew/src/compiler/index.ts'),
-      'reknew/types': resolve(import.meta.dirname, './packages/reknew/src/types.ts'),
-    },
+    alias: [
+      {
+        find: 'reknew/server',
+        replacement: resolve(import.meta.dirname, './packages/reknew/src/server/index.ts'),
+      },
+      {
+        find: 'reknew/vite',
+        replacement: resolve(import.meta.dirname, './packages/reknew/src/compiler/index.ts'),
+      },
+      {
+        find: 'reknew/types',
+        replacement: resolve(import.meta.dirname, './packages/reknew/src/types.ts'),
+      },
+      {
+        find: /^reknew$/,
+        replacement: resolve(import.meta.dirname, './packages/reknew/src/index.ts'),
+      },
+    ],
   },
   test: {
     include: ['tests/**/*.{test,spec}.{ts,tsx}'],
