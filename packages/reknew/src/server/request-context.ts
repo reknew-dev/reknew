@@ -84,6 +84,12 @@ export interface RequestContextData {
   getCookies(): Record<string, string>;
   getHeaders(): Headers;
   getSessionUser<T = unknown>(): T | undefined;
+  /** Updates the authenticated session user for the current private request context. */
+  setSessionUser?(user: unknown): void;
+  /** Stores a request-scoped local value inside the current private request context. */
+  set?<T = unknown>(key: string, value: T): void;
+  /** Retrieves a request-scoped local value from the current private request context. */
+  get?<T = unknown>(key: string): T | undefined;
   assertCanAccessPrivate(resourceName: string): void;
   setResponseHeader?(name: string, value: string): void;
   appendResponseHeader?(name: string, value: string): void;
@@ -206,7 +212,8 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   const currentScope = init?.currentScope;
   const cookies = init?.cookies ?? {};
   const headers = init?.headers ?? new Headers();
-  const sessionUser = init?.sessionUser;
+  let sessionUser = init?.sessionUser;
+  const locals = new Map<string, unknown>();
   const invalidatedTags = init?.invalidatedTags ?? new Set<string>();
   const invalidatedKeys = init?.invalidatedKeys ?? new Set<string>();
 
@@ -404,6 +411,21 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     return sessionUser as T | undefined;
   }
 
+  function setSessionUser(user: unknown): void {
+    assertCanAccessPrivate('session user');
+    sessionUser = user;
+  }
+
+  function set<T = unknown>(key: string, value: T): void {
+    assertCanAccessPrivate('context locals');
+    locals.set(key, value);
+  }
+
+  function get<T = unknown>(key: string): T | undefined {
+    assertCanAccessPrivate('context locals');
+    return locals.get(key) as T | undefined;
+  }
+
   let headersSent = false;
 
   function markHeadersSent(): void {
@@ -455,6 +477,9 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     getCookies,
     getHeaders,
     getSessionUser,
+    setSessionUser,
+    set,
+    get,
     assertCanAccessPrivate,
     setResponseHeader,
     appendResponseHeader,
