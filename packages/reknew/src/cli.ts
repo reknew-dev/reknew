@@ -2,7 +2,14 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { AnyServerAction, NodeAdapterOptions, ViteManifestChunk } from 'reknew/server';
+import {
+  type AnyServerAction,
+  createNodeHandler,
+  createServerMemoryCache,
+  detectRuntimeMode,
+  type NodeAdapterOptions,
+  type ViteManifestChunk,
+} from 'reknew/server';
 import type { AnyServerLoader, ReknewConfig, RouteManifest } from './types';
 
 interface ParsedCliArgs {
@@ -71,11 +78,11 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
       }
     } else if (token === '--host' || token === '-h') {
       const next = argv[i + 1];
-      if (next && !next.startsWith('-')) {
+      if (token === '-h' && (!next || next.startsWith('-'))) {
+        result.help = true;
+      } else if (next && !next.startsWith('-')) {
         result.host = next;
         i += 1;
-      } else if (token === '-h' && !result.command) {
-        result.help = true;
       }
     } else if (token.startsWith('--host=')) {
       result.host = token.slice('--host='.length);
@@ -137,31 +144,19 @@ async function runBuildCommand(cwd: string): Promise<void> {
   });
 }
 
-async function runStartCommand(cwd: string, args: ParsedCliArgs): Promise<void> {
-  const entryPath = resolve(cwd, 'dist/server/entry.js');
-  const clientDistDir = resolve(cwd, 'dist/client');
-  const manifestPath = resolve(clientDistDir, '.vite/manifest.json');
-
-  if (!existsSync(entryPath) || !existsSync(manifestPath)) {
-    console.error('Run "reknew build" first.');
-    process.exitCode = 1;
-    return;
-  }
-
-  const entry = (await import(pathToFileURL(entryPath).href)) as BuiltServerEntry;
-  const viteManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
-    string,
-    ViteManifestChunk
-  >;
-  const { createNodeHandler, createServerMemoryCache, detectRuntimeMode } = await import(
-    'reknew/server'
-  );
-
+/**
+ * Builds Node HTTP adapter options from a compiled Reknew server entry and Vite client manifest.
+ */
+export function buildNodeOptionsFromEntry(
+  entry: BuiltServerEntry,
+  viteManifest: Record<string, ViteManifestChunk>,
+  clientDistDir: string,
+): NodeAdapterOptions {
   const cfg = entry.config ?? {};
   const mode = cfg.mode ?? detectRuntimeMode();
   const memoryCache =
     cfg.memoryCache ??
-    (mode === 'serverless'
+    (mode === 'serverless' && !cfg.cache?.storeAdapter
       ? undefined
       : createServerMemoryCache({
           maxMemoryBytes: cfg.cache?.maxMemoryBytes,
@@ -169,7 +164,7 @@ async function runStartCommand(cwd: string, args: ParsedCliArgs): Promise<void> 
           enableLocalCache: cfg.cache?.enableLocalCache,
         }));
 
-  const nodeHandler = createNodeHandler({
+  return {
     manifest: entry.manifest,
     loaders: entry.getLoaders(),
     actions: entry.getActions(),
@@ -187,7 +182,42 @@ async function runStartCommand(cwd: string, args: ParsedCliArgs): Promise<void> 
     cacheQueryIgnore: cfg.cacheQueryIgnore ?? cfg.ssr?.cacheQueryIgnore,
     images: cfg.images,
     debug: cfg.debug,
-  });
+    trustProxy: cfg.trustProxy ?? cfg.server?.trustProxy,
+    buildId: cfg.buildId ?? cfg.server?.buildId,
+    lang: cfg.lang ?? cfg.server?.lang,
+    rootId: cfg.rootId ?? cfg.server?.rootId,
+    cspTemplate: cfg.cspTemplate ?? cfg.server?.cspTemplate,
+    getCookies: cfg.getCookies ?? cfg.server?.getCookies,
+    getHeaders: cfg.getHeaders ?? cfg.server?.getHeaders,
+    getSessionUser: cfg.getSessionUser ?? cfg.server?.getSessionUser,
+    resolveUserScope: cfg.resolveUserScope ?? cfg.server?.resolveUserScope,
+    resolvePostActionContext:
+      cfg.resolvePostActionContext ??
+      (cfg.server?.resolvePostActionContext as NodeAdapterOptions['resolvePostActionContext']),
+    onLog: cfg.onLog ?? cfg.server?.onLog,
+  };
+}
+
+async function runStartCommand(cwd: string, args: ParsedCliArgs): Promise<void> {
+  const entryPath = resolve(cwd, 'dist/server/entry.js');
+  const clientDistDir = resolve(cwd, 'dist/client');
+  const manifestPath = resolve(clientDistDir, '.vite/manifest.json');
+
+  if (!existsSync(entryPath) || !existsSync(manifestPath)) {
+    console.error('Run "reknew build" first.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const entry = (await import(pathToFileURL(entryPath).href)) as BuiltServerEntry;
+  const viteManifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
+    string,
+    ViteManifestChunk
+  >;
+
+  const nodeHandler = createNodeHandler(
+    buildNodeOptionsFromEntry(entry, viteManifest, clientDistDir),
+  );
 
   const envPort = process.env.PORT ? Number(process.env.PORT) : undefined;
   const port = args.port ?? (envPort !== undefined && Number.isFinite(envPort) ? envPort : 3000);
