@@ -184,7 +184,13 @@ async function sendWebResponse(
         const canContinue = res.write(value);
         if (!canContinue && !closed) {
           await new Promise<void>((resolveDrain) => {
-            res.once('drain', resolveDrain);
+            const doneDrain = (): void => {
+              res.off('drain', doneDrain);
+              res.off('close', doneDrain);
+              resolveDrain();
+            };
+            res.once('drain', doneDrain);
+            res.once('close', doneDrain);
           });
         }
       }

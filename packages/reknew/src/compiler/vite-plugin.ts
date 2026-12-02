@@ -952,31 +952,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               }
             }
             const notFoundManifest = {
-              routes: [
-                {
-                  id: 'not-found',
-                  pattern: '.*',
-                  component: rootNotFoundMod.default as React.ComponentType<unknown>,
-                  layout: rootLayoutComponents[0],
-                  layouts: rootLayoutComponents,
-                  notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
-                  loaders: [],
-                  chunks: [],
-                  layoutChunks: [],
-                },
-              ],
-              match: () => ({
-                id: 'not-found',
-                pattern: '.*',
-                params: {},
-                component: rootNotFoundMod.default as React.ComponentType<unknown>,
-                layout: rootLayoutComponents[0],
-                layouts: rootLayoutComponents,
-                notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
-                loaders: [],
-                chunks: [],
-                layoutChunks: [],
-              }),
+              routes: [],
+              match: () => null,
+              rootLayout: rootLayoutComponents[0],
+              notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
             };
             const webReq = await nodeRequestToWebRequest(req);
             const nfResponse = await effectiveHandleSsr(webReq, {
@@ -999,7 +978,18 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               statusText: 'Not Found',
               headers: nfHeaders,
             });
-            await sendWebResponse(res, nfWith404);
+            const nfContentType = nfWith404.headers.get('content-type') ?? '';
+            if (req.method === 'HEAD' || !nfContentType.includes('text/html')) {
+              await sendWebResponse(res, nfWith404);
+              return;
+            }
+            const nfNonce = extractCspNonce(nfWith404.headers.get('content-security-policy'));
+            const nfDevHeadScripts = await extractDevHeadScripts(
+              server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
+              normalizeRequestUrlPath(req.url),
+              nfNonce,
+            );
+            await sendStreamingDevHtmlResponse(res, nfWith404, nfDevHeadScripts);
             return;
           }
 

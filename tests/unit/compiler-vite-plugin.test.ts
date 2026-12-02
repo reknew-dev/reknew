@@ -1550,4 +1550,134 @@ export default function Page() {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('routes dev 404 through native manifest.notFound (match => null) and injects dev WS CSP and HMR client script', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-404-native-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app/layout.tsx'),
+      'export default function RootLayout({ children }: { children: unknown }) { return children; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app/page.tsx'),
+      'export default function Home() { return "home"; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app/not-found.tsx'),
+      'export default function NotFound() { return "native-404"; }',
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: {
+            statusCode: number;
+            statusMessage: string;
+            setHeader: (k: string, v: unknown) => void;
+            write: (chunk: unknown) => void;
+            end: (chunk?: unknown) => void;
+          },
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      let capturedManifest: {
+        match?: (path: string) => unknown;
+        notFound?: unknown;
+        rootLayout?: unknown;
+      } | null = null;
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        transformIndexHtml: async (_url: string, html: string) =>
+          html.replace('<head>', '<head><script type="module" src="/@vite/client"></script>'),
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            return {
+              handleRpcRequest: (await import('../../packages/reknew/src/server')).handleRpcRequest,
+              getAllServerLoaders: () => new Map(),
+              getAllServerActions: () => new Map(),
+              handleSsr: async (_req: Request, opts: { manifest: typeof capturedManifest }) => {
+                capturedManifest = opts.manifest;
+                return new Response(
+                  '<!doctype html><html><head></head><body><div id="root">native-404</div></body></html>',
+                  {
+                    status: 404,
+                    headers: {
+                      'content-type': 'text/html; charset=utf-8',
+                      'content-security-policy': "script-src 'self' 'nonce-dev404nonce'",
+                    },
+                  },
+                );
+              },
+            };
+          }
+          if (id.endsWith('not-found.tsx')) {
+            return { default: () => 'native-404' };
+          }
+          if (id.endsWith('layout.tsx')) {
+            return { default: ({ children }: { children: unknown }) => children };
+          }
+          return { default: () => 'home' };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const headers404 = new Map<string, string>();
+      const chunks404: string[] = [];
+      let status404 = 0;
+      const resObj404 = {
+        statusCode: 200,
+        statusMessage: 'OK',
+        setHeader: (k: string, v: unknown) => {
+          headers404.set(k.toLowerCase(), String(v));
+        },
+        write: (c: unknown) => {
+          chunks404.push(typeof c === 'string' ? c : Buffer.from(c as Uint8Array).toString('utf8'));
+        },
+        end: (c?: unknown) => {
+          status404 = resObj404.statusCode;
+          if (c) {
+            chunks404.push(
+              typeof c === 'string' ? c : Buffer.from(c as Uint8Array).toString('utf8'),
+            );
+          }
+        },
+      };
+
+      await middleware?.(
+        { url: '/does-not-exist', method: 'GET', headers: { accept: 'text/html' } },
+        resObj404,
+        () => {},
+      );
+
+      expect(status404).toBe(404);
+      const manifestSnapshot = capturedManifest as {
+        match?: (path: string) => unknown;
+        notFound?: unknown;
+        rootLayout?: unknown;
+      } | null;
+      expect(manifestSnapshot?.match?.('/does-not-exist')).toBeNull();
+      expect(manifestSnapshot?.notFound).toBeDefined();
+      expect(manifestSnapshot?.rootLayout).toBeDefined();
+      const csp = headers404.get('content-security-policy') ?? '';
+      expect(csp).toContain('ws:');
+      expect(csp).toContain('wss:');
+      const html = chunks404.join('');
+      expect(html).toContain('/@vite/client');
+      expect(html).toContain('nonce="dev404nonce"');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
