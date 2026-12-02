@@ -11,6 +11,7 @@ import {
   setReloadRequired,
   useParams,
   useRouter,
+  useSearchParams,
 } from '../../packages/reknew/src/runtime/react/router';
 import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import type {
@@ -2045,6 +2046,82 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
 
     expect(screen.getByTestId('home-after-404').textContent).toBe('Home');
   });
+
+  it('parses searchParams with schema defaults and updates or deletes params via setSearchParams', async () => {
+    const searchManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/search') {
+          return {
+            id: 'search',
+            pattern: '^/search$',
+            params: {},
+            component: SchemaSearchPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    try {
+      render(<RouterRoot initialPath="/search?q=reknew" manifest={searchManifest} />);
+
+      expect(screen.getByTestId('parsed-search').textContent).toBe('reknew|1|latest');
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('set-page-2'));
+      });
+      expect(window.location.pathname + window.location.search).toBe('/search?q=reknew&page=2');
+      expect(screen.getByTestId('parsed-search').textContent).toBe('reknew|2|latest');
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('clear-q'));
+      });
+      expect(window.location.pathname + window.location.search).toBe('/search?page=2');
+      expect(screen.getByTestId('parsed-search').textContent).toBe('|2|latest');
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('inc-page-replace'));
+      });
+      expect(window.location.pathname + window.location.search).toBe('/search?page=3');
+      expect(replaceSpy).toHaveBeenCalled();
+    } finally {
+      replaceSpy.mockRestore();
+    }
+  });
+
+  it('supports untyped URLSearchParams access and Record/URLSearchParams updates when called without schema', async () => {
+    const rawManifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/raw-search') {
+          return {
+            id: 'raw-search',
+            pattern: '^/raw-search$',
+            params: {},
+            component: RawSearchPage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/raw-search?tag=react" manifest={rawManifest} />);
+    expect(screen.getByTestId('raw-search-val').textContent).toBe('tag=react');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('raw-set-record'));
+    });
+    expect(window.location.pathname + window.location.search).toBe(
+      '/raw-search?tag=react&view=grid',
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('raw-set-usp'));
+    });
+    expect(window.location.pathname + window.location.search).toBe('/raw-search?mode=compact');
+  });
 });
 
 function SameRouteProbe({
@@ -2158,4 +2235,56 @@ const matched404ArticleLoader = __createLoaderProxy<{ postId: string }, { title:
 function Matched404PostPage() {
   const data = matched404ArticleLoader.read({ postId: '999' });
   return <div data-testid="post-body">{data.title}</div>;
+}
+
+const searchQuerySchema = {
+  parse(input: unknown) {
+    const obj = (input ?? {}) as Record<string, unknown>;
+    const rawPage = obj.page !== undefined ? Number(obj.page) : 1;
+    const rawSort = typeof obj.sort === 'string' && obj.sort ? obj.sort : 'latest';
+    return {
+      q: typeof obj.q === 'string' ? obj.q : '',
+      page: Number.isFinite(rawPage) ? rawPage : 1,
+      sort: rawSort,
+    };
+  },
+};
+
+function SchemaSearchPage() {
+  const [params, setSearchParams] = useSearchParams(searchQuerySchema);
+  return (
+    <div>
+      <div data-testid="parsed-search">{`${params.q}|${params.page}|${params.sort}`}</div>
+      <button type="button" data-testid="set-page-2" onClick={() => setSearchParams({ page: 2 })} />
+      <button
+        type="button"
+        data-testid="clear-q"
+        onClick={() => setSearchParams({ q: undefined })}
+      />
+      <button
+        type="button"
+        data-testid="inc-page-replace"
+        onClick={() => setSearchParams((prev) => ({ page: prev.page + 1 }), { replace: true })}
+      />
+    </div>
+  );
+}
+
+function RawSearchPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  return (
+    <div>
+      <div data-testid="raw-search-val">{searchParams.toString()}</div>
+      <button
+        type="button"
+        data-testid="raw-set-record"
+        onClick={() => setSearchParams({ view: 'grid' })}
+      />
+      <button
+        type="button"
+        data-testid="raw-set-usp"
+        onClick={() => setSearchParams(new URLSearchParams({ mode: 'compact' }))}
+      />
+    </div>
+  );
 }
