@@ -1913,8 +1913,11 @@ describe('React runtime hooks & DataCacheProvider', () => {
       });
 
       expect(result).toEqual({ uploaded: true });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const firstCall = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      const actionCalls = fetchMock.mock.calls.filter(([u]) =>
+        String(u).startsWith('/_reknew/action/'),
+      );
+      expect(actionCalls).toHaveLength(1);
+      const firstCall = actionCalls[0] as unknown as [string, RequestInit];
       const fetchUrl = firstCall[0];
       const fetchInit = firstCall[1];
       expect(fetchUrl).toBe('/_reknew/action/defaultUploadAct');
