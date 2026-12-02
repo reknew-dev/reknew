@@ -31,11 +31,11 @@ function createMockMiddlewareResponse() {
       headers.set(k.toLowerCase(), Array.isArray(v) ? v.join(', ') : String(v));
     },
     write: (chunk: unknown) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      chunks.push(chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk)));
     },
     end: (chunk?: unknown) => {
       if (chunk) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        chunks.push(chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk)));
       }
       finished = true;
     },
@@ -1819,15 +1819,20 @@ export default function Page() {
       });
 
       const delMock = createMockMiddlewareResponse();
+      let delNextErr: unknown;
       await middleware?.(
         {
           url: '/api/items/42',
           method: 'DELETE',
           headers: { host: 'localhost:5173', accept: '*/*' },
+          async *[Symbol.asyncIterator]() {},
         },
         delMock.res,
-        () => {},
+        (err) => {
+          delNextErr = err;
+        },
       );
+      expect(delNextErr).toBeUndefined();
       expect(delMock.res.statusCode).toBe(405);
       expect(delMock.headers.get('allow')).toBe('GET, HEAD, POST, OPTIONS');
     } finally {

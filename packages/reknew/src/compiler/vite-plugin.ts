@@ -12,12 +12,14 @@ import {
   type DebugLoggerOptions,
   getAllServerActions,
   getAllServerLoaders,
+  handleApiRoute,
   handleRpcRequest,
   handleSsr,
 } from '../server';
 import { deriveUserScope } from '../server/user-scope';
 import type {
   AnyHeadDefinition,
+  ApiRouteHandlers,
   ReknewConfig,
   ReknewDebugOptions,
   RouteManifest as RuntimeRouteManifest,
@@ -29,6 +31,7 @@ import {
   extractHeadModule,
   generateRouteManifest,
   generateRoutesDeclaration,
+  matchApiRoute,
   matchRoute,
   type RouteManifest,
 } from './manifest-generator';
@@ -825,8 +828,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           (req.method === 'GET' || req.method === 'HEAD') &&
           (!hasStaticExt || allowDotDynamicRoute) &&
           acceptsHtml;
+        const matchedApi =
+          !isReknewRoute && currentManifest ? matchApiRoute(currentManifest, reqPath) : null;
 
-        if (!isReknewRoute && !isHtml) {
+        if (!isReknewRoute && !matchedApi && !isHtml) {
           return next();
         }
 
@@ -834,6 +839,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           ? await server.ssrLoadModule('reknew/server')
           : null;
         const effectiveHandleRpc = serverRuntime?.handleRpcRequest ?? handleRpcRequest;
+        const effectiveHandleApiRoute = serverRuntime?.handleApiRoute ?? handleApiRoute;
         const effectiveGetAllLoaders = serverRuntime?.getAllServerLoaders ?? getAllServerLoaders;
         const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
         const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
@@ -907,6 +913,38 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             });
             if (rpcRes) {
               await sendWebResponse(res, rpcRes);
+              return;
+            }
+          } catch (err) {
+            return next(err);
+          }
+        }
+
+        if (matchedApi) {
+          try {
+            const apiMod = server.ssrLoadModule
+              ? ((await server.ssrLoadModule(
+                  resolve(projectRoot, matchedApi.route.routeFile),
+                )) as ApiRouteHandlers)
+              : {};
+            const webReq = await nodeRequestToWebRequest(req);
+            const apiManifest: RuntimeRouteManifest = {
+              routes: [],
+              match: () => null,
+              matchApi: () => ({
+                id: matchedApi.route.id,
+                pattern: matchedApi.route.pattern,
+                params: matchedApi.params,
+                handlers: apiMod,
+              }),
+            };
+            const apiRes = await effectiveHandleApiRoute(webReq, {
+              manifest: apiManifest,
+              getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
+              getSessionUser: resolvedDev?.getSessionUser,
+            });
+            if (apiRes) {
+              await sendWebResponse(res, apiRes);
               return;
             }
           } catch (err) {
