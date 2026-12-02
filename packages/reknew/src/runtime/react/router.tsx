@@ -34,7 +34,7 @@ import type {
   Schema,
 } from '../../types';
 import { parseCacheKey } from '../cache/canonical-json';
-import { resolveLoaderArgs } from '../route-args';
+import { evalMatchedPreloadEntries, resolveLoaderArgs } from '../route-args';
 import { isReloadRequired, setReloadRequired } from '../version-skew';
 import {
   createLoaderDebugEntry,
@@ -547,6 +547,10 @@ export function RouterRoot({
           hoistedKeys.push(key);
         }
       }
+      for (const item of evalMatchedPreloadEntries(targetMatched, targetSearchParams)) {
+        const key = cacheContext.cache.getMemoizedKey(item.loader.id, item.args);
+        hoistedKeys.push(key);
+      }
       cacheContext.cache.trackHoistedKeys(hoistedKeys);
     },
     [manifest, cacheContext],
@@ -592,6 +596,18 @@ export function RouterRoot({
               seenKeys.add(key);
               loaderEntries.push(
                 createLoaderDebugEntry(loader, resolvedArgs, cacheContext, undefined, 0.0),
+              );
+            }
+          }
+
+          for (const item of evalMatchedPreloadEntries(currentMatched, searchParams)) {
+            const key = cacheContext?.cache
+              ? cacheContext.cache.getMemoizedKey(item.loader.id, item.args)
+              : `${item.loader.id}:${JSON.stringify(item.args)}`;
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              loaderEntries.push(
+                createLoaderDebugEntry(item.loader, item.args, cacheContext, undefined, 0.0),
               );
             }
           }

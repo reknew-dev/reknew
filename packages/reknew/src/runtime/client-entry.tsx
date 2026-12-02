@@ -9,6 +9,7 @@ import {
 } from './react/client-telemetry';
 import { DataCacheProvider } from './react/provider';
 import { resolveLoaderArgs } from './react/router';
+import { evalMatchedPreloadEntries } from './route-args';
 import { setClientBuildId } from './version-skew';
 
 declare global {
@@ -281,11 +282,20 @@ export function hydrateClient(options: HydrateClientOptions = {}): {
 
   const matched = options.manifest ? options.manifest.match(pathname) : null;
 
-  if (matched?.loaders && cache.trackHoistedKeys) {
+  if (
+    matched &&
+    (matched.loaders || typeof matched.preloadLoaders === 'function') &&
+    cache.trackHoistedKeys
+  ) {
     const hoistedKeys: string[] = [];
-    for (const loader of matched.loaders) {
-      const resolvedArgs = resolveLoaderArgs(loader, matched.params, searchParams);
-      hoistedKeys.push(cache.getMemoizedKey(loader.id, resolvedArgs));
+    if (matched.loaders) {
+      for (const loader of matched.loaders) {
+        const resolvedArgs = resolveLoaderArgs(loader, matched.params, searchParams);
+        hoistedKeys.push(cache.getMemoizedKey(loader.id, resolvedArgs));
+      }
+    }
+    for (const item of evalMatchedPreloadEntries(matched, searchParams)) {
+      hoistedKeys.push(cache.getMemoizedKey(item.loader.id, item.args));
     }
     if (hoistedKeys.length > 0) {
       cache.trackHoistedKeys(hoistedKeys);
