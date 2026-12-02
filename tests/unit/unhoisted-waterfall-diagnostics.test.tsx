@@ -472,6 +472,72 @@ describe('Unhoisted Dynamic Loader Waterfall Diagnostics', () => {
       expect(unhoistedPub?.waterfall).toBe('unhoisted');
     }
   });
+
+  it('does not flag preloadLoaders entries as unhoisted waterfalls during CSR navigation', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('ok'));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        const m = pathname.match(/^\/preload-items\/([^/]+)$/);
+        if (m?.[1]) {
+          return {
+            id: 'preload-item',
+            pattern: '/preload-items/:id',
+            params: { id: m[1] },
+            component: PreloadDeclaredRouteView,
+            loaders: [],
+            preloadLoaders: ({ params }) => [
+              {
+                loader: preloadDeclaredLoader as unknown as AnyServerLoader,
+                args: { key: `p_${params.id}` },
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    };
+
+    const cache = createDataCache({
+      fetcher: async (_loaderId, args) => {
+        const key = (args as { key: string }).key;
+        return {
+          status: 200,
+          data: { val: `loaded_${key}` },
+          etag: 'W/"preload-etag"',
+        };
+      },
+    });
+
+    await act(async () => {
+      render(
+        <DataCacheProvider cache={cache}>
+          <RouterRoot manifest={manifest} initialPath="/">
+            <PreloadNavigator />
+          </RouterRoot>
+        </DataCacheProvider>,
+      );
+    });
+
+    await act(async () => {
+      screen.getByText('Go to Preload Item').click();
+    });
+
+    const el = await screen.findByTestId('preload-val');
+    expect(el.textContent).toBe('loaded_p_42');
+
+    const debugCall = fetchSpy.mock.calls.find((call) => call[0] === '/_reknew/debug');
+    expect(debugCall).toBeDefined();
+    const payload = JSON.parse(debugCall?.[1]?.body as string) as DebugLogEvent;
+    expect(payload.kind).toBe('client');
+    if (payload.kind === 'client') {
+      const preloadEntry = payload.loaders?.find((l) => l.name === 'preloadDeclaredLoader');
+      expect(preloadEntry).toBeDefined();
+      expect(preloadEntry?.waterfall).toBeUndefined();
+    }
+  });
 });
 
 const unhoistedPublicTelemetryLoader = serverLoader(async () => ({ pub: 'telemetry-ok' }), {
@@ -511,5 +577,35 @@ function AsyncSuspenseUnhoistedPage() {
     <Suspense fallback={<div>Loading...</div>}>
       <AsyncSuspenseChild />
     </Suspense>
+  );
+}
+
+const preloadDeclaredLoader = __createLoaderProxy<{ key: string }, { val: string }>(
+  'preloadDeclaredLoader',
+  {
+    scope: 'private',
+    staleTime: 60000,
+  },
+);
+
+function PreloadDeclaredPage() {
+  const data = preloadDeclaredLoader.read({ key: 'p_42' });
+  return <div data-testid="preload-val">{data.val}</div>;
+}
+
+function PreloadDeclaredRouteView() {
+  return (
+    <Suspense fallback={<div>Loading preload...</div>}>
+      <PreloadDeclaredPage />
+    </Suspense>
+  );
+}
+
+function PreloadNavigator() {
+  const { navigate } = useRouter();
+  return (
+    <button type="button" onClick={() => navigate('/preload-items/42')}>
+      Go to Preload Item
+    </button>
   );
 }
