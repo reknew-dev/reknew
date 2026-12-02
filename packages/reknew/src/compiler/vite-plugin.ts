@@ -14,11 +14,13 @@ import {
   getAllServerActions,
   getAllServerLoaders,
   handleApiRoute,
+  handleImageRequest,
   handleRpcRequest,
   handleSsr,
   matchesMiddlewarePattern,
   runMiddleware,
 } from '../server';
+import { createLocalImageAssetLoader } from '../server/local-image-asset';
 import { deriveUserScope } from '../server/user-scope';
 import type {
   AnyHeadDefinition,
@@ -853,6 +855,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         const effectiveGetAllLoaders = serverRuntime?.getAllServerLoaders ?? getAllServerLoaders;
         const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
         const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
+        const effectiveHandleImageRequest = serverRuntime?.handleImageRequest ?? handleImageRequest;
 
         if (reqPath === '/_reknew/debug' && req.method === 'POST') {
           try {
@@ -894,6 +897,15 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         let fellThroughToViteNext = false;
 
         const dispatchDevInner = async (): Promise<Response | null> => {
+          if (reqPath === '/_reknew/image') {
+            const webReq = await getWebReq();
+            return await effectiveHandleImageRequest(webReq, {
+              allowedWidths: resolvedImages?.breakpoints,
+              remoteDomains: resolvedImages?.remoteDomains,
+              loadLocalAsset: createLocalImageAssetLoader(resolve(projectRoot, 'public')),
+            });
+          }
+
           if (isReknewRoute) {
             if (server.ssrLoadModule && currentManifest && !rpcRoutesLoaded) {
               for (const r of currentManifest.routes) {

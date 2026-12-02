@@ -3,7 +3,7 @@ export type ReadBodyResult = { ok: true; text: string } | { ok: false; reason: '
 export type ReadBytesResult = { ok: true; bytes: Uint8Array } | { ok: false; reason: 'too_large' };
 
 export async function readBytesWithLimit(
-  request: Request,
+  request: Pick<Request, 'headers' | 'body' | 'arrayBuffer'>,
   maxBytes: number,
 ): Promise<ReadBytesResult> {
   const contentLengthHeader = request.headers.get('content-length');
