@@ -467,6 +467,36 @@ export interface MatchedRoute {
   layoutChunks?: string[];
 }
 
+/** Supported HTTP methods for API route handlers. */
+export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
+
+/** Context object passed as the second argument to an API route handler. */
+export interface ApiRouteContext {
+  params: Record<string, string>;
+  searchParams: URLSearchParams;
+}
+
+/** Handler function exported by an API route module. */
+export type ApiRouteHandler = (
+  request: Request,
+  context: ApiRouteContext,
+) => Response | Promise<Response>;
+
+/** Map of HTTP method handlers exported by an API route module. */
+export type ApiRouteHandlers = Partial<Record<HttpMethod, ApiRouteHandler>>;
+
+/** Compiled API route entry stored in the runtime RouteManifest. */
+export interface ApiRouteEntry {
+  id: string;
+  pattern: string;
+  handlers: ApiRouteHandlers;
+}
+
+/** Matched API route result with extracted URL parameters. */
+export interface MatchedApiRoute extends ApiRouteEntry {
+  params: Record<string, string>;
+}
+
 /**
  * Route manifest for SSR and routing.
  */
@@ -493,6 +523,8 @@ export interface RouteManifest {
     layoutChunks?: string[];
   }>;
   match: (pathname: string) => MatchedRoute | null;
+  apiRoutes?: ApiRouteEntry[];
+  matchApi?: (pathname: string) => MatchedApiRoute | null;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root layout component
   rootLayout?: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root not-found component
