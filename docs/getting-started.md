@@ -58,4 +58,4 @@ export default defineConfig({
 
 Set `REKNEW_SECRET` in production for HMAC-signed `userScope` derivation and revision tokens (`rev`). Runtime deployment mode (`stateful` vs `serverless`) is detected automatically and can be overridden with `REKNEW_MODE`.
 
-When you need custom runtime objects such as an external Redis/KV `storeAdapter` or custom `getSessionUser` hooks, create an optional `reknew.config.ts` at the project root.
+For authentication, prefer populating the session in `app/middleware.ts` via `setSessionUser(user)`. When you need custom runtime objects such as an external Redis/KV `storeAdapter` or `server.trustProxy` / `server.getSessionUser` hooks for `reknew start`, create an optional `reknew.config.ts` at the project root.

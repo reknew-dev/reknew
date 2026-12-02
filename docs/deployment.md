@@ -77,7 +77,7 @@ Use `createEdgeHandler` from `reknew/server` (pure Web Standards `fetch(request)
 
 ```ts
 import { createEdgeHandler } from 'reknew/server';
-import viteManifest from './dist/client/.vite/manifest.json';
+import viteManifest from './dist/client/.vite/manifest.json' with { type: 'json' };
 import serverEntry from './dist/server/entry.js';
 
 export default createEdgeHandler({
@@ -124,4 +124,4 @@ export default {
 
 - **Node.js (`stateful` & Node `serverless`):** Install optional `sharp` (`pnpm add sharp`) to enable automatic AVIF/WebP conversion and resizing at `/_reknew/image`.
 - **Remote Images:** Allowlist trusted hosts via `images.remoteDomains` to prevent SSRF.
-- **Edge Runtimes / External CDNs:** Without `sharp`, `/_reknew/image` safely falls back to original assets, or configure a custom `loader` via `configureImages({ loader })` (e.g., Cloudflare Images, Imgix, Cloudinary).
+- **Edge Runtimes / External CDNs:** Without `sharp`, `/_reknew/image` safely falls back to original image bytes (with `image/*` MIME validation and sandbox CSP), or configure a custom `loader` via `configureImages({ loader })` in a shared module executed on both server and client (for example, at the top of `app/layout.tsx`, since function loaders in `reknew.config.ts` are not serialized to client bundles).
