@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Form } from '../../packages/reknew/src/index';
 import { createDataCache } from '../../packages/reknew/src/runtime/cache/data-cache';
 import { ingestInitialCache } from '../../packages/reknew/src/runtime/client-entry';
 import { DataCacheContext } from '../../packages/reknew/src/runtime/react/context';
@@ -1876,7 +1877,112 @@ describe('React runtime hooks & DataCacheProvider', () => {
     });
     expect(screen.getByTestId('ordered-data').textContent).toBe('undefined');
   });
+
+  it('sends FormData without forcing Content-Type in default useAction executor', async () => {
+    const cache = createDataCache();
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        actionResult: { uploaded: true },
+        updatedLoaders: {},
+        invalidatedTags: [],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const uploadProxy = __createActionProxy<FormData, { uploaded: boolean }>('defaultUploadAct');
+      let execFn: ((fd: FormData) => Promise<{ uploaded: boolean }>) | undefined;
+
+      render(
+        <DataCacheProvider cache={cache}>
+          <FormDataActionHarness
+            action={uploadProxy}
+            onReady={(exec) => {
+              execFn = exec;
+            }}
+          />
+        </DataCacheProvider>,
+      );
+
+      const originalFormData = new FormData();
+      originalFormData.append('title', 'Report');
+
+      let result: { uploaded: boolean } | undefined;
+      await act(async () => {
+        result = await execFn?.(originalFormData);
+      });
+
+      expect(result).toEqual({ uploaded: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const firstCall = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      const fetchUrl = firstCall[0];
+      const fetchInit = firstCall[1];
+      expect(fetchUrl).toBe('/_reknew/action/defaultUploadAct');
+      expect(fetchInit.method).toBe('POST');
+      expect(fetchInit.body).toBeInstanceOf(FormData);
+      expect((fetchInit.body as FormData).get('title')).toBe('Report');
+      const headers = fetchInit.headers as Record<string, string>;
+      expect(headers['X-Reknew-Request']).toBe('1');
+      expect(headers['Content-Type']).toBeUndefined();
+      expect(originalFormData.has('__reknew_activeLoaders__')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('submits FormData to action executor and invokes onSuccess when Form component is submitted', async () => {
+    const cache = createDataCache();
+    let capturedFormData: FormData | undefined;
+    const onSuccess = vi.fn();
+    const submitAction = __createActionProxy<FormData, { savedTitle: unknown }>(
+      'formUploadAct',
+      async (payload) => {
+        capturedFormData = payload.args;
+        return {
+          actionResult: { savedTitle: payload.args.get('title') },
+          updatedLoaders: {},
+          invalidatedTags: [],
+        };
+      },
+    );
+
+    const { container } = render(
+      <DataCacheProvider cache={cache}>
+        <Form action={submitAction} encType="multipart/form-data" onSuccess={onSuccess}>
+          <input name="title" defaultValue="Cover Photo" />
+          <button type="submit">Upload</button>
+        </Form>
+      </DataCacheProvider>,
+    );
+
+    const formEl = container.querySelector('form');
+    expect(formEl?.getAttribute('action')).toBe('/_reknew/action/formUploadAct');
+    expect(formEl?.getAttribute('method')).toBe('post');
+    expect(formEl?.getAttribute('enctype')).toBe('multipart/form-data');
+
+    await act(async () => {
+      if (formEl) {
+        fireEvent.submit(formEl);
+      }
+    });
+
+    expect(capturedFormData).toBeInstanceOf(FormData);
+    expect(capturedFormData?.get('title')).toBe('Cover Photo');
+    expect(onSuccess).toHaveBeenCalledWith({ savedTitle: 'Cover Photo' });
+  });
 });
+
+function FormDataActionHarness({
+  action,
+  onReady,
+}: {
+  action: ActionClientProxy<FormData, { uploaded: boolean }>;
+  onReady: (exec: (args: FormData) => Promise<{ uploaded: boolean }>) => void;
+}) {
+  const { execute } = useAction(action);
+  onReady(execute);
+  return <div>FormDataHarness</div>;
+}
 
 function OrderedActionHarness({
   action,
