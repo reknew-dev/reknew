@@ -437,4 +437,20 @@ describe('Server RequestContext and PublicLoaderSecurityError guard', () => {
     expect(varyHeader).toContain('Accept-Encoding');
     expect(varyHeader).toContain('Accept-Language');
   });
+
+  it('allows setSessionUser, set, and get in private scope and blocks them with PublicLoaderSecurityError in public scope', () => {
+    const privateCtx = createRequestContext({ currentScope: 'private' });
+    expect(privateCtx.getSessionUser()).toBeUndefined();
+    privateCtx.setSessionUser?.({ id: 'u9' });
+    expect(privateCtx.getSessionUser()).toEqual({ id: 'u9' });
+
+    expect(privateCtx.get?.('tenant')).toBeUndefined();
+    privateCtx.set?.('tenant', 'acme');
+    expect(privateCtx.get?.<string>('tenant')).toBe('acme');
+
+    const publicCtx = createRequestContext({ currentScope: 'public' });
+    expect(() => publicCtx.setSessionUser?.({ id: 'u1' })).toThrow(PublicLoaderSecurityError);
+    expect(() => publicCtx.set?.('tenant', 'acme')).toThrow(PublicLoaderSecurityError);
+    expect(() => publicCtx.get?.('tenant')).toThrow(PublicLoaderSecurityError);
+  });
 });
