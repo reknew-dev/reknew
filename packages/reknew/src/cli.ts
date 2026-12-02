@@ -120,6 +120,9 @@ async function runBuildCommand(cwd: string): Promise<void> {
   });
   await build({
     root: cwd,
+    ssr: {
+      external: ['reknew', 'reknew/server', 'reknew/vite', 'reknew/types', 'react', 'react-dom'],
+    },
     build: {
       ssr: true,
       outDir: 'dist/server',
