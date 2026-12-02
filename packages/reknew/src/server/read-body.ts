@@ -1,9 +1,11 @@
 export type ReadBodyResult = { ok: true; text: string } | { ok: false; reason: 'too_large' };
 
-export async function readTextWithLimit(
+export type ReadBytesResult = { ok: true; bytes: Uint8Array } | { ok: false; reason: 'too_large' };
+
+export async function readBytesWithLimit(
   request: Request,
   maxBytes: number,
-): Promise<ReadBodyResult> {
+): Promise<ReadBytesResult> {
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader !== null) {
     const declaredBytes = Number(contentLengthHeader);
@@ -13,17 +15,16 @@ export async function readTextWithLimit(
   }
 
   if (!request.body) {
-    const text = await request.text();
-    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    const buffer = new Uint8Array(await request.arrayBuffer());
+    if (buffer.byteLength > maxBytes) {
       return { ok: false, reason: 'too_large' };
     }
-    return { ok: true, text };
+    return { ok: true, bytes: buffer };
   }
 
   const reader = request.body.getReader();
-  const decoder = new TextDecoder();
+  const chunks: Uint8Array[] = [];
   let totalBytes = 0;
-  let text = '';
 
   try {
     while (true) {
@@ -37,12 +38,29 @@ export async function readTextWithLimit(
           await reader.cancel().catch(() => {});
           return { ok: false, reason: 'too_large' };
         }
-        text += decoder.decode(value, { stream: true });
+        chunks.push(value);
       }
     }
-    text += decoder.decode();
-    return { ok: true, text };
+
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, bytes };
   } finally {
     reader.releaseLock();
   }
+}
+
+export async function readTextWithLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<ReadBodyResult> {
+  const result = await readBytesWithLimit(request, maxBytes);
+  if (!result.ok) {
+    return result;
+  }
+  return { ok: true, text: new TextDecoder().decode(result.bytes) };
 }

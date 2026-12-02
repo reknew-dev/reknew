@@ -15,7 +15,7 @@ import { generateWeakEtag } from '../etag';
 import { invokeValidatedAction, invokeValidatedLoader, type ServerAction } from '../loader-action';
 import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
-import { readTextWithLimit } from '../read-body';
+import { readBytesWithLimit, readTextWithLimit } from '../read-body';
 import {
   createRequestContext,
   mergeContextResponseHeaders,
@@ -98,19 +98,48 @@ export async function handleAction(
     options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
 
   const maxBodyBytes = options.maxBodyBytes ?? 1_048_576;
-  const bodyRead = await readTextWithLimit(request, maxBodyBytes);
-  if (!bodyRead.ok) {
-    return new Response('Payload Too Large', { status: 413 });
-  }
-  const rawBody = bodyRead.text;
+  const contentType = request.headers.get('content-type') ?? '';
+  const isMultipart = contentType.toLowerCase().includes('multipart/form-data');
+
   let payload: {
     args?: unknown;
     activeLoaders?: Array<{ loaderId: string; args: unknown }>;
   };
-  try {
-    payload = JSON.parse(rawBody);
-  } catch {
-    return new Response('Invalid JSON payload', { status: 400 });
+
+  if (isMultipart) {
+    const bytesRead = await readBytesWithLimit(request, maxBodyBytes);
+    if (!bytesRead.ok) {
+      return new Response('Payload Too Large', { status: 413 });
+    }
+    let formData: FormData;
+    try {
+      formData = await new Response(bytesRead.bytes as BodyInit, {
+        headers: { 'content-type': contentType },
+      }).formData();
+    } catch {
+      return new Response('Invalid multipart/form-data payload', { status: 400 });
+    }
+    const rawActiveLoaders = formData.get('__reknew_activeLoaders__');
+    let activeLoaders: Array<{ loaderId: string; args: unknown }> | undefined;
+    if (typeof rawActiveLoaders === 'string') {
+      try {
+        activeLoaders = JSON.parse(rawActiveLoaders) as Array<{ loaderId: string; args: unknown }>;
+      } catch {
+        return new Response('Invalid __reknew_activeLoaders__ JSON', { status: 400 });
+      }
+      formData.delete('__reknew_activeLoaders__');
+    }
+    payload = { args: formData, activeLoaders };
+  } else {
+    const bodyRead = await readTextWithLimit(request, maxBodyBytes);
+    if (!bodyRead.ok) {
+      return new Response('Payload Too Large', { status: 413 });
+    }
+    try {
+      payload = JSON.parse(bodyRead.text);
+    } catch {
+      return new Response('Invalid JSON payload', { status: 400 });
+    }
   }
 
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
