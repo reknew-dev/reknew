@@ -190,6 +190,30 @@ function mergeRegistries<T>(
 }
 
 /**
+ * Detects whether the active server environment should run in `'stateful'` or `'serverless'` mode.
+ */
+export function detectRuntimeMode(): 'stateful' | 'serverless' {
+  const proc = typeof process !== 'undefined' ? process : undefined;
+  const env = proc?.env;
+  if (env?.REKNEW_MODE === 'stateful' || env?.REKNEW_MODE === 'serverless') {
+    return env.REKNEW_MODE;
+  }
+  if (
+    env?.VERCEL ||
+    env?.AWS_LAMBDA_FUNCTION_NAME ||
+    env?.NETLIFY ||
+    env?.CF_PAGES ||
+    env?.DENO_DEPLOYMENT_ID
+  ) {
+    return 'serverless';
+  }
+  if (typeof process === 'undefined' && typeof caches !== 'undefined') {
+    return 'serverless';
+  }
+  return 'stateful';
+}
+
+/**
  * Creates a pure Web Standards `(request: Request) => Promise<Response>` handler for Reknew SSR and RPC endpoints.
  */
 export function createRequestHandler(
@@ -205,8 +229,14 @@ export function createRequestHandler(
   const bootstrapModules = options.bootstrapModules ?? resolvedAssets.bootstrapModules;
   const stylesheets = options.stylesheets ?? resolvedAssets.stylesheets;
 
+  const effectiveMode = options.mode ?? detectRuntimeMode();
   const effectiveMemoryCache =
-    options.memoryCache ?? (options.mode === 'serverless' ? undefined : createServerMemoryCache());
+    options.memoryCache ?? (effectiveMode === 'serverless' ? undefined : createServerMemoryCache());
+  const effectiveSecrets =
+    options.secrets ??
+    (typeof process !== 'undefined' && process.env?.REKNEW_SECRET
+      ? [process.env.REKNEW_SECRET]
+      : undefined);
 
   const getCookies =
     options.getCookies ?? ((req: Request) => parseCookies(req.headers.get('cookie')));
@@ -255,7 +285,7 @@ export function createRequestHandler(
             request,
             resolveUserScope: options.resolveUserScope,
             sessionUser,
-            userScopeSecret: options.secrets?.[0],
+            userScopeSecret: effectiveSecrets?.[0],
           });
       const contextInit: RequestContextOptions = {
         cookies,
@@ -270,7 +300,7 @@ export function createRequestHandler(
         userScope,
         memoryCache: effectiveMemoryCache,
         contextInit,
-        secrets: options.secrets,
+        secrets: effectiveSecrets,
         preventCrossSite: options.preventCrossSite,
         requireReknewRequest: options.requireReknewRequest,
         maxBodyBytes: options.maxBodyBytes,
@@ -306,7 +336,7 @@ export function createRequestHandler(
       getHeaders,
       getSessionUser: options.getSessionUser,
       resolveUserScope: options.resolveUserScope,
-      userScopeSecret: options.secrets?.[0],
+      userScopeSecret: effectiveSecrets?.[0],
       serverMemoryCache: effectiveMemoryCache,
       shellCache: options.shellCache,
       shellTimeoutMs: options.shellTimeoutMs,
