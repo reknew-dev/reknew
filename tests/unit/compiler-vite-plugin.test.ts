@@ -1839,4 +1839,111 @@ export default function Page() {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('emits middleware in virtual:reknew/server-manifest and enforces app/middleware.ts in Vite dev middleware', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-middleware-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app', 'protected'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      'export default function Home() { return "home"; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'protected', 'page.tsx'),
+      'export default function Protected() { return "secret"; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'middleware.ts'),
+      `export const config = { matcher: ['/protected/:path*'] };
+export default function middleware() {
+  return new Response('Unauthorized', { status: 401 });
+}`,
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const load = plugin.load as (id: string) => string | null;
+      const serverManifestCode = load('\0virtual:reknew/server-manifest') ?? '';
+      expect(serverManifestCode).toContain('/app/middleware.ts');
+      expect(serverManifestCode).toContain('middleware:');
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: ReturnType<typeof createMockMiddlewareResponse>['res'],
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      let handleSsrCalls = 0;
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            const serverMod = await import('../../packages/reknew/src/server');
+            return {
+              handleRpcRequest: serverMod.handleRpcRequest,
+              handleApiRoute: serverMod.handleApiRoute,
+              runMiddleware: serverMod.runMiddleware,
+              matchesMiddlewarePattern: serverMod.matchesMiddlewarePattern,
+              createRequestContext: serverMod.createRequestContext,
+              getAllServerLoaders: () => new Map(),
+              getAllServerActions: () => new Map(),
+              handleSsr: async () => {
+                handleSsrCalls += 1;
+                return new Response('<!doctype html><html><head></head><body>OK</body></html>', {
+                  status: 200,
+                  headers: { 'content-type': 'text/html; charset=utf-8' },
+                });
+              },
+            };
+          }
+          if (id.endsWith('app/middleware.ts')) {
+            return {
+              config: { matcher: ['/protected/:path*'] },
+              default: () => new Response('Unauthorized', { status: 401 }),
+            };
+          }
+          return { default: () => 'home' };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const blockedMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: '/protected',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'text/html' },
+        },
+        blockedMock.res,
+        () => {},
+      );
+      expect(blockedMock.res.statusCode).toBe(401);
+      expect(blockedMock.text()).toBe('Unauthorized');
+      expect(handleSsrCalls).toBe(0);
+
+      const okMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: '/',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'text/html' },
+        },
+        okMock.res,
+        () => {},
+      );
+      expect(okMock.res.statusCode).toBe(200);
+      expect(handleSsrCalls).toBe(1);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });

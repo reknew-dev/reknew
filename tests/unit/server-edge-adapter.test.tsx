@@ -2,11 +2,26 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createEdgeHandler,
+  getRequestContext,
   resolveBootstrapAssets,
   serverAction,
   serverLoader,
 } from '../../packages/reknew/src/server/index';
 import type { MatchedApiRoute, RouteManifest } from '../../packages/reknew/src/types';
+
+const edgeApiMeHandlers = {
+  GET: () => {
+    const ctx = getRequestContext();
+    return Response.json({
+      user: ctx?.getSessionUser(),
+      note: ctx?.get?.('mw_note'),
+    });
+  },
+};
+
+function EdgeMiddlewareSsrPage() {
+  return React.createElement('h1', null, 'Protected Page');
+}
 
 const edgeApiItemsHandlers = {
   GET: async (
@@ -402,5 +417,80 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     );
     expect(delRes.status).toBe(405);
     expect(delRes.headers.get('Allow')).toBe('GET, HEAD, POST, OPTIONS');
+  });
+
+  it('runs manifest.middleware to redirect /protected, propagate setSessionUser to /api/me, and avoid duplicate getSessionUser in SSR', async () => {
+    const getSessionUserSpy = vi.fn(() => undefined);
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'protected-ssr',
+            pattern: '/protected-ok',
+            component: EdgeMiddlewareSsrPage,
+            loaders: [],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/protected-ok'
+            ? {
+                id: 'protected-ssr',
+                pattern: '/protected-ok',
+                params: {},
+                component: EdgeMiddlewareSsrPage,
+                loaders: [],
+              }
+            : null,
+        apiRoutes: [
+          {
+            id: 'api-me',
+            pattern: '/api/me',
+            handlers: edgeApiMeHandlers,
+          },
+        ],
+        matchApi: (pathname: string): MatchedApiRoute | null =>
+          pathname === '/api/me'
+            ? {
+                id: 'api-me',
+                pattern: '/api/me',
+                params: {},
+                handlers: edgeApiMeHandlers,
+              }
+            : null,
+        middleware: {
+          config: { matcher: ['/protected', '/protected-ok', '/api/me'] },
+          handler: async (request, mwCtx) => {
+            const url = new URL(request.url);
+            if (url.pathname === '/protected') {
+              return Response.redirect('https://edge.example.com/login', 302);
+            }
+            mwCtx.setSessionUser({ id: 'u7' });
+            mwCtx.set('mw_note', 'verified');
+            mwCtx.setResponseHeader('X-Mw', '1');
+            return mwCtx.next();
+          },
+        },
+      },
+      getSessionUser: getSessionUserSpy,
+      secrets: ['edge-mw-secret'],
+    });
+
+    const redirectRes = await handler.fetch(new Request('https://edge.example.com/protected'));
+    expect(redirectRes.status).toBe(302);
+    expect(redirectRes.headers.get('Location')).toBe('https://edge.example.com/login');
+
+    const meRes = await handler.fetch(new Request('https://edge.example.com/api/me'));
+    expect(meRes.status).toBe(200);
+    expect(meRes.headers.get('X-Mw')).toBe('1');
+    await expect(meRes.json()).resolves.toEqual({
+      user: { id: 'u7' },
+      note: 'verified',
+    });
+
+    getSessionUserSpy.mockClear();
+    const ssrRes = await handler.fetch(new Request('https://edge.example.com/protected-ok'));
+    expect(ssrRes.status).toBe(200);
+    expect(ssrRes.headers.get('X-Mw')).toBe('1');
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
   });
 });
