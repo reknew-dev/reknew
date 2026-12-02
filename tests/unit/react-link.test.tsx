@@ -796,7 +796,7 @@ describe('<Link> component', () => {
           return {
             id: 'home',
             pattern: '^/$',
-            params: {},
+            params: {} as Record<string, string>,
             component: () => <div>Home</div>,
           };
         }
@@ -1125,7 +1125,7 @@ describe('<Link> component', () => {
           return {
             id: 'home',
             pattern: '^/$',
-            params: {},
+            params: {} as Record<string, string>,
             component: () => <div>Home</div>,
           };
         }

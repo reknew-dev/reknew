@@ -19,6 +19,7 @@ import React, {
 } from 'react';
 import { preload } from 'react-dom';
 import type {
+  AnyServerLoader,
   AppRoutePath,
   DataCache,
   DebugLoaderLogEntry,
@@ -29,6 +30,7 @@ import type {
   RedirectEnvelope,
   ReknewRouteMap,
   RouteManifest,
+  RoutePreloadFunction,
 } from '../../types';
 import { parseCacheKey } from '../cache/canonical-json';
 import { resolveLoaderArgs } from '../route-args';
@@ -1024,89 +1026,149 @@ export function Link({
 
       const zeroStaleMap = cacheContext ? getZeroStalePrefetchMap(cacheContext.cache) : undefined;
       const loaderTasks: Promise<void>[] = [];
+      const seenPrefetchKeys = new Set<string>();
+      const targetSearchParams = new URLSearchParams(targetQuery);
 
-      if (cacheContext && matched.loaders) {
-        const targetSearchParams = new URLSearchParams(targetQuery);
-        for (const loader of matched.loaders) {
-          const scope = loader.scope ?? (loader.options as { scope?: string })?.scope ?? 'private';
-          const resolvedArgs = resolveLoaderArgs(loader, matched.params, targetSearchParams);
-          let shouldPrefetch = false;
-          if (trigger === 'viewport') {
-            if (prefetch === 'all' || (prefetch === 'public' && scope === 'public')) {
-              shouldPrefetch = true;
-            }
-          } else {
-            if (prefetch === 'intent' || prefetch === 'all') {
-              shouldPrefetch = true;
-            } else if (prefetch === 'public') {
-              if (scope === 'private') {
-                shouldPrefetch = true;
-              } else {
-                const existing = cacheContext.cache.getEntry?.(loader, resolvedArgs);
-                const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-                if (!existing || existing.status !== 'resolved' || now >= (existing.staleAt ?? 0)) {
-                  shouldPrefetch = true;
-                }
-              }
-            }
+      const enqueueLoaderPrefetch = (
+        loader: AnyServerLoader | { id: string; scope?: string; options?: Record<string, unknown> },
+        resolvedArgs: unknown,
+      ): void => {
+        if (!cacheContext || !loader?.id) {
+          return;
+        }
+        const loaderKey = cacheContext.cache.getMemoizedKey(loader.id, resolvedArgs);
+        if (seenPrefetchKeys.has(loaderKey)) {
+          return;
+        }
+        seenPrefetchKeys.add(loaderKey);
+
+        const loaderOptions = loader.options as { scope?: string; staleTime?: number } | undefined;
+        const scope = (loader as { scope?: string }).scope ?? loaderOptions?.scope ?? 'private';
+        let shouldPrefetch = false;
+        if (trigger === 'viewport') {
+          if (prefetch === 'all' || (prefetch === 'public' && scope === 'public')) {
+            shouldPrefetch = true;
           }
-
-          if (shouldPrefetch) {
-            const loaderKey = cacheContext.cache.getMemoizedKey(loader.id, resolvedArgs);
-            const staleTime = (loader.options as { staleTime?: number })?.staleTime ?? 0;
-            let preStatus: DebugLoaderStatus = 'MISS';
-            let existingRevision = 0;
-            if (cacheContext.cache.getEntry) {
-              const existingEntry = cacheContext.cache.getEntry(loader, resolvedArgs);
-              if (existingEntry && existingEntry.status === 'resolved') {
-                existingRevision = existingEntry.snapshot.revision;
-                const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-                preStatus = now >= (existingEntry.staleAt ?? 0) ? 'SWR' : 'HIT';
-              }
+        } else if (prefetch === 'intent' || prefetch === 'all') {
+          shouldPrefetch = true;
+        } else if (prefetch === 'public') {
+          if (scope === 'private') {
+            shouldPrefetch = true;
+          } else {
+            const existing = cacheContext.cache.getEntry?.(loader as AnyServerLoader, resolvedArgs);
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            if (existing?.status !== 'resolved' || now >= (existing.staleAt ?? 0)) {
+              shouldPrefetch = true;
             }
-            const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-            if (staleTime <= 0 && existingRevision > 0 && zeroStaleMap) {
-              const recorded = zeroStaleMap.get(loaderKey);
-              if (
-                recorded &&
-                recorded.revision === existingRevision &&
-                nowMs - recorded.at < ZERO_STALE_PREFETCH_COOLDOWN_MS
-              ) {
-                continue;
-              }
-            }
-            const record = {
-              loader,
-              resolvedArgs,
-              preStatus,
-              durationMs: 0,
-            };
-            prefetchedLoaders.push(record);
-            const lStart = typeof performance !== 'undefined' ? performance.now() : 0;
-            const lTask = (async () => {
-              try {
-                await cacheContext.cache.prefetch(loader, resolvedArgs);
-                if (staleTime <= 0 && zeroStaleMap) {
-                  const updatedEntry = cacheContext.cache.getEntry?.(loader, resolvedArgs);
-                  if (updatedEntry && updatedEntry.status === 'resolved') {
-                    zeroStaleMap.set(loaderKey, {
-                      at: typeof performance !== 'undefined' ? performance.now() : Date.now(),
-                      revision: updatedEntry.snapshot.revision,
-                    });
-                  }
-                }
-              } catch {}
-              record.durationMs =
-                preStatus === 'HIT'
-                  ? 0.0
-                  : typeof performance !== 'undefined'
-                    ? performance.now() - lStart
-                    : 0;
-            })();
-            loaderTasks.push(lTask);
-            prefetchTasks.push(lTask);
           }
         }
+
+        if (!shouldPrefetch) {
+          return;
+        }
+
+        const staleTime = loaderOptions?.staleTime ?? 0;
+        let preStatus: DebugLoaderStatus = 'MISS';
+        let existingRevision = 0;
+        if (cacheContext.cache.getEntry) {
+          const existingEntry = cacheContext.cache.getEntry(
+            loader as AnyServerLoader,
+            resolvedArgs,
+          );
+          if (existingEntry && existingEntry.status === 'resolved') {
+            existingRevision = existingEntry.snapshot.revision;
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            preStatus = now >= (existingEntry.staleAt ?? 0) ? 'SWR' : 'HIT';
+          }
+        }
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (staleTime <= 0 && existingRevision > 0 && zeroStaleMap) {
+          const recorded = zeroStaleMap.get(loaderKey);
+          if (
+            recorded &&
+            recorded.revision === existingRevision &&
+            nowMs - recorded.at < ZERO_STALE_PREFETCH_COOLDOWN_MS
+          ) {
+            return;
+          }
+        }
+
+        const record = {
+          loader,
+          resolvedArgs,
+          preStatus,
+          durationMs: 0,
+        };
+        prefetchedLoaders.push(record);
+        const lStart = typeof performance !== 'undefined' ? performance.now() : 0;
+        const lTask = (async () => {
+          try {
+            await cacheContext.cache.prefetch(loader as AnyServerLoader, resolvedArgs);
+            if (staleTime <= 0 && zeroStaleMap) {
+              const updatedEntry = cacheContext.cache.getEntry?.(
+                loader as AnyServerLoader,
+                resolvedArgs,
+              );
+              if (updatedEntry && updatedEntry.status === 'resolved') {
+                zeroStaleMap.set(loaderKey, {
+                  at: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+                  revision: updatedEntry.snapshot.revision,
+                });
+              }
+            }
+          } catch {}
+          record.durationMs =
+            preStatus === 'HIT'
+              ? 0.0
+              : typeof performance !== 'undefined'
+                ? performance.now() - lStart
+                : 0;
+        })();
+        loaderTasks.push(lTask);
+        prefetchTasks.push(lTask);
+      };
+
+      const enqueuePreloadFunction = (preloadFn: RoutePreloadFunction | undefined): void => {
+        if (!cacheContext || typeof preloadFn !== 'function') {
+          return;
+        }
+        try {
+          const items = preloadFn({
+            params: matched.params,
+            searchParams: targetSearchParams,
+          });
+          if (!Array.isArray(items)) {
+            return;
+          }
+          for (const item of items) {
+            if (item?.loader) {
+              enqueueLoaderPrefetch(item.loader as unknown as AnyServerLoader, item.args);
+            }
+          }
+        } catch {}
+      };
+
+      if (cacheContext && matched.loaders) {
+        for (const loader of matched.loaders) {
+          const resolvedArgs = resolveLoaderArgs(loader, matched.params, targetSearchParams);
+          enqueueLoaderPrefetch(loader, resolvedArgs);
+        }
+      }
+
+      const initialPreloadLoaders = matched.preloadLoaders;
+      let ranInitialPreloadLoaders = false;
+      if (cacheContext && typeof initialPreloadLoaders === 'function') {
+        ranInitialPreloadLoaders = true;
+        enqueuePreloadFunction(initialPreloadLoaders);
+      } else if (cacheContext && preloadChunkTask) {
+        prefetchTasks.push(
+          preloadChunkTask.then(() => {
+            if (!ranInitialPreloadLoaders && typeof matched.preloadLoaders === 'function') {
+              ranInitialPreloadLoaders = true;
+              enqueuePreloadFunction(matched.preloadLoaders);
+            }
+          }),
+        );
       }
 
       if (trigger === 'intent' || prefetch === 'all') {

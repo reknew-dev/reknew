@@ -29,6 +29,7 @@ import type {
   MiddlewareFunction,
   ReknewConfig,
   ReknewDebugOptions,
+  RoutePreloadFunction,
   RouteManifest as RuntimeRouteManifest,
   ServerCacheStoreAdapter,
   SsrShellCacheMode,
@@ -1122,6 +1123,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             }
           }
 
+          const devPreloadLoaders =
+            typeof pageMod.preload === 'function'
+              ? (pageMod.preload as RoutePreloadFunction)
+              : undefined;
+
           const runtimeManifest = {
             routes: [
               {
@@ -1134,6 +1140,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                 notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
                 error: errorMod?.default as React.ComponentType<unknown> | undefined,
                 loaders: routeLoaders,
+                preloadLoaders: devPreloadLoaders,
                 chunks: matchedEntry.chunks,
                 layoutChunks: matchedEntry.layoutChunks,
                 head: headDef,
@@ -1153,6 +1160,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                   notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
                   error: errorMod?.default as React.ComponentType<unknown> | undefined,
                   loaders: routeLoaders,
+                  preloadLoaders: devPreloadLoaders,
                   chunks: matchedEntry.chunks,
                   layoutChunks: matchedEntry.layoutChunks,
                   head: headDef,
@@ -1436,6 +1444,7 @@ bootstrap();
     notFound: ${notFoundMod}?.default,
     head: resolveHead(${pageMod}, [${layoutMods.join(', ')}]),
     loaders: [${loaderRefs.join(', ')}].filter(Boolean),
+    preloadLoaders: typeof ${pageMod}?.preload === 'function' ? ${pageMod}.preload : undefined,
     chunks: ${JSON.stringify(route.chunks ?? [])},
     layoutChunks: ${JSON.stringify(route.layoutChunks ?? [])},
   }`);
@@ -1687,6 +1696,10 @@ export default {
         if (lh) return lh;
       }
       return null;
+    },
+    get preloadLoaders() {
+      const fn = ${pageRef}?.getModule?.()?.preload;
+      return typeof fn === 'function' ? fn : undefined;
     },
     preloadChunk: () => Promise.all([${chunkComponents.map((c) => `${c}?.preload?.()`).join(', ')}].filter(Boolean)),
     preload: function() { return this.preloadChunk(); },
