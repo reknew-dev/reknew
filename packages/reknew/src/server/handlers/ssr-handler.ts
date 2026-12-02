@@ -538,14 +538,20 @@ async function renderNotFoundHtmlResponse(
   const initialPath = `${reqUrl.pathname}${reqUrl.search}`;
   const effectiveMemoryCache =
     (options.shellCache ?? 'all') === 'off' ? undefined : options.serverMemoryCache;
+  const activeNotFoundParentCtx = getRequestContext();
+  const inheritedNotFoundPrivateCtx =
+    activeNotFoundParentCtx && activeNotFoundParentCtx.currentScope !== 'public'
+      ? activeNotFoundParentCtx
+      : undefined;
   const effectiveCtx =
     requestContext ??
     createRequestContext({
-      requestId: nonce,
+      requestId: inheritedNotFoundPrivateCtx?.requestId ?? nonce,
       currentScope: 'private',
       cookies: options.getCookies ? options.getCookies(request) : {},
       headers: options.getHeaders ? options.getHeaders(request) : request.headers,
       sessionUser: await resolveEffectiveSessionUser(request, options),
+      locals: inheritedNotFoundPrivateCtx?.getLocalsMap?.(),
     });
   const resolvedNotFoundCache: Record<string, unknown> = {};
   const cache = createDataCache({
@@ -1227,12 +1233,18 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         userScopeSecret: options.userScopeSecret,
       });
 
+      const activeShellParentCtx = getRequestContext();
+      const inheritedShellPrivateCtx =
+        activeShellParentCtx && activeShellParentCtx.currentScope !== 'public'
+          ? activeShellParentCtx
+          : undefined;
       const requestContext = createRequestContext({
-        requestId: reqNonce,
+        requestId: inheritedShellPrivateCtx?.requestId ?? reqNonce,
         currentScope: 'private',
         cookies: options.getCookies ? options.getCookies(request) : {},
         headers: options.getHeaders ? options.getHeaders(request) : request.headers,
         sessionUser,
+        locals: inheritedShellPrivateCtx?.getLocalsMap?.(),
       });
 
       const encoder = new TextEncoder();
@@ -1416,12 +1428,16 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     userScopeSecret: options.userScopeSecret,
   });
 
+  const activeParentCtx = getRequestContext();
+  const inheritedPrivateCtx =
+    activeParentCtx && activeParentCtx.currentScope !== 'public' ? activeParentCtx : undefined;
   const requestContext = createRequestContext({
-    requestId: nonce,
+    requestId: inheritedPrivateCtx?.requestId ?? nonce,
     currentScope: 'private',
     cookies: options.getCookies ? options.getCookies(request) : {},
     headers: options.getHeaders ? options.getHeaders(request) : request.headers,
     sessionUser,
+    locals: inheritedPrivateCtx?.getLocalsMap?.(),
   });
 
   return runWithRequestContext(requestContext, async () => {
