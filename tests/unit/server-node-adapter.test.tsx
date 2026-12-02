@@ -1,9 +1,10 @@
 // @vitest-environment node
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import React from 'react';
+import React, { Suspense } from 'react';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createNodeHandler,
@@ -311,4 +312,92 @@ describe('Node.js production HTTP and static asset adapter', () => {
       });
     }
   });
+
+  it('resolves backpressure drain wait and cleans up drain listener when client closes socket prematurely', async () => {
+    const streamManifest: RouteManifest = {
+      routes: [
+        { id: 'stream', pattern: '/stream', component: NodeBackpressureStreamPage, loaders: [] },
+      ],
+      match: (p) =>
+        p === '/stream'
+          ? {
+              id: 'stream',
+              pattern: '/stream',
+              params: {},
+              component: NodeBackpressureStreamPage,
+              loaders: [],
+            }
+          : null,
+    };
+
+    const handler = createNodeHandler({
+      manifest: streamManifest,
+      clientDistDir,
+      secrets: ['node-backpressure-secret'],
+    });
+
+    const mockReq = Object.assign(new EventEmitter(), {
+      url: '/stream',
+      method: 'GET',
+      headers: { host: '127.0.0.1' },
+    });
+
+    let writeCount = 0;
+    let resolveFirstWrite!: () => void;
+    const firstWriteCalled = new Promise<void>((resolve) => {
+      resolveFirstWrite = resolve;
+    });
+
+    const mockRes = Object.assign(new EventEmitter(), {
+      statusCode: 200,
+      statusMessage: 'OK',
+      writableEnded: false,
+      setHeader: () => {},
+      write: () => {
+        writeCount += 1;
+        if (writeCount === 1) {
+          resolveFirstWrite();
+        }
+        return false;
+      },
+      end: () => {
+        mockRes.writableEnded = true;
+      },
+    });
+
+    const pending = handler(mockReq as never, mockRes as never);
+    await firstWriteCalled;
+    mockRes.emit('close');
+
+    const outcome = await Promise.race([
+      pending.then(() => 'resolved'),
+      new Promise<string>((r) => setTimeout(() => r('timeout'), 300)),
+    ]);
+
+    expect(outcome).toBe('resolved');
+    expect(mockRes.listenerCount('drain')).toBe(0);
+  });
 });
+
+const nodeBackpressureSlowLoader = serverLoader(
+  async () => {
+    await new Promise((r) => setTimeout(r, 20));
+    return { chunk: 'delayed' };
+  },
+  { id: 'nodeBackpressureSlowLoader', scope: 'private' },
+);
+
+function NodeBackpressureStreamChild() {
+  const data = nodeBackpressureSlowLoader.read({});
+  return <span>{data.chunk}</span>;
+}
+
+function NodeBackpressureStreamPage() {
+  return (
+    <div>
+      <Suspense fallback={<span>loading</span>}>
+        <NodeBackpressureStreamChild />
+      </Suspense>
+    </div>
+  );
+}
