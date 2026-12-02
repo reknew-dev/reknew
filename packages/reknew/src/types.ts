@@ -86,6 +86,25 @@ export interface ReknewConfig {
     /** Allowed remote hostnames for built-in external image optimization. */
     remoteDomains?: string[];
   };
+  /** Optional server runtime hooks and HTTP options consumed by `reknew start` and server adapters. */
+  server?: {
+    trustProxy?: boolean;
+    buildId?: string;
+    lang?: string;
+    rootId?: string;
+    cspTemplate?: string;
+    getCookies?: (req: Request) => Record<string, string>;
+    getHeaders?: (req: Request) => Headers;
+    getSessionUser?: (req: Request) => Promise<unknown> | unknown;
+    resolveUserScope?: (req: Request) => Promise<string> | string;
+    resolvePostActionContext?: (
+      req: Request,
+      actionResult: unknown,
+    ) =>
+      | Promise<{ userScope?: string; contextInit?: Record<string, unknown> }>
+      | { userScope?: string; contextInit?: Record<string, unknown> };
+    onLog?: (event: DebugLogEvent) => void;
+  };
 }
 
 export type PublicLoaderOptions<TOutput, TInput = TOutput> = {
