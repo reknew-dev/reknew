@@ -38,13 +38,18 @@ describe('compiler API route scanner and matcher', () => {
     const { root, appDir } = createTempProject();
     writeProjectFile(
       root,
-      'app/api/files/[...path]/route.ts',
-      'export const GET = () => new Response("f");',
+      'app/api/posts/[...path]/route.ts',
+      'export const GET = () => new Response("c");',
     );
     writeProjectFile(
       root,
       'app/api/posts/[id]/route.ts',
       'export const GET = () => new Response("p");',
+    );
+    writeProjectFile(
+      root,
+      'app/api/posts/latest/route.ts',
+      'export const GET = () => new Response("l");',
     );
     writeProjectFile(
       root,
@@ -60,13 +65,15 @@ describe('compiler API route scanner and matcher', () => {
     const scanned = scanApiRouteTree(appDir, root);
     expect(scanned.map((r) => r.path)).toEqual([
       '/api/health',
+      '/api/posts/latest',
       '/api/posts/:id',
-      '/api/files/*path',
+      '/api/posts/*path',
     ]);
     expect(scanned.map((r) => r.routeFile)).toEqual([
       'app/api/health/route.ts',
+      'app/api/posts/latest/route.ts',
       'app/api/posts/[id]/route.ts',
-      'app/api/files/[...path]/route.ts',
+      'app/api/posts/[...path]/route.ts',
     ]);
   });
 
