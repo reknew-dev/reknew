@@ -8,6 +8,7 @@ import {
   generateRoutesDeclaration,
   matchRoute,
 } from '../../packages/reknew/src/compiler/manifest-generator';
+import { resolveLoaderArgs } from '../../packages/reknew/src/runtime/route-args';
 
 describe('Route Manifest generator & URL matching', () => {
   let tempDir: string;
@@ -523,5 +524,160 @@ export default function DocsPage() {
     const route = manifest.routes.find((r) => r.path === '/alias-reexport');
     expect(route).toBeDefined();
     expect(route?.hoistedLoaders.map((l) => l.loaderId)).toEqual(['chainedLoaderId']);
+  });
+
+  it('hoists loaders called in child components with symbolic JSX props and mixed literals', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'posts', '[postId]'), { recursive: true });
+    mkdirSync(join(srcDir, 'entities'), { recursive: true });
+    mkdirSync(join(srcDir, 'widgets'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'entities', 'article.server.ts'),
+      [
+        "import { serverLoader } from 'reknew';",
+        "export const articleLoader = serverLoader(async () => ({ title: 'ok' }), { id: 'article_loader', scope: 'public' });",
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'widgets', 'PostDetail.tsx'),
+      [
+        "import { articleLoader } from '../entities/article.server';",
+        'export function PostDetail({ id, limit }: { id: string; limit: number }) {',
+        '  const article = articleLoader.read({ postId: id, limit });',
+        '  return <article>{article.title}</article>;',
+        '}',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'posts', '[postId]', 'page.tsx'),
+      [
+        "import { PostDetail } from '../../../src/widgets/PostDetail';",
+        'export default function PostPage({ params }: { params: { postId: string } }) {',
+        '  return <PostDetail id={params.postId} limit={10} />;',
+        '}',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const route = manifest.routes.find((r) => r.path === '/posts/:postId');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders).toHaveLength(1);
+
+    const hoisted = route?.hoistedLoaders[0];
+    expect(hoisted?.loaderName).toBe('articleLoader');
+    expect(hoisted?.argsSource).toBe('params');
+    expect(hoisted?.paramKeyMap).toEqual({ postId: 'postId' });
+    expect(hoisted?.literalArgs).toEqual({ limit: 10 });
+    expect(resolveLoaderArgs(hoisted, { postId: '42' }, new URLSearchParams())).toEqual({
+      postId: '42',
+      limit: 10,
+    });
+  });
+
+  it('hoists loaders called inside imported custom hooks when passed route params', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'posts', '[postId]'), { recursive: true });
+    mkdirSync(join(srcDir, 'entities'), { recursive: true });
+    mkdirSync(join(srcDir, 'features'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'entities', 'article.server.ts'),
+      [
+        "import { serverLoader } from 'reknew';",
+        "export const articleLoader = serverLoader(async () => ({ title: 'ok' }), { id: 'article_loader', scope: 'public' });",
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'features', 'useArticle.ts'),
+      [
+        "import { articleLoader } from '../entities/article.server';",
+        'export function useArticle(postId: string) {',
+        '  return articleLoader.read({ postId });',
+        '}',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'posts', '[postId]', 'page.tsx'),
+      [
+        "import { useArticle } from '../../../src/features/useArticle';",
+        'export default function PostPage({ params }: { params: { postId: string } }) {',
+        '  const article = useArticle(params.postId);',
+        '  return <article>{article.title}</article>;',
+        '}',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const route = manifest.routes.find((r) => r.path === '/posts/:postId');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders).toHaveLength(1);
+    expect(route?.hoistedLoaders[0]?.loaderName).toBe('articleLoader');
+    expect(route?.hoistedLoaders[0]?.argsSource).toBe('params');
+    expect(route?.hoistedLoaders[0]?.paramKeyMap).toEqual({ postId: 'postId' });
+  });
+
+  it('propagates symbolic bindings across two-stage Page -> Container -> useArticle chains', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'posts', '[postId]'), { recursive: true });
+    mkdirSync(join(srcDir, 'entities'), { recursive: true });
+    mkdirSync(join(srcDir, 'features'), { recursive: true });
+    mkdirSync(join(srcDir, 'widgets'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'entities', 'article.server.ts'),
+      [
+        "import { serverLoader } from 'reknew';",
+        "export const articleLoader = serverLoader(async () => ({ title: 'ok' }), { id: 'article_loader', scope: 'public' });",
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'features', 'useArticle.ts'),
+      [
+        "import { articleLoader } from '../entities/article.server';",
+        'export function useArticle(targetId: string) {',
+        '  return articleLoader.read({ postId: targetId });',
+        '}',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'widgets', 'Container.tsx'),
+      [
+        "import { useArticle } from '../features/useArticle';",
+        'export function Container(props: { slugOrId: string }) {',
+        '  const resolvedId = props.slugOrId;',
+        '  const article = useArticle(resolvedId);',
+        '  return <section>{article.title}</section>;',
+        '}',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'posts', '[postId]', 'page.tsx'),
+      [
+        "import { Container } from '../../../src/widgets/Container';",
+        'export default function PostPage({ params }: { params: { postId: string } }) {',
+        '  const { postId: pid } = params;',
+        '  return <Container slugOrId={pid} />;',
+        '}',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const route = manifest.routes.find((r) => r.path === '/posts/:postId');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders).toHaveLength(1);
+    expect(route?.hoistedLoaders[0]?.loaderName).toBe('articleLoader');
+    expect(route?.hoistedLoaders[0]?.argsSource).toBe('params');
+    expect(route?.hoistedLoaders[0]?.paramKeyMap).toEqual({ postId: 'postId' });
   });
 });

@@ -20,7 +20,7 @@ export function resolveLoaderArgs(
   }
   if (l.argsSource === 'params') {
     if (l.paramKeyMap) {
-      const result: Record<string, string> = {};
+      const result: Record<string, unknown> = l.literalArgs ? { ...l.literalArgs } : {};
       for (const [argKey, paramName] of Object.entries(l.paramKeyMap)) {
         if (params[paramName] !== undefined) {
           result[argKey] = params[paramName];
@@ -28,11 +28,11 @@ export function resolveLoaderArgs(
       }
       return result;
     }
-    return params;
+    return l.literalArgs ? { ...l.literalArgs, ...params } : params;
   }
   if (l.argsSource === 'searchParams') {
     if (l.searchParamKeyMap) {
-      const result: Record<string, string> = {};
+      const result: Record<string, unknown> = l.literalArgs ? { ...l.literalArgs } : {};
       for (const [argKey, paramName] of Object.entries(l.searchParamKeyMap)) {
         const val = searchParams.get(paramName);
         if (val !== null) {
@@ -41,7 +41,8 @@ export function resolveLoaderArgs(
       }
       return result;
     }
-    return Object.fromEntries(searchParams.entries());
+    const raw = Object.fromEntries(searchParams.entries());
+    return l.literalArgs ? { ...l.literalArgs, ...raw } : raw;
   }
   return params;
 }

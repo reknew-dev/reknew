@@ -386,11 +386,37 @@ export interface HoistedLoaderAnalysis {
   searchParamKeyMap?: Record<string, string>;
 }
 
+type SymbolicBinding =
+  | { kind: 'param'; paramName: string }
+  | { kind: 'searchParam'; paramName: string }
+  | { kind: 'literal'; value: string | number | boolean | null };
+
+interface PropagatedCallSite {
+  kind: 'jsx' | 'hook';
+  localName: string;
+  importSource: string;
+  importedName: string;
+  props?: Record<string, SymbolicBinding>;
+  args?: Array<SymbolicBinding | null>;
+}
+
+export interface InheritedModuleContext {
+  jsxProps?: {
+    targetName: string;
+    props: Record<string, SymbolicBinding>;
+  };
+  hookCall?: {
+    targetName: string;
+    args: Array<SymbolicBinding | null>;
+  };
+}
+
 export interface RouteModuleAnalysis {
   hasHead: boolean;
   hoistedLoaders: HoistedLoaderAnalysis[];
   relativeImports?: string[];
   componentName?: string;
+  propagatedCalls?: PropagatedCallSite[];
 }
 
 export interface ResolvedLoaderMetadata {
@@ -712,11 +738,79 @@ function walkAst(node: any, visitor: (node: any) => void): void {
   }
 }
 
+function resolveExprToSymbolicBinding(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST expression
+  expr: any,
+  destructuredParams?: Map<string, string>,
+  symbolicBindings?: Map<string, SymbolicBinding>,
+): SymbolicBinding | null {
+  if (!expr || typeof expr !== 'object') {
+    return null;
+  }
+  if (
+    expr.type === 'StringLiteral' ||
+    expr.type === 'NumericLiteral' ||
+    expr.type === 'BooleanLiteral'
+  ) {
+    return { kind: 'literal', value: expr.value };
+  }
+  if (expr.type === 'NullLiteral') {
+    return { kind: 'literal', value: null };
+  }
+  if (
+    expr.type === 'UnaryExpression' &&
+    expr.operator === '-' &&
+    expr.argument?.type === 'NumericLiteral'
+  ) {
+    return { kind: 'literal', value: -expr.argument.value };
+  }
+  if (
+    expr.type === 'MemberExpression' &&
+    !expr.computed &&
+    expr.object?.type === 'Identifier' &&
+    expr.property?.type === 'Identifier'
+  ) {
+    if (expr.object.name === 'params') {
+      return { kind: 'param', paramName: expr.property.name };
+    }
+    if (expr.object.name === 'searchParams') {
+      return { kind: 'searchParam', paramName: expr.property.name };
+    }
+    const memberBinding = symbolicBindings?.get(`${expr.object.name}.${expr.property.name}`);
+    if (memberBinding) {
+      return memberBinding;
+    }
+  }
+  if (
+    expr.type === 'CallExpression' &&
+    expr.callee?.type === 'MemberExpression' &&
+    expr.callee.object?.type === 'Identifier' &&
+    expr.callee.object.name === 'searchParams' &&
+    expr.callee.property?.type === 'Identifier' &&
+    expr.callee.property.name === 'get' &&
+    expr.arguments?.[0]?.type === 'StringLiteral'
+  ) {
+    return { kind: 'searchParam', paramName: expr.arguments[0].value };
+  }
+  if (expr.type === 'Identifier') {
+    const dp = destructuredParams?.get(expr.name);
+    if (dp !== undefined) {
+      return { kind: 'param', paramName: dp };
+    }
+    const sb = symbolicBindings?.get(expr.name);
+    if (sb) {
+      return sb;
+    }
+  }
+  return null;
+}
+
 function parseHoistableArgsNode(
   // biome-ignore lint/suspicious/noExplicitAny: Babel AST expression
   argsNode: any,
   loaderName: string,
   destructuredParams?: Map<string, string>,
+  symbolicBindings?: Map<string, SymbolicBinding>,
 ): HoistedLoaderAnalysis | null {
   if (!argsNode) {
     return {
@@ -741,97 +835,71 @@ function parseHoistableArgsNode(
       };
     }
 
-    let allLiteral = true;
-    let allParams = true;
-    let allSearchParams = true;
+    let hasUnsupported = false;
     const literals: Record<string, unknown> = {};
     const paramMap: Record<string, string> = {};
     const searchParamMap: Record<string, string> = {};
 
     for (const prop of argsNode.properties) {
       if (prop.type !== 'ObjectProperty' || !prop.key) {
-        allLiteral = false;
-        allParams = false;
-        allSearchParams = false;
+        hasUnsupported = true;
         break;
       }
 
       const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
       if (typeof keyName !== 'string') {
-        allLiteral = false;
-        allParams = false;
-        allSearchParams = false;
+        hasUnsupported = true;
         break;
       }
 
-      const val = prop.value;
-      if (
-        val.type === 'StringLiteral' ||
-        val.type === 'NumericLiteral' ||
-        val.type === 'BooleanLiteral' ||
-        val.type === 'NullLiteral'
-      ) {
-        literals[keyName] = val.type === 'NullLiteral' ? null : val.value;
-        allParams = false;
-        allSearchParams = false;
-      } else if (
-        val.type === 'MemberExpression' &&
-        val.object.type === 'Identifier' &&
-        val.property.type === 'Identifier'
-      ) {
-        allLiteral = false;
-        if (val.object.name === 'params') {
-          paramMap[keyName] = val.property.name;
-          allSearchParams = false;
-        } else if (val.object.name === 'searchParams') {
-          searchParamMap[keyName] = val.property.name;
-          allParams = false;
-        } else {
-          allParams = false;
-          allSearchParams = false;
-        }
-      } else if (
-        val.type === 'CallExpression' &&
-        val.callee?.type === 'MemberExpression' &&
-        val.callee.object?.type === 'Identifier' &&
-        val.callee.object.name === 'searchParams' &&
-        val.callee.property?.type === 'Identifier' &&
-        val.callee.property.name === 'get' &&
-        val.arguments?.[0]?.type === 'StringLiteral'
-      ) {
-        allLiteral = false;
-        searchParamMap[keyName] = val.arguments[0].value;
-        allParams = false;
-      } else if (val.type === 'Identifier' && destructuredParams?.has(val.name)) {
-        allLiteral = false;
-        paramMap[keyName] = destructuredParams.get(val.name) as string;
-        allSearchParams = false;
+      const resolved = resolveExprToSymbolicBinding(
+        prop.value,
+        destructuredParams,
+        symbolicBindings,
+      );
+      if (!resolved) {
+        hasUnsupported = true;
+        break;
+      }
+
+      if (resolved.kind === 'literal') {
+        literals[keyName] = resolved.value;
+      } else if (resolved.kind === 'param') {
+        paramMap[keyName] = resolved.paramName;
       } else {
-        allLiteral = false;
-        allParams = false;
-        allSearchParams = false;
+        searchParamMap[keyName] = resolved.paramName;
       }
     }
 
-    if (allLiteral) {
-      return {
-        loaderName,
-        argsSource: 'literal',
-        literalArgs: literals,
-      };
+    if (hasUnsupported) {
+      return null;
     }
-    if (allParams && Object.keys(paramMap).length > 0) {
+
+    const hasLiterals = Object.keys(literals).length > 0;
+    const hasParams = Object.keys(paramMap).length > 0;
+    const hasSearchParams = Object.keys(searchParamMap).length > 0;
+
+    if (hasParams && !hasSearchParams) {
       return {
         loaderName,
         argsSource: 'params',
         paramKeyMap: paramMap,
+        ...(hasLiterals ? { literalArgs: literals } : {}),
       };
     }
-    if (allSearchParams && Object.keys(searchParamMap).length > 0) {
+    if (hasSearchParams && !hasParams) {
       return {
         loaderName,
         argsSource: 'searchParams',
         searchParamKeyMap: searchParamMap,
+        ...(hasLiterals ? { literalArgs: literals } : {}),
+      };
+    }
+    if (hasLiterals && !hasParams && !hasSearchParams) {
+      return {
+        loaderName,
+        argsSource: 'literal',
+        literalArgs: literals,
       };
     }
   }
@@ -919,11 +987,137 @@ function hoistedLoaderSignature(l: HoistedLoaderAnalysis): string {
     l.argsSource === 'literal'
       ? canonicalJson(l.literalArgs ?? {})
       : l.argsSource === 'params'
-        ? canonicalJson(l.paramKeyMap ?? {})
+        ? canonicalJson(
+            l.literalArgs
+              ? { paramKeyMap: l.paramKeyMap ?? {}, literalArgs: l.literalArgs }
+              : (l.paramKeyMap ?? {}),
+          )
         : l.argsSource === 'searchParams'
-          ? canonicalJson(l.searchParamKeyMap ?? {})
+          ? canonicalJson(
+              l.literalArgs
+                ? { searchParamKeyMap: l.searchParamKeyMap ?? {}, literalArgs: l.literalArgs }
+                : (l.searchParamKeyMap ?? {}),
+            )
           : '';
   return `${l.loaderId ?? l.loaderName}:${l.argsSource}:${argsMeta}`;
+}
+
+function registerInheritedParameters(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST program
+  ast: any,
+  inheritedContext: InheritedModuleContext | undefined,
+  symbolicBindings: Map<string, SymbolicBinding>,
+): void {
+  if (!inheritedContext) {
+    return;
+  }
+
+  const targetName = inheritedContext.jsxProps?.targetName ?? inheritedContext.hookCall?.targetName;
+
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node
+  const candidates: Array<{ name: string | null; isDefault: boolean; params: any[] }> = [];
+  for (const stmt of ast.program?.body ?? []) {
+    if (stmt.type === 'FunctionDeclaration') {
+      candidates.push({
+        name: stmt.id?.name ?? null,
+        isDefault: false,
+        params: stmt.params ?? [],
+      });
+    } else if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations ?? []) {
+        if (
+          decl.id?.type === 'Identifier' &&
+          (decl.init?.type === 'ArrowFunctionExpression' ||
+            decl.init?.type === 'FunctionExpression')
+        ) {
+          candidates.push({
+            name: decl.id.name,
+            isDefault: false,
+            params: decl.init.params ?? [],
+          });
+        }
+      }
+    } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
+      const decl = stmt.declaration;
+      if (decl.type === 'FunctionDeclaration') {
+        candidates.push({
+          name: decl.id?.name ?? null,
+          isDefault: false,
+          params: decl.params ?? [],
+        });
+      } else if (decl.type === 'VariableDeclaration') {
+        for (const d of decl.declarations ?? []) {
+          if (
+            d.id?.type === 'Identifier' &&
+            (d.init?.type === 'ArrowFunctionExpression' || d.init?.type === 'FunctionExpression')
+          ) {
+            candidates.push({
+              name: d.id.name,
+              isDefault: false,
+              params: d.init.params ?? [],
+            });
+          }
+        }
+      }
+    } else if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
+      const decl = stmt.declaration;
+      if (
+        decl.type === 'FunctionDeclaration' ||
+        decl.type === 'ArrowFunctionExpression' ||
+        decl.type === 'FunctionExpression'
+      ) {
+        candidates.push({
+          name: decl.id?.name ?? null,
+          isDefault: true,
+          params: decl.params ?? [],
+        });
+      }
+    }
+  }
+
+  const matched =
+    candidates.find((c) => (c.isDefault && targetName === 'default') || c.name === targetName) ??
+    (candidates.length === 1 ? candidates[0] : undefined);
+  if (!matched) {
+    return;
+  }
+
+  if (inheritedContext.jsxProps) {
+    const rawParam = matched.params[0];
+    const param0 = rawParam?.type === 'AssignmentPattern' ? rawParam.left : rawParam;
+    const jsxProps = inheritedContext.jsxProps.props;
+    if (param0?.type === 'ObjectPattern') {
+      for (const prop of param0.properties ?? []) {
+        if (prop.type === 'ObjectProperty') {
+          const propKey = prop.key?.type === 'Identifier' ? prop.key.name : prop.key?.value;
+          const binding = typeof propKey === 'string' ? jsxProps[propKey] : undefined;
+          if (binding) {
+            const valTarget =
+              prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+            if (valTarget?.type === 'Identifier') {
+              symbolicBindings.set(valTarget.name, binding);
+            }
+          }
+        }
+      }
+    } else if (param0?.type === 'Identifier') {
+      for (const [propKey, binding] of Object.entries(jsxProps)) {
+        symbolicBindings.set(`${param0.name}.${propKey}`, binding);
+      }
+    }
+  }
+
+  if (inheritedContext.hookCall) {
+    const args = inheritedContext.hookCall.args;
+    for (let i = 0; i < args.length; i++) {
+      const binding = args[i];
+      const rawParam = matched.params[i];
+      const param = rawParam?.type === 'AssignmentPattern' ? rawParam.left : rawParam;
+      if (binding && param?.type === 'Identifier') {
+        symbolicBindings.set(param.name, binding);
+      }
+    }
+  }
 }
 
 /**
@@ -934,15 +1128,85 @@ export function analyzeRouteModule(
   filePath: string,
   projectRoot?: string,
   aliases?: PathAliasConfig,
+  inheritedContext?: InheritedModuleContext,
 ): RouteModuleAnalysis {
   let hasHead = false;
   let hoistedLoaders: HoistedLoaderAnalysis[] = [];
   const relativeImports: string[] = [];
+  const propagatedCalls: PropagatedCallSite[] = [];
   const seenLoaders = new Set<string>();
   const importBindings = new Map<string, { source: string; importedName: string }>();
   const destructuredParams = new Map<string, string>();
+  const symbolicBindings = new Map<string, SymbolicBinding>();
 
   const ast = parseModuleAst(code, filePath);
+  registerInheritedParameters(ast, inheritedContext, symbolicBindings);
+
+  const isTrackableNonServer = (src: string): boolean =>
+    (projectRoot
+      ? isLocalOrAliasedImport(src, projectRoot, aliases)
+      : src.startsWith('.') || src.startsWith('@/')) && !/\.server(?:\.|$)/.test(src);
+
+  if (inheritedContext) {
+    const targetName =
+      inheritedContext.jsxProps?.targetName ?? inheritedContext.hookCall?.targetName;
+    for (const stmt of ast.program?.body ?? []) {
+      if (
+        stmt.type === 'ExportNamedDeclaration' &&
+        typeof stmt.source?.value === 'string' &&
+        isTrackableNonServer(stmt.source.value)
+      ) {
+        for (const spec of stmt.specifiers ?? []) {
+          const exportedName =
+            spec.exported?.type === 'Identifier' ? spec.exported.name : spec.exported?.value;
+          const localImported =
+            spec.local?.type === 'Identifier' ? spec.local.name : spec.local?.value;
+          if (exportedName && localImported && exportedName === targetName) {
+            if (inheritedContext.jsxProps) {
+              propagatedCalls.push({
+                kind: 'jsx',
+                localName: localImported,
+                importSource: stmt.source.value,
+                importedName: localImported,
+                props: inheritedContext.jsxProps.props,
+              });
+            } else if (inheritedContext.hookCall) {
+              propagatedCalls.push({
+                kind: 'hook',
+                localName: localImported,
+                importSource: stmt.source.value,
+                importedName: localImported,
+                args: inheritedContext.hookCall.args,
+              });
+            }
+          }
+        }
+      } else if (
+        stmt.type === 'ExportAllDeclaration' &&
+        typeof stmt.source?.value === 'string' &&
+        isTrackableNonServer(stmt.source.value) &&
+        targetName
+      ) {
+        if (inheritedContext.jsxProps) {
+          propagatedCalls.push({
+            kind: 'jsx',
+            localName: targetName,
+            importSource: stmt.source.value,
+            importedName: targetName,
+            props: inheritedContext.jsxProps.props,
+          });
+        } else if (inheritedContext.hookCall) {
+          propagatedCalls.push({
+            kind: 'hook',
+            localName: targetName,
+            importSource: stmt.source.value,
+            importedName: targetName,
+            args: inheritedContext.hookCall.args,
+          });
+        }
+      }
+    }
+  }
 
   walkAst(ast, (node) => {
     if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
@@ -950,18 +1214,17 @@ export function analyzeRouteModule(
       for (const spec of node.specifiers) {
         if (spec.local?.name) {
           const importedName =
-            spec.type === 'ImportSpecifier' && spec.imported
-              ? spec.imported.type === 'Identifier'
-                ? spec.imported.name
-                : spec.imported.value
-              : spec.local.name;
+            spec.type === 'ImportDefaultSpecifier'
+              ? 'default'
+              : spec.type === 'ImportSpecifier' && spec.imported
+                ? spec.imported.type === 'Identifier'
+                  ? spec.imported.name
+                  : spec.imported.value
+                : spec.local.name;
           importBindings.set(spec.local.name, { source: src, importedName });
         }
       }
-      const isTrackableImport = projectRoot
-        ? isLocalOrAliasedImport(src, projectRoot, aliases)
-        : src.startsWith('.') || src.startsWith('@/');
-      if (isTrackableImport && !/\.server(?:\.|$)/.test(src)) {
+      if (isTrackableNonServer(src)) {
         relativeImports.push(src);
       }
     } else if (
@@ -969,10 +1232,7 @@ export function analyzeRouteModule(
       typeof node.source?.value === 'string'
     ) {
       const src: string = node.source.value;
-      const isTrackableImport = projectRoot
-        ? isLocalOrAliasedImport(src, projectRoot, aliases)
-        : src.startsWith('.') || src.startsWith('@/');
-      if (isTrackableImport && !/\.server(?:\.|$)/.test(src)) {
+      if (isTrackableNonServer(src)) {
         relativeImports.push(src);
       }
     } else if (
@@ -989,12 +1249,100 @@ export function analyzeRouteModule(
           prop.value?.type === 'Identifier'
         ) {
           destructuredParams.set(prop.value.name, prop.key.name);
+          symbolicBindings.set(prop.value.name, { kind: 'param', paramName: prop.key.name });
+        }
+      }
+    } else if (
+      node.type === 'VariableDeclarator' &&
+      node.id?.type === 'ObjectPattern' &&
+      node.init?.type === 'Identifier'
+    ) {
+      const initName: string = node.init.name;
+      for (const prop of node.id.properties ?? []) {
+        if (prop.type === 'ObjectProperty' && prop.key) {
+          const keyName = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
+          const valTarget = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+          if (typeof keyName === 'string' && valTarget?.type === 'Identifier') {
+            if (initName === 'params') {
+              symbolicBindings.set(valTarget.name, { kind: 'param', paramName: keyName });
+            } else if (initName === 'searchParams') {
+              symbolicBindings.set(valTarget.name, { kind: 'searchParam', paramName: keyName });
+            } else {
+              const memberBinding = symbolicBindings.get(`${initName}.${keyName}`);
+              if (memberBinding) {
+                symbolicBindings.set(valTarget.name, memberBinding);
+              }
+            }
+          }
+        }
+      }
+    } else if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.init) {
+      const resolved = resolveExprToSymbolicBinding(
+        node.init,
+        destructuredParams,
+        symbolicBindings,
+      );
+      if (resolved) {
+        symbolicBindings.set(node.id.name, resolved);
+      }
+    } else if (
+      node.type === 'JSXOpeningElement' &&
+      node.name?.type === 'JSXIdentifier' &&
+      /^[A-Z]/.test(node.name.name)
+    ) {
+      const binding = importBindings.get(node.name.name);
+      if (binding && isTrackableNonServer(binding.source)) {
+        const propsMap: Record<string, SymbolicBinding> = {};
+        for (const attr of node.attributes ?? []) {
+          if (attr.type === 'JSXAttribute' && attr.name?.type === 'JSXIdentifier') {
+            if (attr.value === null) {
+              propsMap[attr.name.name] = { kind: 'literal', value: true };
+            } else if (attr.value?.type === 'StringLiteral') {
+              propsMap[attr.name.name] = { kind: 'literal', value: attr.value.value };
+            } else if (attr.value?.type === 'JSXExpressionContainer') {
+              const resolved = resolveExprToSymbolicBinding(
+                attr.value.expression,
+                destructuredParams,
+                symbolicBindings,
+              );
+              if (resolved) {
+                propsMap[attr.name.name] = resolved;
+              }
+            }
+          }
+        }
+        if (Object.keys(propsMap).length > 0) {
+          propagatedCalls.push({
+            kind: 'jsx',
+            localName: node.name.name,
+            importSource: binding.source,
+            importedName: binding.importedName,
+            props: propsMap,
+          });
         }
       }
     }
 
     if (node.type === 'CallExpression') {
       const callee = node.callee;
+      if (callee.type === 'Identifier' && /^use[A-Z]/.test(callee.name)) {
+        const hookBinding = importBindings.get(callee.name);
+        if (hookBinding && isTrackableNonServer(hookBinding.source)) {
+          const argsList: Array<SymbolicBinding | null> = (node.arguments ?? []).map(
+            // biome-ignore lint/suspicious/noExplicitAny: AST argument node
+            (arg: any) => resolveExprToSymbolicBinding(arg, destructuredParams, symbolicBindings),
+          );
+          if (argsList.some((a) => a !== null)) {
+            propagatedCalls.push({
+              kind: 'hook',
+              localName: callee.name,
+              importSource: hookBinding.source,
+              importedName: hookBinding.importedName,
+              args: argsList,
+            });
+          }
+        }
+      }
       if (callee.type === 'Identifier' && callee.name === 'createHead') {
         hasHead = true;
         if (node.arguments.length === 2 && node.arguments[0]?.type === 'Identifier') {
@@ -1039,6 +1387,7 @@ export function analyzeRouteModule(
             extractedArgsNode,
             headLoaderName,
             destructuredParams,
+            symbolicBindings,
           );
           if (parsed) {
             const sig = hoistedLoaderSignature(parsed);
@@ -1071,7 +1420,12 @@ export function analyzeRouteModule(
       }
 
       if (loaderName) {
-        const parsed = parseHoistableArgsNode(loaderArgsNode, loaderName, destructuredParams);
+        const parsed = parseHoistableArgsNode(
+          loaderArgsNode,
+          loaderName,
+          destructuredParams,
+          symbolicBindings,
+        );
         if (parsed) {
           const sig = hoistedLoaderSignature(parsed);
           if (!seenLoaders.has(sig)) {
@@ -1134,6 +1488,7 @@ export function analyzeRouteModule(
     hoistedLoaders,
     relativeImports,
     componentName,
+    propagatedCalls,
   };
 }
 
@@ -1397,22 +1752,28 @@ export function generateRouteManifest(
   const routes = scanRouteTree(appDir, projectRoot);
   const moduleCache = new Map<string, RouteModuleAnalysis>();
 
-  function getModuleAnalysis(relPath: string): RouteModuleAnalysis {
-    const cached = moduleCache.get(relPath);
+  function getModuleAnalysis(
+    relPath: string,
+    inheritedContext?: InheritedModuleContext,
+  ): RouteModuleAnalysis {
+    const cacheKey = inheritedContext ? `${relPath}::${canonicalJson(inheritedContext)}` : relPath;
+    const cached = moduleCache.get(cacheKey);
     if (cached) {
       return cached;
     }
     const fullPath = join(projectRoot, relPath);
     if (existsSync(fullPath)) {
       const code = readFileSync(fullPath, 'utf8');
-      const analysis = analyzeRouteModule(code, relPath, projectRoot, aliases);
-      moduleCache.set(relPath, analysis);
+      const analysis = analyzeRouteModule(code, relPath, projectRoot, aliases, inheritedContext);
+      moduleCache.set(cacheKey, analysis);
       return analysis;
     }
     const empty: RouteModuleAnalysis = { hasHead: false, hoistedLoaders: [], relativeImports: [] };
-    moduleCache.set(relPath, empty);
+    moduleCache.set(cacheKey, empty);
     return empty;
   }
+
+  const MAX_SYMBOLIC_DEPTH = 3;
 
   function analyzeImportTree(entryRelPath: string): {
     hasHead: boolean;
@@ -1424,12 +1785,20 @@ export function generateRouteManifest(
     const collectedChunks: string[] = [];
     let rootHasHead = false;
 
-    function visit(relPath: string, isEntry: boolean): void {
-      if (visited.has(relPath)) {
+    function visit(
+      relPath: string,
+      isEntry: boolean,
+      depth: number,
+      inheritedContext?: InheritedModuleContext,
+    ): void {
+      const visitKey = inheritedContext
+        ? `${relPath}::${canonicalJson(inheritedContext)}`
+        : relPath;
+      if (visited.has(visitKey)) {
         return;
       }
-      visited.add(relPath);
-      const analysis = getModuleAnalysis(relPath);
+      visited.add(visitKey);
+      const analysis = getModuleAnalysis(relPath, inheritedContext);
       if (isEntry && analysis.hasHead) {
         rootHasHead = true;
       }
@@ -1438,15 +1807,33 @@ export function generateRouteManifest(
       }
       combinedLoaders.push(...analysis.hoistedLoaders);
 
+      if (depth < MAX_SYMBOLIC_DEPTH) {
+        for (const call of analysis.propagatedCalls ?? []) {
+          const resolvedTarget = resolveStaticImportPath(
+            projectRoot,
+            relPath,
+            call.importSource,
+            aliases,
+          );
+          if (resolvedTarget) {
+            const nextContext: InheritedModuleContext =
+              call.kind === 'jsx' && call.props
+                ? { jsxProps: { targetName: call.importedName, props: call.props } }
+                : { hookCall: { targetName: call.importedName, args: call.args ?? [] } };
+            visit(resolvedTarget, false, depth + 1, nextContext);
+          }
+        }
+      }
+
       for (const imp of analysis.relativeImports ?? []) {
         const resolvedRel = resolveStaticImportPath(projectRoot, relPath, imp, aliases);
         if (resolvedRel) {
-          visit(resolvedRel, false);
+          visit(resolvedRel, false, depth + 1);
         }
       }
     }
 
-    visit(entryRelPath, true);
+    visit(entryRelPath, true, 0);
     return {
       hasHead: rootHasHead,
       hoistedLoaders: combinedLoaders,
