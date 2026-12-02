@@ -68,6 +68,7 @@ export {
   type ServerMemoryCache,
   type ServerMemoryCacheOptions,
 } from './memory-cache';
+export { matchesMiddlewarePattern, runMiddleware } from './middleware';
 export {
   createRequestContext,
   getRequestContext,
