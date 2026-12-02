@@ -1164,9 +1164,9 @@ describe('handleSsr streaming SSR handler', () => {
       expect(html).toContain('ref=nav');
       const setCookies = res.headers.getSetCookie();
       if (setCookies.length > 0) {
-        expect(setCookies.some((c) => c.includes('nf_layout_sid=v1') && c.includes('HttpOnly'))).toBe(
-          true,
-        );
+        expect(
+          setCookies.some((c) => c.includes('nf_layout_sid=v1') && c.includes('HttpOnly')),
+        ).toBe(true);
       } else {
         expect(appendSpy).toHaveBeenCalledWith(
           'Set-Cookie',
