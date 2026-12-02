@@ -20,6 +20,7 @@ export {
   type AnyServerAction,
   handleAction,
 } from './handlers/action-handler';
+export { type ApiHandlerOptions, handleApiRoute } from './handlers/api-handler';
 export {
   type ClosingHtmlOptions,
   createCspHeader,
