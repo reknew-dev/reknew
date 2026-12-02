@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -314,5 +314,11 @@ export function checkBareParams(): string | undefined {
       directory: 'packages/create-reknew',
     });
     expect(createReknewPkg.files).toContain('LICENSE');
+  });
+
+  it('omits external sourcemap files from packages/reknew/dist', () => {
+    const distDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../packages/reknew/dist');
+    const mapFiles = readdirSync(distDir).filter((file) => file.endsWith('.map'));
+    expect(mapFiles).toEqual([]);
   });
 });

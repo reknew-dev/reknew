@@ -16,7 +16,7 @@ export default defineConfig([
       },
     },
     clean: false,
-    sourcemap: true,
+    sourcemap: false,
     treeshake: true,
     splitting: false,
     removeNodeProtocol: false,
