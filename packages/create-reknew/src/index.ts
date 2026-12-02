@@ -123,13 +123,15 @@ export default function NotFoundPage() {
   error,
   reset,
 }: {
-  error: Error;
+  error: unknown;
   reset: () => void;
 }) {
+  const message = error instanceof Error ? error.message : String(error);
+
   return (
     <section>
       <h1>Something went wrong</h1>
-      <p>{error.message}</p>
+      <p>{message}</p>
       <button type="button" onClick={reset}>
         Try again
       </button>
