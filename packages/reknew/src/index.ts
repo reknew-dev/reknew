@@ -76,4 +76,10 @@ export {
   serverAction,
   serverLoader,
 } from './server/loader-action';
-export type { AppRoutePath, ReknewRouteConfig, ReknewRouteMap } from './types';
+export type {
+  AppRoutePath,
+  ReknewRouteConfig,
+  ReknewRouteMap,
+  RoutePreloadFunction,
+  RoutePreloadItem,
+} from './types';

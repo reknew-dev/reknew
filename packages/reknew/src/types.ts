@@ -443,6 +443,19 @@ export type AnyServerLoader = ServerLoader<any, any>;
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous head definitions
 export type AnyHeadDefinition = HeadDefinition<any, any>;
 
+/** Explicit loader preload entry returned by an optional route `export const preload` function. */
+export interface RoutePreloadItem {
+  // biome-ignore lint/suspicious/noExplicitAny: heterogeneous typed loaders
+  loader: Loader<any, any>;
+  args?: unknown;
+}
+
+/** Optional route-level preload escape hatch for dynamic arguments that cannot be statically hoisted. */
+export type RoutePreloadFunction = (context: {
+  params: Record<string, string>;
+  searchParams: URLSearchParams;
+}) => RoutePreloadItem[];
+
 /**
  * Matched route information in the SSR router.
  */
@@ -464,6 +477,7 @@ export interface MatchedRoute {
   notFound?: ComponentType<any>;
   head?: AnyHeadDefinition;
   loaders?: AnyServerLoader[];
+  preloadLoaders?: RoutePreloadFunction;
   preloadChunk?: () => Promise<unknown>;
   chunks?: string[];
   layoutChunks?: string[];
@@ -552,6 +566,7 @@ export interface RouteManifest {
     notFound?: ComponentType<any>;
     head?: AnyHeadDefinition;
     loaders?: AnyServerLoader[];
+    preloadLoaders?: RoutePreloadFunction;
     preloadChunk?: () => Promise<unknown>;
     chunks?: string[];
     layoutChunks?: string[];
