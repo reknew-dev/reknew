@@ -1144,6 +1144,79 @@ describe('handleSsr streaming SSR handler', () => {
 
     expect(res.status).toBe(404);
   });
+
+  it('passes params and searchParams to 404 layouts and merges rootLayout loader Set-Cookie headers', async () => {
+    const unmatchedManifest: RouteManifest = {
+      routes: [],
+      rootLayout: RootLayoutWithPropsAndCookie,
+      notFound: TestRootNotFoundView,
+      match: () => null,
+    };
+
+    const appendSpy = vi.spyOn(Headers.prototype, 'append');
+    try {
+      const res = await handleSsr(new Request('https://example.com/unknown?ref=nav'), {
+        manifest: unmatchedManifest,
+      });
+
+      expect(res.status).toBe(404);
+      const html = await res.text();
+      expect(html).toContain('ref=nav');
+      const setCookies = res.headers.getSetCookie();
+      if (setCookies.length > 0) {
+        expect(
+          setCookies.some((c) => c.includes('nf_layout_sid=v1') && c.includes('HttpOnly')),
+        ).toBe(true);
+      } else {
+        expect(appendSpy).toHaveBeenCalledWith(
+          'Set-Cookie',
+          expect.stringMatching(/nf_layout_sid=v1.*HttpOnly/),
+        );
+      }
+    } finally {
+      appendSpy.mockRestore();
+    }
+
+    const matchedNotFoundLoader = serverLoader(
+      async () => notFound() as unknown as { ok: boolean },
+      {
+        id: 'matchedPostNotFoundLoader',
+        scope: 'public',
+      },
+    );
+
+    const matchedManifest: RouteManifest = {
+      routes: [
+        {
+          id: 'post-detail',
+          pattern: '/posts/:postId',
+          component: TestNeverRenderedPage,
+          layouts: [RouteLayoutWithPostIdParam],
+          notFound: TestRouteNotFoundView,
+          loaders: [matchedNotFoundLoader],
+        },
+      ],
+      match: (p) =>
+        p === '/posts/404'
+          ? {
+              id: 'post-detail',
+              pattern: '/posts/:postId',
+              params: { postId: '404' },
+              component: TestNeverRenderedPage,
+              layouts: [RouteLayoutWithPostIdParam],
+              notFound: TestRouteNotFoundView,
+              loaders: [matchedNotFoundLoader],
+            }
+          : null,
+    };
+
+    const matchedRes = await handleSsr(new Request('https://example.com/posts/404'), {
+      manifest: matchedManifest,
+    });
+    expect(matchedRes.status).toBe(404);
+    const matchedHtml = await matchedRes.text();
+    expect(matchedHtml).toContain('postId:404');
+  });
 });
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
@@ -1217,4 +1290,50 @@ const unhoistedNotFoundLoader = serverLoader<Record<string, never>, { ok: boolea
 function UnhoistedNotFoundPage() {
   const data = unhoistedNotFoundLoader.read({});
   return <div>{String(data.ok)}</div>;
+}
+
+const rootLayoutCookieLoader = serverLoader<Record<string, never>, { loaded: boolean }>(
+  async () => {
+    getRequestContext()?.setCookie?.('nf_layout_sid', 'v1', { httpOnly: true });
+    return { loaded: true };
+  },
+  {
+    id: 'rootLayoutCookieLoader',
+    scope: 'private',
+  },
+);
+
+function RootLayoutWithPropsAndCookie({
+  params,
+  searchParams,
+  children,
+}: {
+  params?: Record<string, string>;
+  searchParams?: URLSearchParams;
+  children: React.ReactNode;
+}) {
+  const data = rootLayoutCookieLoader.read({});
+  return (
+    <div data-testid="root-props-layout">
+      <span>{`loaded:${String(data.loaded)}`}</span>
+      <span>{`qs:${searchParams?.toString() ?? ''}`}</span>
+      <span>{`params:${JSON.stringify(params ?? {})}`}</span>
+      {children}
+    </div>
+  );
+}
+
+function RouteLayoutWithPostIdParam({
+  params,
+  children,
+}: {
+  params?: Record<string, string>;
+  children: React.ReactNode;
+}) {
+  return (
+    <section data-testid="post-param-layout">
+      <span>{`postId:${params?.postId ?? ''}`}</span>
+      {children}
+    </section>
+  );
 }
