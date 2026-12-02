@@ -496,7 +496,11 @@ async function renderNotFoundHtmlResponse(
     },
   });
 
-  let element: React.ReactElement = React.createElement(notFoundComp);
+  let element: React.ReactElement = React.createElement(
+    React.Suspense,
+    { fallback: null },
+    React.createElement(notFoundComp),
+  );
   const layoutProps = {
     params: layoutParams,
     searchParams: reqUrl.searchParams,
@@ -504,7 +508,11 @@ async function renderNotFoundHtmlResponse(
   for (let i = layouts.length - 1; i >= 0; i--) {
     const Layout = layouts[i];
     if (Layout) {
-      element = React.createElement(Layout, layoutProps, element);
+      element = React.createElement(
+        React.Suspense,
+        { fallback: null },
+        React.createElement(Layout, layoutProps, element),
+      );
     }
   }
   const tree = React.createElement(
