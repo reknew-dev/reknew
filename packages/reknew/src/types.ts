@@ -497,6 +497,38 @@ export interface MatchedApiRoute extends ApiRouteEntry {
   params: Record<string, string>;
 }
 
+/** Optional matcher configuration exported by app/middleware.ts. */
+export interface MiddlewareConfig {
+  matcher?: string | string[];
+}
+
+/** Context argument passed to app/middleware.ts. */
+export interface MiddlewareContext {
+  next: () => Promise<Response>;
+  requestId: string;
+  getCookies: () => Record<string, string>;
+  getSessionUser: <T = unknown>() => T | undefined;
+  setSessionUser: (user: unknown) => void;
+  set: <T = unknown>(key: string, value: T) => void;
+  get: <T = unknown>(key: string) => T | undefined;
+  setCookie: (name: string, value: string, options?: Record<string, unknown>) => void;
+  deleteCookie: (name: string, options?: { path?: string; domain?: string }) => void;
+  setResponseHeader: (name: string, value: string) => void;
+  appendResponseHeader: (name: string, value: string) => void;
+}
+
+/** Server-only HTTP middleware function exported as default from app/middleware.ts. */
+export type MiddlewareFunction = (
+  request: Request,
+  context: MiddlewareContext,
+) => Response | Promise<Response>;
+
+/** Runtime middleware entry attached to RouteManifest. */
+export interface MiddlewareDefinition {
+  handler: MiddlewareFunction;
+  config?: MiddlewareConfig;
+}
+
 /**
  * Route manifest for SSR and routing.
  */
@@ -525,6 +557,7 @@ export interface RouteManifest {
   match: (pathname: string) => MatchedRoute | null;
   apiRoutes?: ApiRouteEntry[];
   matchApi?: (pathname: string) => MatchedApiRoute | null;
+  middleware?: MiddlewareDefinition;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root layout component
   rootLayout?: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root not-found component
