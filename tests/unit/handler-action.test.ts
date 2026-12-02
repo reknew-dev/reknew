@@ -1762,4 +1762,99 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
     expect(res.status).toBe(200);
     expect(await memoryCache.get('ns:posts:{"id":"1"}')).toBeNull();
   });
+
+  it('parses multipart/form-data cleanly, strips __reknew_activeLoaders__, delivers File objects, and runs Single-Flight refetches', async () => {
+    let profileVersion = 1;
+    const profileLoader = serverLoader(
+      async ({ userId }: { userId: string }) => ({
+        userId,
+        version: profileVersion,
+      }),
+      { id: 'profileLoader', scope: 'private' },
+    );
+
+    const uploadAction = serverAction(
+      async (formData: FormData) => {
+        const title = formData.get('title');
+        const avatar = formData.get('avatar');
+        const hasInternalField = formData.has('__reknew_activeLoaders__');
+        profileVersion += 1;
+        return {
+          title,
+          hasInternalField,
+          fileName: avatar instanceof File ? avatar.name : null,
+          fileText: avatar instanceof File ? await avatar.text() : null,
+        };
+      },
+      { id: 'uploadAction' },
+    );
+
+    const form = new FormData();
+    form.append('title', 'My Avatar');
+    form.append('avatar', new File(['png-bytes'], 'avatar.png', { type: 'image/png' }));
+    form.append(
+      '__reknew_activeLoaders__',
+      JSON.stringify([{ loaderId: 'profileLoader', args: { userId: 'u1' } }]),
+    );
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/uploadAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+        },
+        body: form,
+      }),
+      {
+        actions: { uploadAction },
+        loaders: { profileLoader },
+      },
+    );
+
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as {
+      actionResult?: {
+        title: unknown;
+        hasInternalField: boolean;
+        fileName: string | null;
+        fileText: string | null;
+      };
+      updatedLoaders?: Record<string, { data: unknown }>;
+    };
+    expect(json.actionResult).toEqual({
+      title: 'My Avatar',
+      hasInternalField: false,
+      fileName: 'avatar.png',
+      fileText: 'png-bytes',
+    });
+    expect(Object.values(json.updatedLoaders ?? {})[0]?.data).toEqual({
+      userId: 'u1',
+      version: 2,
+    });
+  });
+
+  it('rejects oversized multipart/form-data payloads with 413 Payload Too Large', async () => {
+    const uploadLimitAction = serverAction(async () => ({ ok: true }), {
+      id: 'uploadLimitAction',
+    });
+
+    const form = new FormData();
+    form.append('file', new File(['x'.repeat(1024)], 'big.txt', { type: 'text/plain' }));
+
+    const res = await handleAction(
+      new Request('https://example.com/_reknew/action/uploadLimitAction', {
+        method: 'POST',
+        headers: {
+          'X-Reknew-Request': '1',
+        },
+        body: form,
+      }),
+      {
+        actions: { uploadLimitAction },
+        maxBodyBytes: 256,
+      },
+    );
+
+    expect(res.status).toBe(413);
+  });
 });
