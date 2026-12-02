@@ -157,6 +157,7 @@ describe('reknew package contract', () => {
     const serverJs = readFileSync(join(distDir, 'server.js'), 'utf8');
     const indexJs = readFileSync(join(distDir, 'index.js'), 'utf8');
     expect(serverJs).toContain('node:async_hooks');
+    expect(serverJs).toContain('/* @vite-ignore */');
     expect(indexJs).not.toMatch(/from ['"](node:)?(async_hooks|fs|path|http|crypto)['"]/);
   });
 
@@ -295,4 +296,23 @@ export function checkBareParams(): string | undefined {
       rmSync(tempDir, { recursive: true, force: true });
     }
   }, 15_000);
+
+  it('declares npm provenance repository metadata, LICENSE file, and 0.0.0 pre-release version in create-reknew', () => {
+    const createReknewPkg = JSON.parse(
+      readFileSync(
+        resolve(
+          dirname(fileURLToPath(import.meta.url)),
+          '../../packages/create-reknew/package.json',
+        ),
+        'utf8',
+      ),
+    );
+    expect(createReknewPkg.version).toBe('0.0.0');
+    expect(createReknewPkg.repository).toEqual({
+      type: 'git',
+      url: 'git+https://github.com/reknew-dev/reknew.git',
+      directory: 'packages/create-reknew',
+    });
+    expect(createReknewPkg.files).toContain('LICENSE');
+  });
 });

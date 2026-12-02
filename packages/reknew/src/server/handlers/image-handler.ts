@@ -147,7 +147,7 @@ async function tryTransformWithSharp(params: {
 }): Promise<{ bytes: Uint8Array; contentType: string } | null> {
   try {
     const sharpPkgName = 'sharp';
-    const loaded = (await import(sharpPkgName)) as {
+    const loaded = (await import(/* @vite-ignore */ sharpPkgName)) as {
       default?: (input: Uint8Array) => SharpInstanceLike;
     };
     const sharpFn = loaded.default;
