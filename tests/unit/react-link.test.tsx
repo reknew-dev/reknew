@@ -1101,4 +1101,74 @@ describe('<Link> component', () => {
     });
     unmount();
   });
+
+  it('prefetches matched.preloadLoaders entries on Link intent hover', async () => {
+    defaultPrefetchQueue.clear();
+    const fetchedArgs: unknown[] = [];
+    const computedLoader = serverLoader(async ({ key }: { key: string }) => ({ ok: true, key }), {
+      id: 'linkComputedPreloadLoader',
+      scope: 'public',
+      staleTime: 60_000,
+    });
+
+    const cache = createDataCache({
+      fetcher: async (_loaderId, args) => {
+        fetchedArgs.push(args);
+        return { status: 200, data: { ok: true, key: (args as { key: string }).key } };
+      },
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <div>Home</div>,
+          };
+        }
+        if (pathname === '/computed/99') {
+          return {
+            id: 'computed',
+            pattern: '^/computed/:id$',
+            params: { id: '99' },
+            component: () => <div>Computed 99</div>,
+            loaders: [],
+            preloadLoaders: ({ params }) => [
+              { loader: computedLoader, args: { key: `prefix_${params.id}` } },
+              { loader: computedLoader, args: { key: `prefix_${params.id}` } },
+            ],
+          };
+        }
+        return null;
+      },
+    };
+
+    const { container, unmount } = render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot manifest={manifest} initialPath="/">
+          <Link to="/computed/99" prefetch="intent">
+            Computed 99
+          </Link>
+        </RouterRoot>
+      </DataCacheProvider>,
+    );
+
+    const anchor = container.querySelector('a');
+    expect(anchor).not.toBeNull();
+    if (anchor) {
+      fireEvent.mouseEnter(anchor);
+    }
+
+    await vi.waitFor(() => {
+      expect(fetchedArgs).toEqual([{ key: 'prefix_99' }]);
+    });
+    expect(cache.getData(computedLoader, { key: 'prefix_99' })).toEqual({
+      ok: true,
+      key: 'prefix_99',
+    });
+    unmount();
+  });
 });
