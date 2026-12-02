@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "reknew": ["./src/index.ts"],
+      "reknew/server": ["./src/server/index.ts"],
+      "reknew/vite": ["./src/compiler/index.ts"],
+      "reknew/types": ["./src/types.ts"],
+      "reknew/*": ["./src/*"]
+    },
+    "types": ["node"]
+  },
+  "include": ["src", "tsup.config.ts"]
+}
