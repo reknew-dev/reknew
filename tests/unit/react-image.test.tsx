@@ -35,7 +35,7 @@ describe('<Image> component', () => {
     expect(img?.getAttribute('width')).toBe('400');
     expect(img?.getAttribute('height')).toBe('300');
     expect(img?.getAttribute('srcset')).toBe(
-      '/images/hero.jpg?w=400&q=80 1x, /images/hero.jpg?w=800&q=80 2x',
+      '/_reknew/image?url=%2Fimages%2Fhero.jpg&w=400&q=80 1x, /_reknew/image?url=%2Fimages%2Fhero.jpg&w=800&q=80 2x',
     );
     expect(img?.getAttribute('sizes')).toBeNull();
     expect(img?.getAttribute('loading')).toBe('lazy');
@@ -51,7 +51,7 @@ describe('<Image> component', () => {
     expect(img).not.toBeNull();
     const srcset = img?.getAttribute('srcset');
     expect(srcset).toBe(
-      '/images/banner.jpg?w=384&q=80 384w, /images/banner.jpg?w=640&q=80 640w, /images/banner.jpg?w=750&q=80 750w, /images/banner.jpg?w=1080&q=80 1080w, /images/banner.jpg?w=1200&q=80 1200w, /images/banner.jpg?w=1920&q=80 1920w',
+      '/_reknew/image?url=%2Fimages%2Fbanner.jpg&w=384&q=80 384w, /_reknew/image?url=%2Fimages%2Fbanner.jpg&w=640&q=80 640w, /_reknew/image?url=%2Fimages%2Fbanner.jpg&w=750&q=80 750w, /_reknew/image?url=%2Fimages%2Fbanner.jpg&w=1080&q=80 1080w, /_reknew/image?url=%2Fimages%2Fbanner.jpg&w=1200&q=80 1200w, /_reknew/image?url=%2Fimages%2Fbanner.jpg&w=1920&q=80 1920w',
     );
     expect(img?.getAttribute('sizes')).toBe('(max-width: 768px) 100vw, 50vw');
   });
@@ -86,7 +86,8 @@ describe('<Image> component', () => {
 
     expect(reactDom.preload).toHaveBeenCalledWith('/images/lcp.jpg', {
       as: 'image',
-      imageSrcSet: '/images/lcp.jpg?w=600&q=80 1x, /images/lcp.jpg?w=1200&q=80 2x',
+      imageSrcSet:
+        '/_reknew/image?url=%2Fimages%2Flcp.jpg&w=600&q=80 1x, /_reknew/image?url=%2Fimages%2Flcp.jpg&w=1200&q=80 2x',
       imageSizes: undefined,
       fetchPriority: 'high',
     });
@@ -259,7 +260,9 @@ describe('<Image> component', () => {
     const img = container.querySelector('img');
     expect(img).not.toBeNull();
     expect(img?.style.backgroundImage).toBe('');
-    expect(img?.getAttribute('srcset')).toContain('/images/hero.jpg?w=640&q=80#hero-anchor 1x');
+    expect(img?.getAttribute('srcset')).toContain(
+      '/_reknew/image?url=%2Fimages%2Fhero.jpg&w=640&q=80#hero-anchor 1x',
+    );
 
     unmount();
     expect(refCleanup).toHaveBeenCalledTimes(1);
@@ -306,7 +309,7 @@ describe('<Image> component', () => {
 
     const img = container.querySelector('img');
     expect(img?.getAttribute('srcset')).toBe(
-      '/images/gallery.jpg?w=400&q=80&fit=cover 1x, /images/gallery.jpg?w=800&q=80&fit=cover 2x',
+      '/_reknew/image?url=%2Fimages%2Fgallery.jpg%3Fw%3D1200%26q%3D50%26fit%3Dcover&w=400&q=80 1x, /_reknew/image?url=%2Fimages%2Fgallery.jpg%3Fw%3D1200%26q%3D50%26fit%3Dcover&w=800&q=80 2x',
     );
   });
 
@@ -315,6 +318,26 @@ describe('<Image> component', () => {
 
     const { container } = render(<Image src="/a.jpg" alt="a" sizes="100vw" />);
     const img = container.querySelector('img');
-    expect(img?.getAttribute('srcset')).toBe('/a.jpg?w=320&q=80 320w, /a.jpg?w=640&q=80 640w');
+    expect(img?.getAttribute('srcset')).toBe(
+      '/_reknew/image?url=%2Fa.jpg&w=320&q=80 320w, /_reknew/image?url=%2Fa.jpg&w=640&q=80 640w',
+    );
+  });
+
+  it('reuses prior /_reknew/image?url=... resource entries when placeholder="reuse" renders full-size src', () => {
+    const mockEntries: Partial<PerformanceResourceTiming>[] = [
+      {
+        name: `${window.location.origin}/_reknew/image?url=%2Fimages%2Fcover.jpg&w=384&q=80`,
+        initiatorType: 'img',
+      },
+    ];
+    vi.spyOn(window.performance, 'getEntriesByType').mockReturnValue(
+      mockEntries as PerformanceEntryList,
+    );
+
+    const { container } = render(<Image src="/images/cover.jpg" alt="Cover" placeholder="reuse" />);
+    const img = container.querySelector('img');
+    expect(img?.style.backgroundImage).toContain(
+      '/_reknew/image?url=%2Fimages%2Fcover.jpg&w=384&q=80',
+    );
   });
 });

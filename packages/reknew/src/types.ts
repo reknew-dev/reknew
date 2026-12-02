@@ -83,6 +83,8 @@ export interface ReknewConfig {
   images?: {
     breakpoints?: number[];
     loader?: 'built-in' | ((params: { src: string; width: number; quality: number }) => string);
+    /** Allowed remote hostnames for built-in external image optimization. */
+    remoteDomains?: string[];
   };
 }
 
