@@ -2061,7 +2061,7 @@ export default async function middleware(_req, { next }) {
         const ctx = getRequestContext();
         return {
           sessionUser: ctx?.getSessionUser() ?? null,
-          tenant: ctx?.get('tenant') ?? null,
+          tenant: ctx?.get?.('tenant') ?? null,
           requestId: ctx?.requestId ?? null,
         };
       },
@@ -2075,7 +2075,7 @@ export default async function middleware(_req, { next }) {
         const ctx = getRequestContext();
         return {
           sessionUser: ctx?.getSessionUser() ?? null,
-          tenant: ctx?.get('tenant') ?? null,
+          tenant: ctx?.get?.('tenant') ?? null,
           requestId: ctx?.requestId ?? null,
         };
       },
@@ -2421,7 +2421,7 @@ export default function Home() { pageLoader.read({}); return 'home'; }`,
       expect(getSessionUserSpy).toHaveBeenCalledTimes(2);
       const cacheMatch = ssrMock
         .text()
-        .match(/<script id="__REKNEW_CACHE__" type="application\/json">([\s\S]*?)<\/script>/);
+        .match(/<script[^>]*id="__REKNEW_CACHE__"[^>]*>([\s\S]*?)<\/script>/);
       const ssrCacheJson = JSON.parse(cacheMatch?.[1] ?? '{}') as { userScope?: string };
       expect(ssrCacheJson.userScope).toBe(batchJson.userScope);
     } finally {
