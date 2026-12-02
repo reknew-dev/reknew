@@ -680,4 +680,42 @@ export default function DocsPage() {
     expect(route?.hoistedLoaders[0]?.argsSource).toBe('params');
     expect(route?.hoistedLoaders[0]?.paramKeyMap).toEqual({ postId: 'postId' });
   });
+
+  it('isolates symbolic bindings per function scope so sibling functions do not leak local bindings', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'posts', '[postId]'), { recursive: true });
+    mkdirSync(join(srcDir, 'entities'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'entities', 'loaders.server.ts'),
+      [
+        "import { serverLoader } from 'reknew';",
+        "export const articleLoader = serverLoader(async () => ({ title: 'a' }), { id: 'article_loader', scope: 'public' });",
+        "export const otherLoader = serverLoader(async () => ({ title: 'b' }), { id: 'other_loader', scope: 'public' });",
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'posts', '[postId]', 'page.tsx'),
+      [
+        "import { articleLoader, otherLoader } from '../../../src/entities/loaders.server';",
+        'export default function ComponentA({ params }: { params: { postId: string } }) {',
+        '  const id = params.postId;',
+        '  const article = articleLoader.read({ postId: id });',
+        '  return <article>{article.title}</article>;',
+        '}',
+        'export function ComponentB({ id }: { id: string }) {',
+        '  const other = otherLoader.read({ id });',
+        '  return <div>{other.title}</div>;',
+        '}',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const route = manifest.routes.find((r) => r.path === '/posts/:postId');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders).toHaveLength(1);
+    expect(route?.hoistedLoaders[0]?.loaderName).toBe('articleLoader');
+  });
 });
