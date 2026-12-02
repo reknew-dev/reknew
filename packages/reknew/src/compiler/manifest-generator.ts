@@ -1307,6 +1307,7 @@ export interface RouteManifest {
   version: 1;
   routes: ManifestRouteEntry[];
   apiRoutes?: ManifestApiRouteEntry[];
+  middlewareFile?: string;
   rootLayoutFile?: string;
   rootNotFoundFile?: string;
   rootErrorFile?: string;
@@ -1543,6 +1544,7 @@ export function generateRouteManifest(
     });
   }
 
+  const middlewareRaw = existsSync(appDir) ? findMatchingFile(appDir, 'middleware') : null;
   const rootLayoutRaw = existsSync(appDir) ? findMatchingFile(appDir, 'layout') : null;
   const rootNotFoundRaw = existsSync(appDir) ? findMatchingFile(appDir, 'not-found') : null;
   const rootErrorRaw = existsSync(appDir) ? findMatchingFile(appDir, 'error') : null;
@@ -1551,6 +1553,7 @@ export function generateRouteManifest(
     version: 1,
     routes: manifestRoutes,
     apiRoutes: manifestApiRoutes,
+    middlewareFile: middlewareRaw ? normalizeRelativePath(projectRoot, middlewareRaw) : undefined,
     rootLayoutFile: rootLayoutRaw ? normalizeRelativePath(projectRoot, rootLayoutRaw) : undefined,
     rootNotFoundFile: rootNotFoundRaw
       ? normalizeRelativePath(projectRoot, rootNotFoundRaw)

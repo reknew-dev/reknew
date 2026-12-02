@@ -29,6 +29,7 @@ import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from
 import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
+  getRequestContext,
   mergeContextResponseHeaders,
   type RequestContextData,
   runWithRequestContext,
@@ -403,6 +404,20 @@ async function resolvePublicLoaderEntry(
   });
 }
 
+async function resolveEffectiveSessionUser(
+  request: Request,
+  options: SsrHandlerOptions,
+): Promise<unknown> {
+  const existingCtx = getRequestContext();
+  if (existingCtx && existingCtx.currentScope !== 'public') {
+    const existingUser = existingCtx.getSessionUser();
+    if (existingUser !== undefined) {
+      return existingUser;
+    }
+  }
+  return options.getSessionUser ? await options.getSessionUser(request) : undefined;
+}
+
 async function renderNotFoundHtmlResponse(
   request: Request,
   options: SsrHandlerOptions,
@@ -451,7 +466,7 @@ async function renderNotFoundHtmlResponse(
       currentScope: 'private',
       cookies: options.getCookies ? options.getCookies(request) : {},
       headers: options.getHeaders ? options.getHeaders(request) : request.headers,
-      sessionUser: options.getSessionUser ? await options.getSessionUser(request) : undefined,
+      sessionUser: await resolveEffectiveSessionUser(request, options),
     });
   const resolvedNotFoundCache: Record<string, unknown> = {};
   const cache = createDataCache({
@@ -1108,9 +1123,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const shellDurationMs = performance.now() - ssrStartTime;
 
-      const sessionUser = options.getSessionUser
-        ? await options.getSessionUser(request)
-        : undefined;
+      const sessionUser = await resolveEffectiveSessionUser(request, options);
       const ssrUserScope = await deriveUserScope({
         request,
         resolveUserScope: options.resolveUserScope,
@@ -1295,7 +1308,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
   const nonce = generateCspNonce();
   const csp = createCspHeader(nonce, options.cspTemplate);
-  const sessionUser = options.getSessionUser ? await options.getSessionUser(request) : undefined;
+  const sessionUser = await resolveEffectiveSessionUser(request, options);
   const ssrUserScope = await deriveUserScope({
     request,
     resolveUserScope: options.resolveUserScope,

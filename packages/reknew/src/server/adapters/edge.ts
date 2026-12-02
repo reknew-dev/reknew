@@ -11,7 +11,12 @@ import { handleRpcRequest } from '../handlers/rpc-dispatcher';
 import { handleSsr } from '../handlers/ssr-handler';
 import { getAllServerActions, getAllServerLoaders } from '../loader-action';
 import { createServerMemoryCache, type ServerMemoryCache } from '../memory-cache';
-import type { RequestContextOptions } from '../request-context';
+import { matchesMiddlewarePattern, runMiddleware } from '../middleware';
+import {
+  createRequestContext,
+  getRequestContext,
+  type RequestContextOptions,
+} from '../request-context';
 import { deriveUserScope } from '../user-scope';
 
 /** Single chunk entry from Vite's production `manifest.json`. */
@@ -200,97 +205,122 @@ export function createRequestHandler(
     options.getCookies ?? ((req: Request) => parseCookies(req.headers.get('cookie')));
   const getHeaders = options.getHeaders ?? ((req: Request) => req.headers);
 
-  return async (request: Request): Promise<Response> => {
-    try {
-      const loaders = mergeRegistries(
-        options.loaders,
-        getAllServerLoaders() as Map<string, AnyServerLoader>,
-      );
-      const actions = mergeRegistries(
-        options.actions,
-        getAllServerActions() as Map<string, AnyServerAction>,
-      );
+  const dispatchInner = async (request: Request): Promise<Response> => {
+    const loaders = mergeRegistries(
+      options.loaders,
+      getAllServerLoaders() as Map<string, AnyServerLoader>,
+    );
+    const actions = mergeRegistries(
+      options.actions,
+      getAllServerActions() as Map<string, AnyServerAction>,
+    );
 
-      const url = new URL(request.url);
-      const isRpcPath =
-        url.pathname.startsWith('/_reknew/loader/') ||
-        url.pathname === '/_reknew/private-batch' ||
-        url.pathname.startsWith('/_reknew/action/');
+    const url = new URL(request.url);
+    const isRpcPath =
+      url.pathname.startsWith('/_reknew/loader/') ||
+      url.pathname === '/_reknew/private-batch' ||
+      url.pathname.startsWith('/_reknew/action/');
 
-      if (isRpcPath) {
-        const isPublicLoaderPath = url.pathname.startsWith('/_reknew/loader/');
-        const cookies = isPublicLoaderPath ? {} : getCookies(request);
-        const headers = getHeaders(request);
-        const sessionUser =
-          !isPublicLoaderPath && options.getSessionUser
+    if (isRpcPath) {
+      const isPublicLoaderPath = url.pathname.startsWith('/_reknew/loader/');
+      const cookies = isPublicLoaderPath ? {} : getCookies(request);
+      const headers = getHeaders(request);
+      const activeUser = !isPublicLoaderPath ? getRequestContext()?.getSessionUser() : undefined;
+      const sessionUser = !isPublicLoaderPath
+        ? activeUser !== undefined
+          ? activeUser
+          : options.getSessionUser
             ? await options.getSessionUser(request)
-            : undefined;
-        const userScope = isPublicLoaderPath
-          ? undefined
-          : await deriveUserScope({
-              request,
-              resolveUserScope: options.resolveUserScope,
-              sessionUser,
-              userScopeSecret: options.secrets?.[0],
-            });
-        const contextInit: RequestContextOptions = {
-          cookies,
-          headers,
-          sessionUser,
-        };
+            : undefined
+        : undefined;
+      const userScope = isPublicLoaderPath
+        ? undefined
+        : await deriveUserScope({
+            request,
+            resolveUserScope: options.resolveUserScope,
+            sessionUser,
+            userScopeSecret: options.secrets?.[0],
+          });
+      const contextInit: RequestContextOptions = {
+        cookies,
+        headers,
+        sessionUser,
+      };
 
-        const rpcResponse = await handleRpcRequest(request, {
-          loaders,
-          actions,
-          buildId: options.buildId,
-          userScope,
-          memoryCache: effectiveMemoryCache,
-          contextInit,
-          secrets: options.secrets,
-          preventCrossSite: options.preventCrossSite,
-          requireReknewRequest: options.requireReknewRequest,
-          maxBodyBytes: options.maxBodyBytes,
-          resolvePostActionContext: options.resolvePostActionContext,
-          debug: options.debug,
-          onLog: options.onLog,
-        });
-
-        if (rpcResponse) {
-          return rpcResponse;
-        }
-      }
-
-      const apiResponse = await handleApiRoute(request, {
-        manifest: options.manifest,
-        getCookies,
-        getHeaders,
-        getSessionUser: options.getSessionUser,
-      });
-      if (apiResponse) {
-        return apiResponse;
-      }
-
-      return await handleSsr(request, {
-        manifest: options.manifest,
-        bootstrapModules,
-        stylesheets,
+      const rpcResponse = await handleRpcRequest(request, {
+        loaders,
+        actions,
         buildId: options.buildId,
-        lang: options.lang,
-        rootId: options.rootId,
-        cspTemplate: options.cspTemplate,
-        getCookies,
-        getHeaders,
-        getSessionUser: options.getSessionUser,
-        resolveUserScope: options.resolveUserScope,
-        userScopeSecret: options.secrets?.[0],
-        serverMemoryCache: effectiveMemoryCache,
-        shellCache: options.shellCache,
-        shellTimeoutMs: options.shellTimeoutMs,
-        cacheQueryAllowlist: options.cacheQueryAllowlist,
-        cacheQueryIgnore: options.cacheQueryIgnore,
+        userScope,
+        memoryCache: effectiveMemoryCache,
+        contextInit,
+        secrets: options.secrets,
+        preventCrossSite: options.preventCrossSite,
+        requireReknewRequest: options.requireReknewRequest,
+        maxBodyBytes: options.maxBodyBytes,
+        resolvePostActionContext: options.resolvePostActionContext,
         debug: options.debug,
         onLog: options.onLog,
       });
+
+      if (rpcResponse) {
+        return rpcResponse;
+      }
+    }
+
+    const apiResponse = await handleApiRoute(request, {
+      manifest: options.manifest,
+      getCookies,
+      getHeaders,
+      getSessionUser: options.getSessionUser,
+    });
+    if (apiResponse) {
+      return apiResponse;
+    }
+
+    return await handleSsr(request, {
+      manifest: options.manifest,
+      bootstrapModules,
+      stylesheets,
+      buildId: options.buildId,
+      lang: options.lang,
+      rootId: options.rootId,
+      cspTemplate: options.cspTemplate,
+      getCookies,
+      getHeaders,
+      getSessionUser: options.getSessionUser,
+      resolveUserScope: options.resolveUserScope,
+      userScopeSecret: options.secrets?.[0],
+      serverMemoryCache: effectiveMemoryCache,
+      shellCache: options.shellCache,
+      shellTimeoutMs: options.shellTimeoutMs,
+      cacheQueryAllowlist: options.cacheQueryAllowlist,
+      cacheQueryIgnore: options.cacheQueryIgnore,
+      debug: options.debug,
+      onLog: options.onLog,
+    });
+  };
+
+  return async (request: Request): Promise<Response> => {
+    try {
+      const mwDef = options.manifest.middleware;
+      if (mwDef) {
+        const url = new URL(request.url);
+        if (matchesMiddlewarePattern(url.pathname, mwDef.config?.matcher)) {
+          const initialSessionUser = options.getSessionUser
+            ? await options.getSessionUser(request)
+            : undefined;
+          const mwCtx = createRequestContext({
+            currentScope: 'private',
+            cookies: getCookies(request),
+            headers: getHeaders(request),
+            sessionUser: initialSessionUser,
+          });
+          return await runMiddleware(request, mwDef, mwCtx, () => dispatchInner(request));
+        }
+      }
+
+      return await dispatchInner(request);
     } catch {
       return new Response('Internal Server Error', {
         status: 500,
