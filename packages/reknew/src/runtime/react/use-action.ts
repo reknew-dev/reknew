@@ -36,16 +36,31 @@ async function defaultBrowserActionExecutor<TArgs, TResult>(
   const url = `/_reknew/action/${encodeURIComponent(actionId)}`;
   const buildId = getClientBuildId();
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
     'X-Reknew-Request': '1',
   };
   if (buildId) {
     headers['X-Build-Id'] = buildId;
   }
+
+  let body: BodyInit;
+  if (typeof FormData !== 'undefined' && payload.args instanceof FormData) {
+    const formBody = new FormData();
+    payload.args.forEach((value, key) => {
+      formBody.append(key, value);
+    });
+    if (payload.activeLoaders.length > 0) {
+      formBody.append('__reknew_activeLoaders__', JSON.stringify(payload.activeLoaders));
+    }
+    body = formBody;
+  } else {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(payload);
+  }
+
   const response = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body,
   });
   checkReloadRequiredHeader(response.headers);
 

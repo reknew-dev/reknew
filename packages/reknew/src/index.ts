@@ -21,6 +21,7 @@ export {
   DataCacheContext,
   type DataCacheContextValue,
 } from './runtime/react/context';
+export { Form, type FormProps } from './runtime/react/form';
 export {
   createHead,
   escapeHtml,
