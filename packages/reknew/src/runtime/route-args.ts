@@ -1,3 +1,5 @@
+import type { MatchedRoute, RoutePreloadItem } from '../types';
+
 /**
  * Resolves hoisted loader arguments using compiler-inferred argument mapping metadata.
  */
@@ -45,4 +47,28 @@ export function resolveLoaderArgs(
     return l.literalArgs ? { ...l.literalArgs, ...raw } : raw;
   }
   return params;
+}
+
+/**
+ * Safely evaluates a matched route's optional `preloadLoaders` hook and returns normalized entries.
+ */
+export function evalMatchedPreloadEntries(
+  matched: MatchedRoute | null,
+  searchParams: URLSearchParams,
+): RoutePreloadItem[] {
+  if (!matched || typeof matched.preloadLoaders !== 'function') {
+    return [];
+  }
+  try {
+    const preloaded = matched.preloadLoaders({
+      params: matched.params,
+      searchParams,
+    });
+    if (!Array.isArray(preloaded)) {
+      return [];
+    }
+    return preloaded.filter((item): item is RoutePreloadItem => Boolean(item?.loader?.id));
+  } catch {
+    return [];
+  }
 }
