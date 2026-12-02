@@ -9,6 +9,45 @@ import { configureImages, getImageConfig } from '../../packages/reknew/src/runti
 import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 import { allowExpectedError } from '../setup-integrity-gate';
 
+const devApiItemsRouteMod = {
+  GET: async (
+    _req: Request,
+    ctx: { params: Record<string, string>; searchParams: URLSearchParams },
+  ) => Response.json({ id: ctx.params.id, mode: ctx.searchParams.get('mode') }),
+  POST: async (req: Request, ctx: { params: Record<string, string> }) => {
+    const body = await req.json();
+    return Response.json({ created: true, id: ctx.params.id, body }, { status: 201 });
+  },
+};
+
+function createMockMiddlewareResponse() {
+  const headers = new Map<string, string>();
+  const chunks: Buffer[] = [];
+  let finished = false;
+  const res = {
+    statusCode: 200,
+    statusMessage: 'OK',
+    setHeader: (k: string, v: unknown) => {
+      headers.set(k.toLowerCase(), Array.isArray(v) ? v.join(', ') : String(v));
+    },
+    write: (chunk: unknown) => {
+      chunks.push(chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk)));
+    },
+    end: (chunk?: unknown) => {
+      if (chunk) {
+        chunks.push(chunk instanceof Uint8Array ? Buffer.from(chunk) : Buffer.from(String(chunk)));
+      }
+      finished = true;
+    },
+  };
+  return {
+    res,
+    headers,
+    isFinished: () => finished,
+    text: () => Buffer.concat(chunks).toString('utf8'),
+  };
+}
+
 describe('Vite Plugin integration (reknew)', () => {
   it('returns a Vite plugin object with pre enforcement and hooks', () => {
     const plugin = reknew();
@@ -1676,6 +1715,126 @@ export default function Page() {
       const html = chunks404.join('');
       expect(html).toContain('/@vite/client');
       expect(html).toContain('nonce="dev404nonce"');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('dispatches matched app/api/items/[id]/route.ts in Vite dev server middleware for GET, POST, and 405', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-api-route-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app', 'api', 'items', '[id]'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      'export default function Home() { return "home"; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'api', 'items', '[id]', 'route.ts'),
+      'export const GET = () => new Response("stub"); export const POST = () => new Response("stub");',
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: {
+            url?: string;
+            method?: string;
+            headers: Record<string, string>;
+            [Symbol.asyncIterator]?: () => AsyncIterator<Buffer>;
+          },
+          res: ReturnType<typeof createMockMiddlewareResponse>['res'],
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            const serverMod = await import('../../packages/reknew/src/server');
+            return {
+              handleRpcRequest: serverMod.handleRpcRequest,
+              handleApiRoute: serverMod.handleApiRoute,
+              getAllServerLoaders: () => new Map(),
+              getAllServerActions: () => new Map(),
+              handleSsr: serverMod.handleSsr,
+            };
+          }
+          if (id.endsWith('app/api/items/[id]/route.ts')) {
+            return devApiItemsRouteMod;
+          }
+          return { default: () => 'home' };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const getMock = createMockMiddlewareResponse();
+      let getNextCalled = false;
+      await middleware?.(
+        {
+          url: '/api/items/42?mode=edit',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'application/json' },
+        },
+        getMock.res,
+        () => {
+          getNextCalled = true;
+        },
+      );
+      expect(getNextCalled).toBe(false);
+      expect(getMock.res.statusCode).toBe(200);
+      expect(JSON.parse(getMock.text())).toEqual({ id: '42', mode: 'edit' });
+
+      const postMock = createMockMiddlewareResponse();
+      const postBody = Buffer.from(JSON.stringify({ title: 'item-42' }), 'utf8');
+      await middleware?.(
+        {
+          url: '/api/items/42',
+          method: 'POST',
+          headers: {
+            host: 'localhost:5173',
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          async *[Symbol.asyncIterator]() {
+            yield postBody;
+          },
+        },
+        postMock.res,
+        () => {},
+      );
+      expect(postMock.res.statusCode).toBe(201);
+      expect(JSON.parse(postMock.text())).toEqual({
+        created: true,
+        id: '42',
+        body: { title: 'item-42' },
+      });
+
+      const delMock = createMockMiddlewareResponse();
+      let delNextErr: unknown;
+      await middleware?.(
+        {
+          url: '/api/items/42',
+          method: 'DELETE',
+          headers: { host: 'localhost:5173', accept: '*/*' },
+          async *[Symbol.asyncIterator]() {},
+        },
+        delMock.res,
+        (err) => {
+          delNextErr = err;
+        },
+      );
+      expect(delNextErr).toBeUndefined();
+      expect(delMock.res.statusCode).toBe(405);
+      expect(delMock.headers.get('allow')).toBe('GET, HEAD, POST, OPTIONS');
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
