@@ -53,9 +53,11 @@ export {
   type RouterContextValue,
   RouterRoot,
   type RouterRootProps,
+  type SearchParamsUpdater,
   setReloadRequired,
   useParams,
   useRouter,
+  useSearchParams,
 } from './runtime/react/router';
 export { __createActionProxy, useAction } from './runtime/react/use-action';
 export { useCache } from './runtime/react/use-cache';

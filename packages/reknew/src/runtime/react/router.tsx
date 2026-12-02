@@ -31,6 +31,7 @@ import type {
   ReknewRouteMap,
   RouteManifest,
   RoutePreloadFunction,
+  Schema,
 } from '../../types';
 import { parseCacheKey } from '../cache/canonical-json';
 import { resolveLoaderArgs } from '../route-args';
@@ -146,6 +147,101 @@ export function useParams<
   T extends keyof ReknewRouteMap | Record<string, string | undefined> = Record<string, string>,
 >(): T extends keyof ReknewRouteMap ? ReknewRouteMap[T] : T {
   return useContext(ParamsContext) as T extends keyof ReknewRouteMap ? ReknewRouteMap[T] : T;
+}
+
+/** Updater accepted by `setSearchParams` in schema-validated mode. */
+export type SearchParamsUpdater<T> = Partial<T> | ((prev: T) => Partial<T>);
+
+type RawSearchParamsRecord = Record<string, string | number | boolean | null | undefined>;
+
+type RawSearchParamsUpdater =
+  | URLSearchParams
+  | RawSearchParamsRecord
+  | ((prev: URLSearchParams) => URLSearchParams | RawSearchParamsRecord);
+
+function applySearchParamsRecord(next: URLSearchParams, record: Record<string, unknown>): void {
+  for (const [k, v] of Object.entries(record)) {
+    if (v === undefined || v === null || v === '') {
+      next.delete(k);
+    } else {
+      next.set(k, String(v));
+    }
+  }
+}
+
+/**
+ * Reads and validates active query parameters using the provided schema and returns `[params, setSearchParams]`.
+ */
+export function useSearchParams<TOutput extends Record<string, unknown>, TInput = TOutput>(
+  schema: Schema<TOutput, TInput>,
+): [TOutput, (updater: SearchParamsUpdater<TOutput>, options?: { replace?: boolean }) => void];
+/**
+ * Reads active query parameters as `URLSearchParams` and returns `[searchParams, setSearchParams]`.
+ */
+export function useSearchParams(): [
+  URLSearchParams,
+  (updater: RawSearchParamsUpdater, options?: { replace?: boolean }) => void,
+];
+export function useSearchParams<TOutput extends Record<string, unknown>, TInput = TOutput>(
+  schema?: Schema<TOutput, TInput>,
+): [
+  TOutput | URLSearchParams,
+  (
+    updater: SearchParamsUpdater<TOutput> | RawSearchParamsUpdater,
+    options?: { replace?: boolean },
+  ) => void,
+] {
+  const { pathname, searchParams, navigate } = useRouter();
+  const searchKey = searchParams.toString();
+
+  const parsedValue = useMemo(() => {
+    const current = new URLSearchParams(searchKey);
+    if (schema) {
+      return schema.parse(Object.fromEntries(current.entries()));
+    }
+    return current;
+  }, [schema, searchKey]);
+
+  const setSearchParams = useCallback(
+    (
+      updater: SearchParamsUpdater<TOutput> | RawSearchParamsUpdater,
+      options?: { replace?: boolean },
+    ) => {
+      const base = new URLSearchParams(searchKey);
+      let next: URLSearchParams;
+
+      if (schema) {
+        const prevParsed = parsedValue as TOutput;
+        const partial =
+          typeof updater === 'function'
+            ? (updater as (prev: TOutput) => Partial<TOutput>)(prevParsed)
+            : (updater as Partial<TOutput>);
+        next = new URLSearchParams(base);
+        if (partial && typeof partial === 'object') {
+          applySearchParamsRecord(next, partial as Record<string, unknown>);
+        }
+      } else {
+        const resolved =
+          typeof updater === 'function'
+            ? (updater as (prev: URLSearchParams) => URLSearchParams | RawSearchParamsRecord)(base)
+            : (updater as URLSearchParams | RawSearchParamsRecord);
+        if (resolved instanceof URLSearchParams) {
+          next = new URLSearchParams(resolved);
+        } else {
+          next = new URLSearchParams(base);
+          if (resolved && typeof resolved === 'object') {
+            applySearchParamsRecord(next, resolved as Record<string, unknown>);
+          }
+        }
+      }
+
+      const qs = next.toString();
+      navigate(qs ? `${pathname}?${qs}` : pathname, { replace: options?.replace });
+    },
+    [schema, searchKey, parsedValue, navigate, pathname],
+  );
+
+  return [parsedValue, setSearchParams];
 }
 
 function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
