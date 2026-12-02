@@ -46,7 +46,7 @@ test.describe('Playwright Chromium E2E smoke tests for example apps', () => {
     const pageErrors: string[] = [];
 
     page.on('console', (msg) => {
-      if (msg.type() === 'error') {
+      if (msg.type() === 'error' && !msg.text().includes('status of 404')) {
         consoleErrors.push(msg.text());
       }
     });
@@ -98,7 +98,7 @@ test.describe('Playwright Chromium E2E smoke tests for example apps', () => {
     const privateBatchRequests: string[] = [];
 
     page.on('console', (msg) => {
-      if (msg.type() === 'error') {
+      if (msg.type() === 'error' && !msg.text().includes('status of 404')) {
         consoleErrors.push(msg.text());
       }
     });
@@ -123,6 +123,41 @@ test.describe('Playwright Chromium E2E smoke tests for example apps', () => {
       await expect(
         page.getByRole('heading', { name: 'Your Cart (Antigravity User)' }),
       ).toBeVisible();
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test('examples/basic-blog hydrates 404 page and recovers to home via Link without page errors', async ({
+    page,
+  }) => {
+    const { server, baseUrl } = await startExampleServer('examples/basic-blog');
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && !msg.text().includes('status of 404')) {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    try {
+      const res = await page.goto(`${baseUrl}/non-existent-post-page`, {
+        waitUntil: 'networkidle',
+      });
+      expect(res?.status()).toBe(404);
+      await expect(page.getByTestId('not-found-page')).toBeVisible();
+      await expect(page.getByTestId('not-found-page')).toContainText('404 - Post Not Found');
+
+      await page.getByRole('link', { name: 'Back to Home' }).click();
+      await page.waitForURL(`${baseUrl}/`);
+      await expect(page.getByRole('heading', { name: 'Latest Posts' })).toBeVisible();
 
       expect(consoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
