@@ -94,6 +94,16 @@ const REKNEW_CONFIG_FILES = [
   'reknew.config.js',
 ];
 
+function findReknewConfigFile(projectRoot: string): string | null {
+  for (const filename of REKNEW_CONFIG_FILES) {
+    const fullPath = resolve(projectRoot, filename);
+    if (existsSync(fullPath)) {
+      return fullPath;
+    }
+  }
+  return null;
+}
+
 async function loadReknewConfigFile(
   projectRoot: string,
   command: 'serve' | 'build',
@@ -768,6 +778,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           '\0virtual:reknew/routes',
           '\0virtual:reknew/manifest',
           '\0virtual:reknew/server-manifest',
+          '\0virtual:reknew/server-entry',
         ]) {
           const mod = server.moduleGraph?.getModuleById?.(virtualId);
           if (mod) {
@@ -1282,6 +1293,17 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         }
         return '\0virtual:reknew/server-manifest';
       }
+      if (
+        source === 'virtual:reknew/server-entry' ||
+        source.endsWith('/virtual:reknew/server-entry')
+      ) {
+        if (!resolveOptions?.ssr) {
+          throw new Error(
+            `[reknew] "virtual:reknew/server-entry" is a server-only virtual module and cannot be imported in client code (imported by ${importer ?? 'unknown'}).`,
+          );
+        }
+        return '\0virtual:reknew/server-entry';
+      }
       const isSsr = resolveOptions?.ssr ?? false;
       if (!isSsr && importer) {
         assertClientBoundary(source, importer, {
@@ -1444,7 +1466,7 @@ bootstrap();
     notFound: ${notFoundMod}?.default,
     head: resolveHead(${pageMod}, [${layoutMods.join(', ')}]),
     loaders: [${loaderRefs.join(', ')}].filter(Boolean),
-    preloadLoaders: typeof ${pageMod}?.preload === 'function' ? ${pageMod}.preload : undefined,
+    preloadLoaders: resolvePreload(${pageMod}),
     chunks: ${JSON.stringify(route.chunks ?? [])},
     layoutChunks: ${JSON.stringify(route.layoutChunks ?? [])},
   }`);
@@ -1500,6 +1522,10 @@ function resolveHead(pageMod, layoutMods) {
   return null;
 }
 
+function resolvePreload(pageMod) {
+  return typeof pageMod?.preload === 'function' ? pageMod.preload : undefined;
+}
+
 const routes = [
 ${routeEntries.join(',\n')}
 ];
@@ -1539,6 +1565,7 @@ function match(pathname) {
         error: r.error,
         notFound: r.notFound,
         loaders: r.loaders,
+        preloadLoaders: r.preloadLoaders,
         chunks: r.chunks,
         layoutChunks: r.layoutChunks,
         head: r.head,
@@ -1599,6 +1626,20 @@ export default {
   getLoaders,
   getActions,
 };
+`;
+      }
+      if (id === '\0virtual:reknew/server-entry') {
+        const configFilePath = findReknewConfigFile(projectRoot);
+        if (configFilePath) {
+          const normalizedPath = configFilePath.replace(/\\/g, '/');
+          return `export { manifest, getLoaders, getActions } from 'virtual:reknew/server-manifest';
+import * as rawConfigMod from ${JSON.stringify(normalizedPath)};
+const candidateConfig = rawConfigMod && 'default' in rawConfigMod && rawConfigMod.default !== undefined ? rawConfigMod.default : rawConfigMod;
+export const config = typeof candidateConfig === 'function' ? candidateConfig({ command: 'serve', mode: 'production' }) : (candidateConfig ?? {});
+`;
+        }
+        return `export { manifest, getLoaders, getActions } from 'virtual:reknew/server-manifest';
+export const config = {};
 `;
       }
       if (id === '\0virtual:reknew/routes') {
@@ -1785,6 +1826,7 @@ function match(pathname) {
         error: r.error,
         notFound: r.notFound,
         loaders: r.loaders,
+        preloadLoaders: r.preloadLoaders,
         chunks: r.chunks,
         layoutChunks: r.layoutChunks,
         get head() {
