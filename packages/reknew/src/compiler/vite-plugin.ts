@@ -8,6 +8,7 @@ import { configureImages } from '../runtime/react/image';
 import {
   type AnyServerLoader,
   createDebugLogger,
+  createRequestContext,
   createServerMemoryCache,
   type DebugLoggerOptions,
   getAllServerActions,
@@ -15,11 +16,15 @@ import {
   handleApiRoute,
   handleRpcRequest,
   handleSsr,
+  matchesMiddlewarePattern,
+  runMiddleware,
 } from '../server';
 import { deriveUserScope } from '../server/user-scope';
 import type {
   AnyHeadDefinition,
   ApiRouteHandlers,
+  MiddlewareConfig,
+  MiddlewareFunction,
   ReknewConfig,
   ReknewDebugOptions,
   RouteManifest as RuntimeRouteManifest,
@@ -840,6 +845,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           : null;
         const effectiveHandleRpc = serverRuntime?.handleRpcRequest ?? handleRpcRequest;
         const effectiveHandleApiRoute = serverRuntime?.handleApiRoute ?? handleApiRoute;
+        const effectiveCreateRequestContext =
+          serverRuntime?.createRequestContext ?? createRequestContext;
+        const effectiveMatchesMiddlewarePattern =
+          serverRuntime?.matchesMiddlewarePattern ?? matchesMiddlewarePattern;
+        const effectiveRunMiddleware = serverRuntime?.runMiddleware ?? runMiddleware;
         const effectiveGetAllLoaders = serverRuntime?.getAllServerLoaders ?? getAllServerLoaders;
         const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
         const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
@@ -872,8 +882,19 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
         }
 
-        if (isReknewRoute) {
-          try {
+        let cachedWebReq: Request | null = null;
+        const getWebReq = async (): Promise<Request> => {
+          if (!cachedWebReq) {
+            cachedWebReq = await nodeRequestToWebRequest(req);
+          }
+          return cachedWebReq;
+        };
+
+        let isDevSsrHtmlStream = false;
+        let fellThroughToViteNext = false;
+
+        const dispatchDevInner = async (): Promise<Response | null> => {
+          if (isReknewRoute) {
             if (server.ssrLoadModule && currentManifest && !rpcRoutesLoaded) {
               for (const r of currentManifest.routes) {
                 if (r.pageFile) {
@@ -885,7 +906,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               }
               rpcRoutesLoaded = true;
             }
-            const webReq = await nodeRequestToWebRequest(req);
+            const webReq = await getWebReq();
             const rpcSessionUser = resolvedDev?.getSessionUser
               ? await resolvedDev.getSessionUser(webReq)
               : undefined;
@@ -912,22 +933,17 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               debug: extractDebugFlag(resolvedDebug),
             });
             if (rpcRes) {
-              await sendWebResponse(res, rpcRes);
-              return;
+              return rpcRes;
             }
-          } catch (err) {
-            return next(err);
           }
-        }
 
-        if (matchedApi) {
-          try {
+          if (matchedApi) {
             const apiMod = server.ssrLoadModule
               ? ((await server.ssrLoadModule(
                   resolve(projectRoot, matchedApi.route.routeFile),
                 )) as ApiRouteHandlers)
               : {};
-            const webReq = await nodeRequestToWebRequest(req);
+            const webReq = await getWebReq();
             const apiManifest: RuntimeRouteManifest = {
               routes: [],
               match: () => null,
@@ -944,19 +960,15 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               getSessionUser: resolvedDev?.getSessionUser,
             });
             if (apiRes) {
-              await sendWebResponse(res, apiRes);
-              return;
+              return apiRes;
             }
-          } catch (err) {
-            return next(err);
           }
-        }
 
-        if (!isHtml) {
-          return next();
-        }
+          if (!isHtml) {
+            fellThroughToViteNext = true;
+            return null;
+          }
 
-        try {
           const url = new URL(
             normalizeRequestUrlPath(req.url),
             `http://${req.headers.host || 'localhost'}`,
@@ -974,7 +986,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               .map((ext) => `app/not-found.${ext}`)
               .find((rel) => existsSync(resolve(projectRoot, rel)));
             if (!rootNotFoundRel) {
-              return next();
+              fellThroughToViteNext = true;
+              return null;
             }
             const rootNotFoundMod = server.ssrLoadModule
               ? await server.ssrLoadModule(resolve(projectRoot, rootNotFoundRel))
@@ -995,7 +1008,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               rootLayout: rootLayoutComponents[0],
               notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
             };
-            const webReq = await nodeRequestToWebRequest(req);
+            const webReq = await getWebReq();
             const nfResponse = await effectiveHandleSsr(webReq, {
               manifest: notFoundManifest as unknown as RuntimeRouteManifest,
               bootstrapModules: ['/@id/virtual:reknew/client-entry'],
@@ -1017,18 +1030,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               headers: nfHeaders,
             });
             const nfContentType = nfWith404.headers.get('content-type') ?? '';
-            if (req.method === 'HEAD' || !nfContentType.includes('text/html')) {
-              await sendWebResponse(res, nfWith404);
-              return;
+            if (req.method !== 'HEAD' && nfContentType.includes('text/html')) {
+              isDevSsrHtmlStream = true;
             }
-            const nfNonce = extractCspNonce(nfWith404.headers.get('content-security-policy'));
-            const nfDevHeadScripts = await extractDevHeadScripts(
-              server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
-              normalizeRequestUrlPath(req.url),
-              nfNonce,
-            );
-            await sendStreamingDevHtmlResponse(res, nfWith404, nfDevHeadScripts);
-            return;
+            return nfWith404;
           }
 
           const matchedEntry = matchResult.route;
@@ -1145,7 +1150,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             },
           };
 
-          const webReq = await nodeRequestToWebRequest(req);
+          const webReq = await getWebReq();
           const ssrResponse = await effectiveHandleSsr(webReq, {
             manifest: runtimeManifest as unknown as RuntimeRouteManifest,
             bootstrapModules: ['/@id/virtual:reknew/client-entry'],
@@ -1163,21 +1168,74 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
 
           const contentType = ssrResponse.headers.get('content-type') ?? '';
           if (
-            req.method === 'HEAD' ||
-            ssrResponse.status !== 200 ||
-            !contentType.includes('text/html')
+            req.method !== 'HEAD' &&
+            ssrResponse.status === 200 &&
+            contentType.includes('text/html')
           ) {
-            await sendWebResponse(res, ssrResponse);
+            isDevSsrHtmlStream = true;
+          }
+          return ssrResponse;
+        };
+
+        try {
+          let finalResponse: Response | null = null;
+          let fallbackSentinel: Response | null = null;
+
+          if (currentManifest?.middlewareFile && server.ssrLoadModule) {
+            const mwMod = (await server.ssrLoadModule(
+              resolve(projectRoot, currentManifest.middlewareFile),
+            )) as { default?: MiddlewareFunction; config?: MiddlewareConfig };
+            if (
+              typeof mwMod?.default === 'function' &&
+              effectiveMatchesMiddlewarePattern(reqPath, mwMod.config?.matcher)
+            ) {
+              const webReq = await getWebReq();
+              const initialSessionUser = resolvedDev?.getSessionUser
+                ? await resolvedDev.getSessionUser(webReq)
+                : undefined;
+              const mwCtx = effectiveCreateRequestContext({
+                currentScope: 'private',
+                cookies: parseCookieHeader(webReq.headers.get('cookie')),
+                headers: webReq.headers,
+                sessionUser: initialSessionUser,
+              });
+              finalResponse = await effectiveRunMiddleware(
+                webReq,
+                { handler: mwMod.default, config: mwMod.config },
+                mwCtx,
+                async () => {
+                  const innerRes = await dispatchDevInner();
+                  if (!innerRes) {
+                    fallbackSentinel = new Response(null, { status: 404 });
+                    return fallbackSentinel;
+                  }
+                  return innerRes;
+                },
+              );
+            } else {
+              finalResponse = await dispatchDevInner();
+            }
+          } else {
+            finalResponse = await dispatchDevInner();
+          }
+
+          if (!finalResponse || (fellThroughToViteNext && finalResponse === fallbackSentinel)) {
+            return next();
+          }
+
+          if (isDevSsrHtmlStream) {
+            const nonce = extractCspNonce(finalResponse.headers.get('content-security-policy'));
+            const devHeadScripts = await extractDevHeadScripts(
+              server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
+              normalizeRequestUrlPath(req.url),
+              nonce,
+            );
+            await sendStreamingDevHtmlResponse(res, finalResponse, devHeadScripts);
             return;
           }
 
-          const nonce = extractCspNonce(ssrResponse.headers.get('content-security-policy'));
-          const devHeadScripts = await extractDevHeadScripts(
-            server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
-            normalizeRequestUrlPath(req.url),
-            nonce,
-          );
-          await sendStreamingDevHtmlResponse(res, ssrResponse, devHeadScripts);
+          await sendWebResponse(res, finalResponse);
+          return;
         } catch (err) {
           if (server.ssrFixStacktrace && err instanceof Error) {
             server.ssrFixStacktrace(err);
@@ -1295,6 +1353,7 @@ bootstrap();
         const apiRoutes = currentManifest?.apiRoutes ?? [];
 
         const uniqueFiles = new Set<string>();
+        if (currentManifest?.middlewareFile) uniqueFiles.add(currentManifest.middlewareFile);
         if (currentManifest?.rootLayoutFile) uniqueFiles.add(currentManifest.rootLayoutFile);
         if (currentManifest?.rootNotFoundFile) uniqueFiles.add(currentManifest.rootNotFoundFile);
         if (currentManifest?.rootErrorFile) uniqueFiles.add(currentManifest.rootErrorFile);
@@ -1496,6 +1555,11 @@ export const manifest = {
   match,
   apiRoutes,
   matchApi,
+  middleware: ${
+    currentManifest?.middlewareFile
+      ? `${fileVarMap.get(currentManifest.middlewareFile) ?? 'undefined'}?.default ? { handler: ${fileVarMap.get(currentManifest.middlewareFile) ?? 'undefined'}.default, config: ${fileVarMap.get(currentManifest.middlewareFile) ?? 'undefined'}.config } : undefined`
+      : 'undefined'
+  },
   rootLayout: ${currentManifest?.rootLayoutFile ? `${fileVarMap.get(currentManifest.rootLayoutFile) ?? 'undefined'}?.default` : 'undefined'},
   notFound: ${currentManifest?.rootNotFoundFile ? `${fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined'}?.default` : 'undefined'},
   error: ${currentManifest?.rootErrorFile ? `${fileVarMap.get(currentManifest.rootErrorFile) ?? 'undefined'}?.default` : 'undefined'},
