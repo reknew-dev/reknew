@@ -1880,7 +1880,7 @@ describe('React runtime hooks & DataCacheProvider', () => {
 
   it('sends FormData without forcing Content-Type in default useAction executor', async () => {
     const cache = createDataCache();
-    const fetchMock = vi.fn(async () =>
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       Response.json({
         actionResult: { uploaded: true },
         updatedLoaders: {},

@@ -1,4 +1,4 @@
-import type { FormEventHandler, FormHTMLAttributes, ReactNode, Ref } from 'react';
+import type { ComponentProps, FormHTMLAttributes, ReactNode, Ref } from 'react';
 import type { ActionClientProxy, UseActionOptions } from '../../types';
 import { useAction } from './use-action';
 
@@ -32,7 +32,7 @@ export function Form<TResult = unknown>({
   const { execute } = useAction(action, { optimistic, onSuccess, onError });
   const actionUrl = `/_reknew/action/${encodeURIComponent(action.id)}`;
 
-  const handleSubmit: FormEventHandler<HTMLFormElement> = (event) => {
+  const handleSubmit: NonNullable<ComponentProps<'form'>['onSubmit']> = (event) => {
     onSubmit?.(event);
     if (event.defaultPrevented) {
       return;
