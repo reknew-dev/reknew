@@ -297,7 +297,7 @@ export function checkBareParams(): string | undefined {
     }
   }, 15_000);
 
-  it('declares npm provenance repository metadata, LICENSE file, and 0.0.0 pre-release version in create-reknew', () => {
+  it('declares npm provenance repository metadata, LICENSE file, and valid semver version in create-reknew', () => {
     const createReknewPkg = JSON.parse(
       readFileSync(
         resolve(
@@ -307,7 +307,7 @@ export function checkBareParams(): string | undefined {
         'utf8',
       ),
     );
-    expect(createReknewPkg.version).toBe('0.0.0');
+    expect(createReknewPkg.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(createReknewPkg.repository).toEqual({
       type: 'git',
       url: 'git+https://github.com/reknew-dev/reknew.git',

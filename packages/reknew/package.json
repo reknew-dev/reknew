@@ -1,6 +1,6 @@
 {
   "name": "reknew",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Render what's new, reuse what you knew.",
   "license": "MIT",
   "type": "module",
