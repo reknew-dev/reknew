@@ -1,0 +1,23 @@
+{
+  "name": "create-reknew",
+  "version": "0.1.0",
+  "description": "Create a new Reknew application",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "create-reknew": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup"
+  },
+  "devDependencies": {
+    "tsup": "^8.5.1"
+  }
+}
