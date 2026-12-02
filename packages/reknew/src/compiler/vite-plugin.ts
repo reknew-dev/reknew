@@ -1632,14 +1632,18 @@ export default {
         const configFilePath = findReknewConfigFile(projectRoot);
         if (configFilePath) {
           const normalizedPath = configFilePath.replace(/\\/g, '/');
-          return `export { manifest, getLoaders, getActions } from 'virtual:reknew/server-manifest';
+          return `import { manifest, getLoaders, getActions } from 'virtual:reknew/server-manifest';
 import * as rawConfigMod from ${JSON.stringify(normalizedPath)};
 const candidateConfig = rawConfigMod && 'default' in rawConfigMod && rawConfigMod.default !== undefined ? rawConfigMod.default : rawConfigMod;
-export const config = typeof candidateConfig === 'function' ? candidateConfig({ command: 'serve', mode: 'production' }) : (candidateConfig ?? {});
+export const config = typeof candidateConfig === 'function' ? await candidateConfig({ command: 'serve', mode: 'production' }) : (candidateConfig ?? {});
+export { manifest, getLoaders, getActions };
+export default { manifest, getLoaders, getActions, config };
 `;
         }
-        return `export { manifest, getLoaders, getActions } from 'virtual:reknew/server-manifest';
+        return `import { manifest, getLoaders, getActions } from 'virtual:reknew/server-manifest';
 export const config = {};
+export { manifest, getLoaders, getActions };
+export default { manifest, getLoaders, getActions, config };
 `;
       }
       if (id === '\0virtual:reknew/routes') {
