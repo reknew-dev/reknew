@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getRequestContext, handleApiRoute } from '../../packages/reknew/src/server';
-import type { RouteManifest } from '../../packages/reknew/src/types';
+import type { MatchedApiRoute, RouteManifest } from '../../packages/reknew/src/types';
 
 const sessionPostHandler = () => {
   getRequestContext()?.setCookie?.('api_sid', 'v1', { httpOnly: true });
@@ -35,7 +35,7 @@ function createApiTestManifest(): RouteManifest {
         },
       },
     ],
-    matchApi: (pathname) => {
+    matchApi: (pathname): MatchedApiRoute | null => {
       if (pathname === '/api/posts/42') {
         return {
           id: 'api-post-by-id',
