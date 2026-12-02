@@ -1,11 +1,13 @@
 import type {
   DebugLogEvent,
+  ReknewConfig,
   ReknewDebugOptions,
   RouteManifest,
   SsrShellCacheMode,
 } from '../../types';
 import type { ActionHandlerOptions, AnyServerAction } from '../handlers/action-handler';
 import { handleApiRoute } from '../handlers/api-handler';
+import { handleImageRequest, type ImageHandlerOptions } from '../handlers/image-handler';
 import type { AnyServerLoader } from '../handlers/public-loader';
 import { handleRpcRequest } from '../handlers/rpc-dispatcher';
 import { handleSsr } from '../handlers/ssr-handler';
@@ -85,6 +87,11 @@ export interface ReknewServerOptions {
   debug?: boolean | ReknewDebugOptions;
   /** Callback invoked with structured debug log events. */
   onLog?: (event: DebugLogEvent) => void;
+  /** Configuration and hooks for the built-in `/_reknew/image` optimization endpoint. */
+  images?: ReknewConfig['images'] & {
+    loadLocalAsset?: ImageHandlerOptions['loadLocalAsset'];
+    transformImage?: ImageHandlerOptions['transformImage'];
+  };
 }
 
 function normalizeAssetUrl(assetPath: string, basePath: string): string {
@@ -216,6 +223,15 @@ export function createRequestHandler(
     );
 
     const url = new URL(request.url);
+    if (url.pathname === '/_reknew/image') {
+      return await handleImageRequest(request, {
+        allowedWidths: options.images?.breakpoints,
+        remoteDomains: options.images?.remoteDomains,
+        loadLocalAsset: options.images?.loadLocalAsset,
+        transformImage: options.images?.transformImage,
+      });
+    }
+
     const isRpcPath =
       url.pathname.startsWith('/_reknew/loader/') ||
       url.pathname === '/_reknew/private-batch' ||

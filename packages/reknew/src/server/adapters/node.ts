@@ -1,6 +1,7 @@
 import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
+import { createLocalImageAssetLoader } from '../local-image-asset';
 import { createRequestHandler, type ReknewServerOptions } from './edge';
 
 /** Options for creating a Node.js 20+ production HTTP and static asset handler. */
@@ -302,8 +303,20 @@ function tryServeStaticAsset(
 export function createNodeHandler(
   options: NodeAdapterOptions,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  const requestHandler = createRequestHandler(options);
   const clientDistRoot = options.clientDistDir ? resolve(options.clientDistDir) : null;
+  const defaultLoadLocalAsset = clientDistRoot
+    ? createLocalImageAssetLoader(clientDistRoot)
+    : undefined;
+  const requestHandler = createRequestHandler({
+    ...options,
+    images:
+      options.images || defaultLoadLocalAsset
+        ? {
+            ...options.images,
+            loadLocalAsset: options.images?.loadLocalAsset ?? defaultLoadLocalAsset,
+          }
+        : undefined,
+  });
   const trustProxy = options.trustProxy ?? false;
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {

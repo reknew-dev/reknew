@@ -30,6 +30,7 @@ export {
   generateEarlyHeadHtml,
   generatePushScript,
 } from './handlers/early-head';
+export { handleImageRequest, type ImageHandlerOptions } from './handlers/image-handler';
 export {
   handlePrivateBatch,
   type PrivateBatchHandlerOptions,
