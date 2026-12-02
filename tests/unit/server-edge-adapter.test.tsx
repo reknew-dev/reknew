@@ -24,6 +24,26 @@ function EdgeMiddlewareSsrPage() {
   return React.createElement('h1', null, 'Protected Page');
 }
 
+const mwPrivateLoader = serverLoader(
+  async () => {
+    const ctx = getRequestContext();
+    return {
+      tenant: ctx?.get?.('tenant') ?? null,
+      requestId: ctx?.requestId ?? null,
+    };
+  },
+  { id: 'mwPropagatedPrivateLoader', scope: 'private' },
+);
+
+function MwSsrPage() {
+  const data = mwPrivateLoader.read({});
+  return React.createElement(
+    'div',
+    { 'data-testid': 'mw-ssr' },
+    `${String(data.tenant)}|${String(data.requestId)}`,
+  );
+}
+
 const edgeApiItemsHandlers = {
   GET: async (
     _req: Request,
@@ -600,5 +620,136 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
         process.env.REKNEW_SECRET = prevReknewSecret;
       }
     }
+  });
+
+  it('propagates middleware locals and requestId to SSR private loaders, private-batch, and serverAction while isolating public loaders', async () => {
+    let mwCapturedReqId = '';
+
+    const mwPublicLoader = serverLoader(
+      async () => {
+        const ctx = getRequestContext();
+        let blocked = false;
+        try {
+          ctx?.get?.('tenant');
+        } catch (err) {
+          blocked = err instanceof Error && err.name === 'PublicLoaderSecurityError';
+        }
+        return {
+          blocked,
+          requestId: ctx?.requestId ?? null,
+        };
+      },
+      { id: 'mwPropagatedPublicLoader', scope: 'public' },
+    );
+
+    const mwTestAction = serverAction(
+      async () => {
+        const ctx = getRequestContext();
+        return {
+          tenant: ctx?.get?.('tenant') ?? null,
+          requestId: ctx?.requestId ?? null,
+        };
+      },
+      { id: 'mwPropagatedAction' },
+    );
+
+    const mwManifest: RouteManifest = {
+      routes: [
+        {
+          id: 'mw-ssr',
+          pattern: '/mw-ssr',
+          component: MwSsrPage,
+          loaders: [mwPrivateLoader],
+        },
+      ],
+      match: (pathname: string) =>
+        pathname === '/mw-ssr'
+          ? {
+              id: 'mw-ssr',
+              pattern: '/mw-ssr',
+              params: {},
+              component: MwSsrPage,
+              loaders: [mwPrivateLoader],
+            }
+          : null,
+      middleware: {
+        config: { matcher: ['/mw-ssr', '/_reknew/:path*'] },
+        handler: async (_req, mwCtx) => {
+          mwCapturedReqId = mwCtx.requestId;
+          mwCtx.set('tenant', 'acme');
+          return await mwCtx.next();
+        },
+      },
+    };
+
+    const handler = createEdgeHandler({
+      manifest: mwManifest,
+      loaders: {
+        mwPropagatedPrivateLoader: mwPrivateLoader,
+        mwPropagatedPublicLoader: mwPublicLoader,
+      },
+      actions: {
+        mwPropagatedAction: mwTestAction,
+      },
+      secrets: ['mw-test-secret'],
+    });
+
+    const ssrRes = await handler.fetch(new Request('https://edge.example.com/mw-ssr'));
+    expect(ssrRes.status).toBe(200);
+    const ssrHtml = await ssrRes.text();
+    expect(ssrHtml).toContain(`acme|${mwCapturedReqId}`);
+
+    const batchRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/private-batch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Reknew-Request': '1',
+        },
+        body: JSON.stringify({
+          loaders: [{ loaderId: 'mwPropagatedPrivateLoader', args: {} }],
+        }),
+      }),
+    );
+    expect(batchRes.status).toBe(200);
+    const batchJson = (await batchRes.json()) as {
+      updated: Record<string, { data: { tenant: string | null; requestId: string | null } }>;
+    };
+    const batchEntry = Object.values(batchJson.updated)[0];
+    expect(batchEntry?.data).toEqual({
+      tenant: 'acme',
+      requestId: mwCapturedReqId,
+    });
+
+    const actionRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/action/mwPropagatedAction', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Reknew-Request': '1',
+        },
+        body: JSON.stringify({ args: {} }),
+      }),
+    );
+    expect(actionRes.status).toBe(200);
+    const actionJson = (await actionRes.json()) as {
+      actionResult: { tenant: string | null; requestId: string | null };
+    };
+    expect(actionJson.actionResult).toEqual({
+      tenant: 'acme',
+      requestId: mwCapturedReqId,
+    });
+
+    const pubRes = await handler.fetch(
+      new Request(
+        `https://edge.example.com/_reknew/loader/mwPropagatedPublicLoader?args=${encodeURIComponent('{}')}`,
+        {
+          headers: { 'X-Reknew-Request': '1' },
+        },
+      ),
+    );
+    expect(pubRes.status).toBe(200);
+    const pubJson = (await pubRes.json()) as { data: { blocked: boolean } };
+    expect(pubJson.data.blocked).toBe(true);
   });
 });

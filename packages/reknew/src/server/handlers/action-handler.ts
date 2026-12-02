@@ -18,6 +18,7 @@ import type { ServerMemoryCache } from '../memory-cache';
 import { readBytesWithLimit, readTextWithLimit } from '../read-body';
 import {
   createRequestContext,
+  getRequestContext,
   mergeContextResponseHeaders,
   type RequestContextOptions,
   runWithRequestContext,
@@ -182,8 +183,13 @@ export async function handleAction(
     }
   }
 
+  const activeParentCtx = getRequestContext();
+  const inheritedPrivateCtx =
+    activeParentCtx && activeParentCtx.currentScope !== 'public' ? activeParentCtx : undefined;
   const ctx = createRequestContext({
     ...options.contextInit,
+    requestId: options.contextInit?.requestId ?? inheritedPrivateCtx?.requestId,
+    locals: options.contextInit?.locals ?? inheritedPrivateCtx?.getLocalsMap?.(),
     currentScope: 'private',
   });
 
@@ -240,6 +246,8 @@ export async function handleAction(
   if ((invalidatedTags.length > 0 || invalidatedKeys.length > 0) && options.loaders) {
     const privateRefetchCtx = createRequestContext({
       ...effectiveContextInit,
+      requestId: effectiveContextInit?.requestId ?? inheritedPrivateCtx?.requestId,
+      locals: effectiveContextInit?.locals ?? inheritedPrivateCtx?.getLocalsMap?.(),
       currentScope: 'private',
     });
     const isControlEnvelope = (value: unknown): boolean => {
@@ -293,6 +301,7 @@ export async function handleAction(
         loaderScope === 'public'
           ? createRequestContext({
               ...effectiveContextInit,
+              locals: undefined,
               currentScope: 'public',
             })
           : privateRefetchCtx;

@@ -287,10 +287,13 @@ export function createRequestHandler(
             sessionUser,
             userScopeSecret: effectiveSecrets?.[0],
           });
+      const activeCtx = getRequestContext();
       const contextInit: RequestContextOptions = {
+        requestId: activeCtx?.requestId,
         cookies,
         headers,
         sessionUser,
+        locals: !isPublicLoaderPath ? activeCtx?.getLocalsMap?.() : undefined,
       };
 
       const rpcResponse = await handleRpcRequest(request, {

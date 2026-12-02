@@ -70,6 +70,7 @@ export interface RequestContextOptions {
   cookies?: Record<string, string>;
   headers?: Headers;
   sessionUser?: unknown;
+  locals?: Map<string, unknown>;
   invalidatedTags?: Set<string>;
   invalidatedKeys?: Set<string>;
 }
@@ -90,6 +91,7 @@ export interface RequestContextData {
   set?<T = unknown>(key: string, value: T): void;
   /** Retrieves a request-scoped local value from the current private request context. */
   get?<T = unknown>(key: string): T | undefined;
+  getLocalsMap?(): Map<string, unknown>;
   assertCanAccessPrivate(resourceName: string): void;
   setResponseHeader?(name: string, value: string): void;
   appendResponseHeader?(name: string, value: string): void;
@@ -213,7 +215,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   const cookies = init?.cookies ?? {};
   const headers = init?.headers ?? new Headers();
   let sessionUser = init?.sessionUser;
-  const locals = new Map<string, unknown>();
+  const locals = init?.locals ?? new Map<string, unknown>();
   const invalidatedTags = init?.invalidatedTags ?? new Set<string>();
   const invalidatedKeys = init?.invalidatedKeys ?? new Set<string>();
 
@@ -480,6 +482,7 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     setSessionUser,
     set,
     get,
+    getLocalsMap: () => locals,
     assertCanAccessPrivate,
     setResponseHeader,
     appendResponseHeader,

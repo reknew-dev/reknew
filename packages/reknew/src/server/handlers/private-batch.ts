@@ -4,6 +4,7 @@ import { invokeValidatedLoader } from '../loader-action';
 import { readTextWithLimit } from '../read-body';
 import {
   createRequestContext,
+  getRequestContext,
   mergeContextResponseHeaders,
   type RequestContextOptions,
   runWithRequestContext,
@@ -80,8 +81,13 @@ export async function handlePrivateBatch(
     return new Response('Too many loaders in batch (max 25)', { status: 400 });
   }
 
+  const activeParentCtx = getRequestContext();
+  const inheritedPrivateCtx =
+    activeParentCtx && activeParentCtx.currentScope !== 'public' ? activeParentCtx : undefined;
   const ctx = createRequestContext({
     ...options.contextInit,
+    requestId: options.contextInit?.requestId ?? inheritedPrivateCtx?.requestId,
+    locals: options.contextInit?.locals ?? inheritedPrivateCtx?.getLocalsMap?.(),
     currentScope: 'private',
   });
 
