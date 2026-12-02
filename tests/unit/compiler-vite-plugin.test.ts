@@ -1946,4 +1946,95 @@ export default function middleware() {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('skips dev HTML script injection when middleware calls next() and replaces SSR with non-HTML response', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-mw-replace-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      'export default function Home() { return "home"; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'middleware.ts'),
+      `export const config = { matcher: ['/'] };
+export default async function middleware(_req, { next }) {
+  await next();
+  return new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/plain' } });
+}`,
+    );
+
+    try {
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: ReturnType<typeof createMockMiddlewareResponse>['res'],
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        transformIndexHtml: async (_url: string, html: string) =>
+          html.replace('<head>', '<head><script type="module" src="/@vite/client"></script>'),
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            const serverMod = await import('../../packages/reknew/src/server');
+            return {
+              handleRpcRequest: serverMod.handleRpcRequest,
+              handleApiRoute: serverMod.handleApiRoute,
+              runMiddleware: serverMod.runMiddleware,
+              matchesMiddlewarePattern: serverMod.matchesMiddlewarePattern,
+              createRequestContext: serverMod.createRequestContext,
+              getAllServerLoaders: () => new Map(),
+              getAllServerActions: () => new Map(),
+              handleSsr: async () =>
+                new Response('<!doctype html><html><head></head><body>OK</body></html>', {
+                  status: 200,
+                  headers: { 'content-type': 'text/html; charset=utf-8' },
+                }),
+            };
+          }
+          if (id.endsWith('app/middleware.ts')) {
+            return {
+              config: { matcher: ['/'] },
+              default: async (_req: Request, { next }: { next: () => Promise<Response> }) => {
+                await next();
+                return new Response('Forbidden', {
+                  status: 403,
+                  headers: { 'content-type': 'text/plain' },
+                });
+              },
+            };
+          }
+          return { default: () => 'home' };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const replacedMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: '/',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'text/html' },
+        },
+        replacedMock.res,
+        () => {},
+      );
+      expect(replacedMock.res.statusCode).toBe(403);
+      expect(replacedMock.text()).toBe('Forbidden');
+      expect(replacedMock.text()).not.toContain('/@vite/client');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
