@@ -244,4 +244,52 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(serverManifestCode).toContain('apiRoutes,');
     expect(serverManifestCode).toContain('matchApi,');
   });
+
+  it('emits default export and awaits async config factories in virtual:reknew/server-entry', async () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(appDir, 'page.tsx'), 'export default function HomePage() {}');
+
+    const pluginWithoutConfig = reknew();
+    await (
+      pluginWithoutConfig.configResolved as (config: { root: string }) => Promise<void> | void
+    )({ root: tempDir });
+    (pluginWithoutConfig.buildStart as () => void)();
+
+    const loadWithoutConfig = pluginWithoutConfig.load as (
+      id: string,
+      opts?: { ssr?: boolean },
+    ) => string | null;
+    const withoutConfigCode =
+      loadWithoutConfig('\0virtual:reknew/server-entry', { ssr: true }) ?? '';
+
+    expect(withoutConfigCode).toContain('export { manifest, getLoaders, getActions };');
+    expect(withoutConfigCode).toContain(
+      'export default { manifest, getLoaders, getActions, config };',
+    );
+
+    writeFileSync(
+      join(tempDir, 'reknew.config.ts'),
+      'export default async () => ({ mode: "stateful", security: { secrets: ["s"] } });\n',
+      'utf8',
+    );
+
+    const pluginWithConfig = reknew();
+    await (pluginWithConfig.configResolved as (config: { root: string }) => Promise<void> | void)({
+      root: tempDir,
+    });
+    (pluginWithConfig.buildStart as () => void)();
+
+    const loadWithConfig = pluginWithConfig.load as (
+      id: string,
+      opts?: { ssr?: boolean },
+    ) => string | null;
+    const withConfigCode = loadWithConfig('\0virtual:reknew/server-entry', { ssr: true }) ?? '';
+
+    expect(withConfigCode).toContain('export { manifest, getLoaders, getActions };');
+    expect(withConfigCode).toContain(
+      'export default { manifest, getLoaders, getActions, config };',
+    );
+    expect(withConfigCode).toContain('await candidateConfig(');
+  });
 });
