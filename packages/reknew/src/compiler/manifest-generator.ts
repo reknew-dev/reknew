@@ -17,6 +17,15 @@ export interface RouteRecord {
   isCatchAll?: boolean;
 }
 
+/** Scanned API route module record produced from app/.../route.{ts,js} files. */
+export interface ApiRouteRecord {
+  id: string;
+  path: string;
+  routeFile: string;
+  paramNames: string[];
+  isCatchAll?: boolean;
+}
+
 const SUPPORTED_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js'];
 
 function findMatchingFile(dir: string, baseName: string): string | null {
@@ -44,7 +53,7 @@ function getSegmentRank(segment: string): number {
   return 0;
 }
 
-function sortRoutes(routes: RouteRecord[]): RouteRecord[] {
+function sortRoutes<T extends { path: string; isCatchAll?: boolean }>(routes: T[]): T[] {
   return [...routes].sort((a, b) => {
     if (a.path === '/' && b.path !== '/') return -1;
     if (b.path === '/' && a.path !== '/') return 1;
@@ -80,6 +89,67 @@ function sortRoutes(routes: RouteRecord[]): RouteRecord[] {
 
     return a.path.localeCompare(b.path);
   });
+}
+
+function resolveChildRouteSegment(
+  dirName: string,
+  currentUrlPath: string,
+  currentSegmentId: string,
+  paramNames: string[],
+): {
+  childUrlPath: string;
+  childSegmentId: string;
+  childParamNames: string[];
+} {
+  const groupMatch = dirName.match(/^\((.+)\)$/);
+  if (groupMatch) {
+    return {
+      childUrlPath: currentUrlPath,
+      childSegmentId: currentSegmentId,
+      childParamNames: [...paramNames],
+    };
+  }
+
+  const optionalCatchAllMatch = dirName.match(/^\[\[\.\.\.(.+)\]\]$/);
+  if (optionalCatchAllMatch?.[1]) {
+    const paramName = optionalCatchAllMatch[1];
+    return {
+      childUrlPath: currentUrlPath === '/' ? `/*${paramName}?` : `${currentUrlPath}/*${paramName}?`,
+      childSegmentId:
+        currentSegmentId === 'root'
+          ? `[[...${paramName}]]`
+          : `${currentSegmentId}_[[...${paramName}]]`,
+      childParamNames: [...paramNames, paramName],
+    };
+  }
+
+  const catchAllMatch = dirName.match(/^\[\.\.\.(.+)\]$/);
+  if (catchAllMatch?.[1]) {
+    const paramName = catchAllMatch[1];
+    return {
+      childUrlPath: currentUrlPath === '/' ? `/*${paramName}` : `${currentUrlPath}/*${paramName}`,
+      childSegmentId:
+        currentSegmentId === 'root' ? `[...${paramName}]` : `${currentSegmentId}_[...${paramName}]`,
+      childParamNames: [...paramNames, paramName],
+    };
+  }
+
+  const dynamicMatch = dirName.match(/^\[(.+)\]$/);
+  if (dynamicMatch?.[1]) {
+    const paramName = dynamicMatch[1];
+    return {
+      childUrlPath: currentUrlPath === '/' ? `/:${paramName}` : `${currentUrlPath}/:${paramName}`,
+      childSegmentId:
+        currentSegmentId === 'root' ? `[${paramName}]` : `${currentSegmentId}_[${paramName}]`,
+      childParamNames: [...paramNames, paramName],
+    };
+  }
+
+  return {
+    childUrlPath: currentUrlPath === '/' ? `/${dirName}` : `${currentUrlPath}/${dirName}`,
+    childSegmentId: currentSegmentId === 'root' ? dirName : `${currentSegmentId}_${dirName}`,
+    childParamNames: [...paramNames],
+  };
 }
 
 /**
@@ -144,47 +214,12 @@ export function scanRouteTree(appDir: string, projectRoot: string): RouteRecord[
       }
 
       const childDir = join(currentDir, entry.name);
-      const groupMatch = entry.name.match(/^\((.+)\)$/);
-      const optionalCatchAllMatch = entry.name.match(/^\[\[\.\.\.(.+)\]\]$/);
-      const catchAllMatch = entry.name.match(/^\[\.\.\.(.+)\]$/);
-      const dynamicMatch = entry.name.match(/^\[(.+)\]$/);
-
-      let childUrlPath = currentUrlPath;
-      let childSegmentId = currentSegmentId;
-      const childParamNames = [...paramNames];
-
-      if (groupMatch) {
-      } else if (optionalCatchAllMatch?.[1]) {
-        const paramName = optionalCatchAllMatch[1];
-        childUrlPath =
-          currentUrlPath === '/' ? `/*${paramName}?` : `${currentUrlPath}/*${paramName}?`;
-        childSegmentId =
-          currentSegmentId === 'root'
-            ? `[[...${paramName}]]`
-            : `${currentSegmentId}_[[...${paramName}]]`;
-        childParamNames.push(paramName);
-      } else if (catchAllMatch?.[1]) {
-        const paramName = catchAllMatch[1];
-        childUrlPath =
-          currentUrlPath === '/' ? `/*${paramName}` : `${currentUrlPath}/*${paramName}`;
-        childSegmentId =
-          currentSegmentId === 'root'
-            ? `[...${paramName}]`
-            : `${currentSegmentId}_[...${paramName}]`;
-        childParamNames.push(paramName);
-      } else if (dynamicMatch?.[1]) {
-        const paramName = dynamicMatch[1];
-        childUrlPath =
-          currentUrlPath === '/' ? `/:${paramName}` : `${currentUrlPath}/:${paramName}`;
-        childSegmentId =
-          currentSegmentId === 'root' ? `[${paramName}]` : `${currentSegmentId}_[${paramName}]`;
-        childParamNames.push(paramName);
-      } else {
-        childUrlPath =
-          currentUrlPath === '/' ? `/${entry.name}` : `${currentUrlPath}/${entry.name}`;
-        childSegmentId =
-          currentSegmentId === 'root' ? entry.name : `${currentSegmentId}_${entry.name}`;
-      }
+      const { childUrlPath, childSegmentId, childParamNames } = resolveChildRouteSegment(
+        entry.name,
+        currentUrlPath,
+        currentSegmentId,
+        paramNames,
+      );
 
       traverse(
         childDir,
@@ -196,6 +231,55 @@ export function scanRouteTree(appDir: string, projectRoot: string): RouteRecord[
         nextNotFound,
         childParamNames,
       );
+    }
+  }
+
+  traverse(appDir, '/', 'root', []);
+
+  return sortRoutes(routes);
+}
+
+/** Scans exclusively the app/ directory to collect API route handler modules. */
+export function scanApiRouteTree(appDir: string, projectRoot: string): ApiRouteRecord[] {
+  if (!existsSync(appDir) || !statSync(appDir).isDirectory()) {
+    return [];
+  }
+
+  const routes: ApiRouteRecord[] = [];
+
+  function traverse(
+    currentDir: string,
+    currentUrlPath: string,
+    currentSegmentId: string,
+    paramNames: string[] = [],
+  ): void {
+    const routeFile = findMatchingFile(currentDir, 'route');
+    if (routeFile) {
+      const isCatchAll = currentUrlPath.includes('*');
+      routes.push({
+        id: currentUrlPath === '/' ? 'api-root' : `api-${currentSegmentId}`,
+        path: currentUrlPath,
+        routeFile: normalizeRelativePath(projectRoot, routeFile),
+        paramNames,
+        isCatchAll,
+      });
+    }
+
+    const entries = readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) {
+        continue;
+      }
+
+      const childDir = join(currentDir, entry.name);
+      const { childUrlPath, childSegmentId, childParamNames } = resolveChildRouteSegment(
+        entry.name,
+        currentUrlPath,
+        currentSegmentId,
+        paramNames,
+      );
+
+      traverse(childDir, childUrlPath, childSegmentId, childParamNames);
     }
   }
 
@@ -1208,9 +1292,21 @@ export interface ManifestRouteEntry extends RouteRecord {
   layoutChunks?: string[];
 }
 
+/** Compiled API route entry stored in the compiler RouteManifest. */
+export interface ManifestApiRouteEntry extends ApiRouteRecord {
+  pattern: string;
+}
+
+/** Matched compiler API route entry with decoded URL parameters. */
+export interface ApiRouteMatchResult {
+  route: ManifestApiRouteEntry;
+  params: Record<string, string>;
+}
+
 export interface RouteManifest {
   version: 1;
   routes: ManifestRouteEntry[];
+  apiRoutes?: ManifestApiRouteEntry[];
   rootLayoutFile?: string;
   rootNotFoundFile?: string;
   rootErrorFile?: string;
@@ -1424,6 +1520,29 @@ export function generateRouteManifest(
     });
   }
 
+  const apiRoutes = scanApiRouteTree(appDir, projectRoot);
+  const manifestApiRoutes: ManifestApiRouteEntry[] = [];
+  const seenApiPaths = new Map<string, string>();
+  for (const apiRoute of apiRoutes) {
+    const existingApi = seenApiPaths.get(apiRoute.path);
+    if (existingApi) {
+      throw new Error(
+        `[reknew] Duplicate API route path "${apiRoute.path}" defined by "${existingApi}" and "${apiRoute.routeFile}".`,
+      );
+    }
+    const existingPage = seenRoutePaths.get(apiRoute.path);
+    if (existingPage) {
+      throw new Error(
+        `[reknew] Route path conflict at "${apiRoute.path}": cannot define both page ("${existingPage}") and API route ("${apiRoute.routeFile}").`,
+      );
+    }
+    seenApiPaths.set(apiRoute.path, apiRoute.routeFile);
+    manifestApiRoutes.push({
+      ...apiRoute,
+      pattern: pathToRegex(apiRoute.path, apiRoute.paramNames),
+    });
+  }
+
   const rootLayoutRaw = existsSync(appDir) ? findMatchingFile(appDir, 'layout') : null;
   const rootNotFoundRaw = existsSync(appDir) ? findMatchingFile(appDir, 'not-found') : null;
   const rootErrorRaw = existsSync(appDir) ? findMatchingFile(appDir, 'error') : null;
@@ -1431,6 +1550,7 @@ export function generateRouteManifest(
   return {
     version: 1,
     routes: manifestRoutes,
+    apiRoutes: manifestApiRoutes,
     rootLayoutFile: rootLayoutRaw ? normalizeRelativePath(projectRoot, rootLayoutRaw) : undefined,
     rootNotFoundFile: rootNotFoundRaw
       ? normalizeRelativePath(projectRoot, rootNotFoundRaw)
@@ -1449,13 +1569,17 @@ function tryDecodeURIComponent(value: string): string {
 
 const compiledPatternCache = new Map<string, RegExp>();
 
-/**
- * Matches a URL pathname against a compiled RouteManifest.
- */
-export function matchRoute(manifest: RouteManifest, pathname: string): RouteMatchResult | null {
+function matchPatternEntries<T extends { pattern: string; paramNames: string[] }>(
+  entries: readonly T[] | undefined,
+  pathname: string,
+): { route: T; params: Record<string, string> } | null {
+  if (!entries || entries.length === 0) {
+    return null;
+  }
+
   const normalizedPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
 
-  for (const route of manifest.routes) {
+  for (const route of entries) {
     let regex = compiledPatternCache.get(route.pattern);
     if (!regex) {
       regex = new RegExp(route.pattern);
@@ -1479,4 +1603,21 @@ export function matchRoute(manifest: RouteManifest, pathname: string): RouteMatc
   }
 
   return null;
+}
+
+/**
+ * Matches a URL pathname against a compiled RouteManifest.
+ */
+export function matchRoute(manifest: RouteManifest, pathname: string): RouteMatchResult | null {
+  return matchPatternEntries(manifest.routes, pathname);
+}
+
+/**
+ * Matches a URL pathname against compiled API routes in a RouteManifest.
+ */
+export function matchApiRoute(
+  manifest: RouteManifest,
+  pathname: string,
+): ApiRouteMatchResult | null {
+  return matchPatternEntries(manifest.apiRoutes, pathname);
 }

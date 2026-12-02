@@ -5,7 +5,10 @@ export type {
 } from './ast-transform';
 export { transformServerCode } from './ast-transform';
 export type {
+  ApiRouteMatchResult,
+  ApiRouteRecord,
   HoistedLoaderAnalysis,
+  ManifestApiRouteEntry,
   ManifestRouteEntry,
   RouteManifest,
   RouteMatchResult,
@@ -17,7 +20,9 @@ export {
   extractHeadModule,
   generateRouteManifest,
   generateRoutesDeclaration,
+  matchApiRoute,
   matchRoute,
+  scanApiRouteTree,
   scanRouteTree,
 } from './manifest-generator';
 export type {
