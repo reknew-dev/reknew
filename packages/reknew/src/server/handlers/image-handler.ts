@@ -332,13 +332,19 @@ export async function handleImageRequest(
     return source.response;
   }
 
+  const normalizedContentType = source.contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (!normalizedContentType.startsWith('image/')) {
+    return new Response('Unsupported Media Type', { status: 415 });
+  }
+
   const headers = new Headers({
     'Cache-Control': 'public, max-age=31536000, immutable',
     Vary: 'Accept',
     'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
   });
 
-  if (source.contentType.toLowerCase().includes('image/svg+xml')) {
+  if (normalizedContentType === 'image/svg+xml') {
     headers.set('Content-Type', 'image/svg+xml');
     headers.set('Content-Security-Policy', "default-src 'none'; sandbox");
     return new Response(method === 'HEAD' ? null : (source.bytes as BodyInit), {

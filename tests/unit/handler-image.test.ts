@@ -161,4 +161,61 @@ describe('/_reknew/image handleImageRequest', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
   });
+
+  it('rejects non-image source MIME types with 415 Unsupported Media Type', async () => {
+    const htmlRes = await handleImageRequest(
+      new Request('https://example.com/_reknew/image?url=%2Fevil.html&w=384&q=80'),
+      {
+        loadLocalAsset: async () => ({
+          bytes: new TextEncoder().encode('<script>alert(1)</script>'),
+          contentType: 'text/html; charset=utf-8',
+        }),
+      },
+    );
+    expect(htmlRes.status).toBe(415);
+
+    const jsRes = await handleImageRequest(
+      new Request('https://example.com/_reknew/image?url=%2Fevil.js&w=384&q=80'),
+      {
+        loadLocalAsset: async () => ({
+          bytes: new TextEncoder().encode('alert(1)'),
+          contentType: 'application/javascript',
+        }),
+      },
+    );
+    expect(jsRes.status).toBe(415);
+  });
+
+  it('enforces sandbox CSP on all image responses including PNG and transformed WebP', async () => {
+    const pngRes = await handleImageRequest(
+      new Request('https://example.com/_reknew/image?url=%2Flogo.png&w=384&q=80'),
+      {
+        loadLocalAsset: async () => ({
+          bytes: new Uint8Array([137, 80, 78, 71]),
+          contentType: 'image/png',
+        }),
+      },
+    );
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+
+    const webpRes = await handleImageRequest(
+      new Request('https://example.com/_reknew/image?url=%2Fphoto.jpg&w=384&q=80', {
+        headers: { accept: 'image/webp,*/*' },
+      }),
+      {
+        loadLocalAsset: async () => ({
+          bytes: new Uint8Array([1, 2, 3]),
+          contentType: 'image/jpeg',
+        }),
+        transformImage: async () => ({
+          bytes: new Uint8Array([4, 5, 6]),
+          contentType: 'image/webp',
+        }),
+      },
+    );
+    expect(webpRes.status).toBe(200);
+    expect(webpRes.headers.get('Content-Type')).toBe('image/webp');
+    expect(webpRes.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+  });
 });
