@@ -3,7 +3,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { preload } from 'react-dom';
 
 const DEFAULT_BREAKPOINTS = [384, 640, 750, 1080, 1200, 1920];
+const DEFAULT_ALLOWED_WIDTHS = [
+  16, 32, 48, 64, 96, 128, 200, 256, 300, 384, 400, 480, 500, 600, 640, 750, 800, 828, 1024, 1080,
+  1200, 1920, 2048, 3840,
+];
 const IMAGE_CONFIG_SYMBOL = Symbol.for('reknew.ImageConfig');
+
+function snapToAllowedWidth(requested: number, allowed: readonly number[]): number {
+  if (allowed.length === 0) {
+    return requested;
+  }
+  const sorted = Array.from(new Set(allowed)).sort((a, b) => a - b);
+  for (const candidate of sorted) {
+    if (candidate >= requested) {
+      return candidate;
+    }
+  }
+  return sorted[sorted.length - 1] ?? requested;
+}
 
 export type ImageLoader = (params: { src: string; width: number; quality: number }) => string;
 
@@ -172,6 +189,7 @@ export function Image({
   const globalConfig = getImageConfig();
   const resolvedBreakpoints = breakpoints ?? globalConfig.breakpoints ?? DEFAULT_BREAKPOINTS;
   const resolvedLoader = loader ?? globalConfig.loader ?? 'built-in';
+  const hasCustomBreakpoints = breakpoints !== undefined || globalConfig.breakpoints !== undefined;
 
   const isNonTransformableSrc = /^(?:data:|blob:)/i.test(src.trim());
   let srcset: string | undefined;
@@ -182,7 +200,16 @@ export function Image({
         .map((bp) => `${buildImageUrl(src, bp, quality, resolvedLoader)} ${bp}w`)
         .join(', ');
     } else if (typeof width === 'number') {
-      srcset = `${buildImageUrl(src, width, quality, resolvedLoader)} 1x, ${buildImageUrl(src, width * 2, quality, resolvedLoader)} 2x`;
+      if (resolvedLoader === 'built-in') {
+        const allowedForSnap = hasCustomBreakpoints
+          ? [...resolvedBreakpoints, ...resolvedBreakpoints.map((w) => w * 2)]
+          : DEFAULT_ALLOWED_WIDTHS;
+        const w1x = snapToAllowedWidth(width, allowedForSnap);
+        const w2x = snapToAllowedWidth(width * 2, allowedForSnap);
+        srcset = `${buildImageUrl(src, w1x, quality, resolvedLoader)} 1x, ${buildImageUrl(src, w2x, quality, resolvedLoader)} 2x`;
+      } else {
+        srcset = `${buildImageUrl(src, width, quality, resolvedLoader)} 1x, ${buildImageUrl(src, width * 2, quality, resolvedLoader)} 2x`;
+      }
     }
   }
 

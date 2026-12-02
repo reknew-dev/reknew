@@ -5,6 +5,7 @@ import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureImages, Image } from '../../packages/reknew/src/runtime/react/image';
+import { handleImageRequest } from '../../packages/reknew/src/server';
 
 vi.mock('react-dom', async () => {
   const actual = await vi.importActual<typeof reactDom>('react-dom');
@@ -338,6 +339,56 @@ describe('<Image> component', () => {
     const img = container.querySelector('img');
     expect(img?.style.backgroundImage).toContain(
       '/_reknew/image?url=%2Fimages%2Fcover.jpg&w=384&q=80',
+    );
+  });
+
+  it('snaps built-in 1x and 2x widths up to DEFAULT_ALLOWED_WIDTHS and passes handleImageRequest validation', async () => {
+    const { container } = render(<Image src="/card.jpg" alt="Card" width={450} height={300} />);
+    const img = container.querySelector('img');
+    const srcset = img?.getAttribute('srcset') ?? '';
+
+    expect(srcset).toBe(
+      '/_reknew/image?url=%2Fcard.jpg&w=480&q=80 1x, /_reknew/image?url=%2Fcard.jpg&w=1024&q=80 2x',
+    );
+
+    const urls = srcset.split(', ').map((part) => part.split(' ')[0] ?? '');
+    for (const url of urls) {
+      const res = await handleImageRequest(new Request(`https://example.com${url}`), {
+        loadLocalAsset: async () => ({
+          bytes: new Uint8Array([1, 2, 3]),
+          contentType: 'image/jpeg',
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+  });
+
+  it('snaps built-in 1x and 2x widths up against custom breakpoints configured via configureImages()', () => {
+    configureImages({ breakpoints: [320, 640, 1280] });
+
+    const { container } = render(<Image src="/card.jpg" alt="Card" width={450} />);
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('srcset')).toBe(
+      '/_reknew/image?url=%2Fcard.jpg&w=640&q=80 1x, /_reknew/image?url=%2Fcard.jpg&w=1280&q=80 2x',
+    );
+  });
+
+  it('passes exact un-snapped 1x and 2x widths to custom loader functions', () => {
+    const { container } = render(
+      <Image
+        src="/card.jpg"
+        alt="Custom Card"
+        width={450}
+        quality={85}
+        loader={({ src, width, quality }) =>
+          `https://cdn.example.com${src}?w=${width}&q=${quality}`
+        }
+      />,
+    );
+
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('srcset')).toBe(
+      'https://cdn.example.com/card.jpg?w=450&q=85 1x, https://cdn.example.com/card.jpg?w=900&q=85 2x',
     );
   });
 });
