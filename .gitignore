@@ -36,3 +36,4 @@ GEMINI.md
 
 test-results/
 playwright-report/
+tests/playwright/.tmp-prod-*

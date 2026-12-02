@@ -19,7 +19,10 @@ export interface ImageHandlerOptions {
   maxSourceBytes?: number;
 }
 
-const DEFAULT_ALLOWED_WIDTHS = [384, 640, 750, 1080, 1200, 1920, 3840];
+const DEFAULT_ALLOWED_WIDTHS = [
+  16, 32, 48, 64, 96, 128, 200, 256, 300, 384, 400, 480, 500, 600, 640, 750, 800, 828, 1024, 1080,
+  1200, 1920, 2048, 3840,
+];
 const DEFAULT_MAX_SOURCE_BYTES = 10 * 1024 * 1024;
 const INTEGER_STRING_RE = /^\d+$/;
 
