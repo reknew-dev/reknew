@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createEdgeHandler,
+  detectRuntimeMode,
   getRequestContext,
   resolveBootstrapAssets,
   serverAction,
@@ -492,5 +493,112 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     expect(ssrRes.status).toBe(200);
     expect(ssrRes.headers.get('X-Mw')).toBe('1');
     expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto-detects serverless vs stateful mode via detectRuntimeMode and honors REKNEW_MODE / REKNEW_SECRET env vars', async () => {
+    const prevVercel = process.env.VERCEL;
+    const prevReknewMode = process.env.REKNEW_MODE;
+    const prevReknewSecret = process.env.REKNEW_SECRET;
+    try {
+      delete process.env.VERCEL;
+      delete process.env.REKNEW_MODE;
+      delete process.env.REKNEW_SECRET;
+
+      expect(detectRuntimeMode()).toBe('stateful');
+
+      process.env.VERCEL = '1';
+      expect(detectRuntimeMode()).toBe('serverless');
+
+      process.env.REKNEW_MODE = 'stateful';
+      expect(detectRuntimeMode()).toBe('stateful');
+
+      delete process.env.REKNEW_MODE;
+
+      let publicRuns = 0;
+      const serverlessProbeLoader = serverLoader(
+        async () => {
+          publicRuns += 1;
+          return { count: publicRuns };
+        },
+        { id: 'edgeEnvModeProbeLoader', scope: 'public', serverStaleTime: 60_000 },
+      );
+
+      process.env.REKNEW_SECRET = 'env-provided-hmac-secret';
+      const handler = createEdgeHandler({
+        manifest: {
+          routes: [
+            {
+              id: 'env-probe',
+              pattern: '/env-probe',
+              component: () => {
+                const d = serverlessProbeLoader.read({});
+                return React.createElement('div', null, `runs:${d.count}`);
+              },
+              loaders: [serverlessProbeLoader],
+            },
+          ],
+          match: (pathname: string) =>
+            pathname === '/env-probe'
+              ? {
+                  id: 'env-probe',
+                  pattern: '/env-probe',
+                  params: {},
+                  component: () => {
+                    const d = serverlessProbeLoader.read({});
+                    return React.createElement('div', null, `runs:${d.count}`);
+                  },
+                  loaders: [serverlessProbeLoader],
+                }
+              : null,
+        },
+        getSessionUser: () => ({ id: 'env-user-42' }),
+      });
+
+      const res1 = await handler.fetch(
+        new Request(
+          `https://edge.example.com/_reknew/loader/edgeEnvModeProbeLoader?args=${encodeURIComponent('{}')}`,
+        ),
+      );
+      expect(res1.status).toBe(200);
+      const res2 = await handler.fetch(
+        new Request(
+          `https://edge.example.com/_reknew/loader/edgeEnvModeProbeLoader?args=${encodeURIComponent('{}')}`,
+        ),
+      );
+      expect(res2.status).toBe(200);
+      expect(publicRuns).toBe(2);
+
+      const batchRes = await handler.fetch(
+        new Request('https://edge.example.com/_reknew/private-batch', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-reknew-request': '1',
+          },
+          body: JSON.stringify({
+            loaders: [{ loaderId: 'edgeEnvModeProbeLoader', args: {} }],
+          }),
+        }),
+      );
+      expect(batchRes.status).toBe(200);
+      const batchJson = (await batchRes.json()) as { userScope?: string };
+      expect(batchJson.userScope).toMatch(/^hmac_/);
+    } finally {
+      if (prevVercel === undefined) {
+        delete process.env.VERCEL;
+      } else {
+        process.env.VERCEL = prevVercel;
+      }
+      if (prevReknewMode === undefined) {
+        delete process.env.REKNEW_MODE;
+      } else {
+        process.env.REKNEW_MODE = prevReknewMode;
+      }
+      if (prevReknewSecret === undefined) {
+        delete process.env.REKNEW_SECRET;
+      } else {
+        process.env.REKNEW_SECRET = prevReknewSecret;
+      }
+    }
   });
 });
