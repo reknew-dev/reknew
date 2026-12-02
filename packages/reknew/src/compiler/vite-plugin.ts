@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { loadConfigFromFile, type Plugin } from 'vite';
 import { configureImages } from '../runtime/react/image';
 import {
+  type ActionHandlerOptions,
   type AnyServerLoader,
   createDebugLogger,
   createRequestContext,
@@ -13,6 +14,7 @@ import {
   type DebugLoggerOptions,
   getAllServerActions,
   getAllServerLoaders,
+  getRequestContext,
   handleApiRoute,
   handleImageRequest,
   handleRpcRequest,
@@ -70,6 +72,7 @@ export interface ReknewPluginOptions {
     getSessionUser?: (req: Request) => Promise<unknown> | unknown;
     resolveUserScope?: (req: Request) => Promise<string> | string;
   };
+  server?: ReknewConfig['server'];
   images?: ReknewConfig['images'];
 }
 
@@ -659,6 +662,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let resolvedSsr = options.ssr;
   let resolvedDebug = options.debug;
   let resolvedDev = options.dev;
+  let resolvedServer = options.server;
   let resolvedImages = options.images;
 
   let projectRoot = process.cwd();
@@ -743,6 +747,10 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         resolvedDebug = options.debug ?? fileConfig.debug;
         resolvedDev =
           fileConfig.dev || options.dev ? { ...fileConfig.dev, ...options.dev } : undefined;
+        resolvedServer =
+          fileConfig.server || options.server
+            ? { ...fileConfig.server, ...options.server }
+            : undefined;
         resolvedImages =
           fileConfig.images || options.images
             ? { ...fileConfig.images, ...options.images }
@@ -866,8 +874,16 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         const effectiveRunMiddleware = serverRuntime?.runMiddleware ?? runMiddleware;
         const effectiveGetAllLoaders = serverRuntime?.getAllServerLoaders ?? getAllServerLoaders;
         const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
+        const effectiveGetRequestContext = serverRuntime?.getRequestContext ?? getRequestContext;
         const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
         const effectiveHandleImageRequest = serverRuntime?.handleImageRequest ?? handleImageRequest;
+        const effectiveGetSessionUser =
+          resolvedDev?.getSessionUser ?? resolvedServer?.getSessionUser;
+        const effectiveResolveUserScope =
+          resolvedDev?.resolveUserScope ?? resolvedServer?.resolveUserScope;
+        const effectiveGetCookies =
+          resolvedServer?.getCookies ??
+          ((r: Request) => parseCookieHeader(r.headers.get('cookie')));
 
         if (reqPath === '/_reknew/debug' && req.method === 'POST') {
           try {
@@ -931,30 +947,54 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               rpcRoutesLoaded = true;
             }
             const webReq = await getWebReq();
-            const rpcSessionUser = resolvedDev?.getSessionUser
-              ? await resolvedDev.getSessionUser(webReq)
-              : undefined;
-            const devUserScope = await deriveUserScope({
-              request: webReq,
-              resolveUserScope: resolvedDev?.resolveUserScope,
-              sessionUser: rpcSessionUser,
-              userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
-            });
+            const isPublicLoaderPath = reqPath.startsWith('/_reknew/loader/');
+            const activeDevCtx = effectiveGetRequestContext?.();
+            const mwSessionUser =
+              !isPublicLoaderPath && activeDevCtx && activeDevCtx.currentScope !== 'public'
+                ? activeDevCtx.getSessionUser()
+                : undefined;
+            const rpcSessionUser = isPublicLoaderPath
+              ? undefined
+              : mwSessionUser !== undefined
+                ? mwSessionUser
+                : effectiveGetSessionUser
+                  ? await effectiveGetSessionUser(webReq)
+                  : undefined;
+            const devUserScope = isPublicLoaderPath
+              ? undefined
+              : await deriveUserScope({
+                  request: webReq,
+                  resolveUserScope: effectiveResolveUserScope,
+                  sessionUser: rpcSessionUser,
+                  userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
+                });
             const rpcRes = await effectiveHandleRpc(webReq, {
               loaders: Object.fromEntries(effectiveGetAllLoaders()),
               actions: Object.fromEntries(effectiveGetAllActions()),
               memoryCache: devMemoryCache,
               contextInit: {
-                cookies: parseCookieHeader(webReq.headers.get('cookie')),
-                headers: webReq.headers,
+                requestId: activeDevCtx?.requestId,
+                cookies: isPublicLoaderPath ? {} : effectiveGetCookies(webReq),
+                headers: resolvedServer?.getHeaders
+                  ? resolvedServer.getHeaders(webReq)
+                  : webReq.headers,
                 sessionUser: rpcSessionUser,
+                locals:
+                  !isPublicLoaderPath && activeDevCtx && activeDevCtx.currentScope !== 'public'
+                    ? activeDevCtx.getLocalsMap?.()
+                    : undefined,
               },
               userScope: devUserScope,
               secrets: resolvedSecrets ?? ['reknew-dev-secret'],
               preventCrossSite: resolvedPreventCrossSite,
               requireReknewRequest: resolvedRequireReknewRequest,
               maxBodyBytes: resolvedMaxActionBodyBytes,
+              resolvePostActionContext: resolvedServer?.resolvePostActionContext as
+                | ActionHandlerOptions['resolvePostActionContext']
+                | undefined,
+              buildId: resolvedServer?.buildId,
               debug: extractDebugFlag(resolvedDebug),
+              onLog: resolvedServer?.onLog,
             });
             if (rpcRes) {
               return rpcRes;
@@ -980,8 +1020,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             };
             const apiRes = await effectiveHandleApiRoute(webReq, {
               manifest: apiManifest,
-              getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
-              getSessionUser: resolvedDev?.getSessionUser,
+              getCookies: effectiveGetCookies,
+              getSessionUser: effectiveGetSessionUser,
             });
             if (apiRes) {
               return apiRes;
@@ -1038,9 +1078,9 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               bootstrapModules: ['/@id/virtual:reknew/client-entry'],
               serverMemoryCache: devMemoryCache,
               userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
-              getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
-              getSessionUser: resolvedDev?.getSessionUser,
-              resolveUserScope: resolvedDev?.resolveUserScope,
+              getCookies: effectiveGetCookies,
+              getSessionUser: effectiveGetSessionUser,
+              resolveUserScope: effectiveResolveUserScope,
               shellCache: 'off',
               debug: extractDebugFlag(resolvedDebug),
             });
@@ -1187,14 +1227,19 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             bootstrapModules: ['/@id/virtual:reknew/client-entry'],
             serverMemoryCache: devMemoryCache,
             userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
-            getCookies: (r: Request) => parseCookieHeader(r.headers.get('cookie')),
-            getSessionUser: resolvedDev?.getSessionUser,
-            resolveUserScope: resolvedDev?.resolveUserScope,
+            getCookies: effectiveGetCookies,
+            getSessionUser: effectiveGetSessionUser,
+            resolveUserScope: effectiveResolveUserScope,
             shellTimeoutMs: resolvedSsr?.shellTimeoutMs,
             cacheQueryAllowlist: resolvedSsr?.cacheQueryAllowlist,
             cacheQueryIgnore: resolvedSsr?.cacheQueryIgnore,
             shellCache: resolvedSsr?.shellCache,
+            buildId: resolvedServer?.buildId,
+            lang: resolvedServer?.lang,
+            rootId: resolvedServer?.rootId,
+            cspTemplate: resolvedServer?.cspTemplate,
             debug: extractDebugFlag(resolvedDebug),
+            onLog: resolvedServer?.onLog,
           });
 
           const contentType = ssrResponse.headers.get('content-type') ?? '';
@@ -1221,12 +1266,12 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               effectiveMatchesMiddlewarePattern(reqPath, mwMod.config?.matcher)
             ) {
               const webReq = await getWebReq();
-              const initialSessionUser = resolvedDev?.getSessionUser
-                ? await resolvedDev.getSessionUser(webReq)
+              const initialSessionUser = effectiveGetSessionUser
+                ? await effectiveGetSessionUser(webReq)
                 : undefined;
               const mwCtx = effectiveCreateRequestContext({
                 currentScope: 'private',
-                cookies: parseCookieHeader(webReq.headers.get('cookie')),
+                cookies: effectiveGetCookies(webReq),
                 headers: webReq.headers,
                 sessionUser: initialSessionUser,
               });

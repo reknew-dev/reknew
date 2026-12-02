@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as viteEntry from '../../packages/reknew/src/compiler/index';
 import { reknew } from '../../packages/reknew/src/compiler/vite-plugin';
 import { configureImages, getImageConfig } from '../../packages/reknew/src/runtime/react/image';
-import { serverLoader } from '../../packages/reknew/src/server/loader-action';
+import { getRequestContext, serverAction, serverLoader } from '../../packages/reknew/src/server';
 import { allowExpectedError } from '../setup-integrity-gate';
 
 const devApiItemsRouteMod = {
@@ -2033,6 +2033,397 @@ export default async function middleware(_req, { next }) {
       expect(replacedMock.res.statusCode).toBe(403);
       expect(replacedMock.text()).toBe('Forbidden');
       expect(replacedMock.text()).not.toContain('/@vite/client');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates middleware sessionUser and locals into Vite dev RPC private-batch and action handlers with SSR userScope parity', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-mw-rpc-parity-${Date.now()}`);
+    const privLoaderId = `dev_mw_rpc_loader_${Date.now()}`;
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      `import { serverLoader } from 'reknew';
+export const pageLoader = serverLoader(async () => ({}), { id: '${privLoaderId}', scope: 'private' });
+export default function Home() { pageLoader.read({}); return 'home'; }`,
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'middleware.ts'),
+      `export const config = { matcher: ['/', '/_reknew/:path*'] };
+export default async function middleware(_req, { next }) {
+  return next();
+}`,
+    );
+
+    const privateLoader = serverLoader(
+      async () => {
+        const ctx = getRequestContext();
+        return {
+          sessionUser: ctx?.getSessionUser() ?? null,
+          tenant: ctx?.get?.('tenant') ?? null,
+          requestId: ctx?.requestId ?? null,
+        };
+      },
+      {
+        id: privLoaderId,
+        scope: 'private',
+      },
+    );
+    const mwAction = serverAction(
+      async () => {
+        const ctx = getRequestContext();
+        return {
+          sessionUser: ctx?.getSessionUser() ?? null,
+          tenant: ctx?.get?.('tenant') ?? null,
+          requestId: ctx?.requestId ?? null,
+        };
+      },
+      {
+        id: `dev_mw_rpc_action_${Date.now()}`,
+      },
+    );
+
+    try {
+      const plugin = reknew({
+        security: { secrets: ['dev-mw-secret'] },
+      });
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: {
+            url?: string;
+            method?: string;
+            headers: Record<string, string>;
+            [Symbol.asyncIterator]?: () => AsyncIterator<Buffer>;
+          },
+          res: ReturnType<typeof createMockMiddlewareResponse>['res'],
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        transformIndexHtml: async (_url: string, html: string) => html,
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            const serverMod = await import('../../packages/reknew/src/server');
+            return {
+              handleRpcRequest: serverMod.handleRpcRequest,
+              handleApiRoute: serverMod.handleApiRoute,
+              runMiddleware: serverMod.runMiddleware,
+              matchesMiddlewarePattern: serverMod.matchesMiddlewarePattern,
+              createRequestContext: serverMod.createRequestContext,
+              getRequestContext: serverMod.getRequestContext,
+              getAllServerLoaders: serverMod.getAllServerLoaders,
+              getAllServerActions: serverMod.getAllServerActions,
+              handleSsr: serverMod.handleSsr,
+            };
+          }
+          if (id.endsWith('app/middleware.ts')) {
+            return {
+              config: { matcher: ['/', '/_reknew/:path*'] },
+              default: async (
+                _req: Request,
+                ctx: {
+                  setSessionUser: (user: unknown) => void;
+                  set: (key: string, value: unknown) => void;
+                  next: () => Promise<Response>;
+                },
+              ) => {
+                ctx.setSessionUser({ id: 'mw_u42' });
+                ctx.set('tenant', 'dev-acme');
+                return ctx.next();
+              },
+            };
+          }
+          const React = await import('react');
+          return {
+            default: () => React.createElement('div', null, 'home'),
+            pageLoader: privateLoader,
+          };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const ssrMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: '/',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'text/html' },
+        },
+        ssrMock.res,
+        () => {},
+      );
+      expect(ssrMock.res.statusCode).toBe(200);
+      const ssrHtml = ssrMock.text();
+      const cacheMatch = ssrHtml.match(
+        /<script[^>]*id="__REKNEW_CACHE__"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(cacheMatch).not.toBeNull();
+      const ssrCacheJson = JSON.parse(cacheMatch?.[1] ?? '{}') as { userScope?: string };
+      expect(ssrCacheJson.userScope).toMatch(/^hmac_/);
+
+      const batchMock = createMockMiddlewareResponse();
+      const batchBody = Buffer.from(
+        JSON.stringify({ loaders: [{ loaderId: privateLoader.id, args: {} }] }),
+        'utf8',
+      );
+      await middleware?.(
+        {
+          url: '/_reknew/private-batch',
+          method: 'POST',
+          headers: {
+            host: 'localhost:5173',
+            origin: 'http://localhost:5173',
+            'content-type': 'application/json',
+            'x-reknew-request': '1',
+            accept: 'application/json',
+          },
+          async *[Symbol.asyncIterator]() {
+            yield batchBody;
+          },
+        },
+        batchMock.res,
+        () => {},
+      );
+      expect(batchMock.res.statusCode).toBe(200);
+      const batchJson = JSON.parse(batchMock.text()) as {
+        userScope?: string;
+        updated: Record<
+          string,
+          { data?: { sessionUser?: unknown; tenant?: unknown; requestId?: string | null } }
+        >;
+      };
+      expect(batchJson.userScope).toBe(ssrCacheJson.userScope);
+      const batchEntry = Object.values(batchJson.updated)[0];
+      expect(batchEntry?.data?.sessionUser).toEqual({ id: 'mw_u42' });
+      expect(batchEntry?.data?.tenant).toBe('dev-acme');
+      expect(batchEntry?.data?.requestId).toBeTruthy();
+
+      const actionMock = createMockMiddlewareResponse();
+      const actionBody = Buffer.from(JSON.stringify({ args: { ok: true } }), 'utf8');
+      await middleware?.(
+        {
+          url: `/_reknew/action/${mwAction.id}`,
+          method: 'POST',
+          headers: {
+            host: 'localhost:5173',
+            origin: 'http://localhost:5173',
+            'content-type': 'application/json',
+            'x-reknew-request': '1',
+            accept: 'application/json',
+          },
+          async *[Symbol.asyncIterator]() {
+            yield actionBody;
+          },
+        },
+        actionMock.res,
+        () => {},
+      );
+      expect(actionMock.res.statusCode).toBe(200);
+      const actionJson = JSON.parse(actionMock.text()) as {
+        userScope?: string;
+        actionResult?: { sessionUser?: unknown; tenant?: unknown; requestId?: string | null };
+      };
+      expect(actionJson.userScope).toBe(ssrCacheJson.userScope);
+      expect(actionJson.actionResult?.sessionUser).toEqual({ id: 'mw_u42' });
+      expect(actionJson.actionResult?.tenant).toBe('dev-acme');
+      expect(actionJson.actionResult?.requestId).toBeTruthy();
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('applies ReknewConfig.server hooks to Vite dev SSR and private-batch without calling getSessionUser on public loader RPC', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-server-config-${Date.now()}`);
+    const pubLoaderId = `dev_srv_pub_loader_${Date.now()}`;
+    const privLoaderId = `dev_srv_priv_loader_${Date.now()}`;
+    mkdirSync(join(tempDir, 'app'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      `import { serverLoader } from 'reknew';
+export const pageLoader = serverLoader(async () => ({}), { id: '${privLoaderId}', scope: 'private' });
+export default function Home() { pageLoader.read({}); return 'home'; }`,
+    );
+    writeFileSync(
+      join(tempDir, 'reknew.config.mjs'),
+      `export default {
+  security: { secrets: ['cfg-secret'] },
+  server: {
+    getSessionUser: () => ({ id: 'from_config_should_be_overridden' }),
+  },
+};`,
+    );
+
+    const publicLoader = serverLoader(
+      async () => {
+        return {
+          publicOk: true,
+        };
+      },
+      {
+        id: pubLoaderId,
+        scope: 'public',
+      },
+    );
+    const privateLoader = serverLoader(
+      async () => {
+        const ctx = getRequestContext();
+        return {
+          sessionUser: ctx?.getSessionUser() ?? null,
+          cookies: ctx?.getCookies() ?? null,
+        };
+      },
+      {
+        id: privLoaderId,
+        scope: 'private',
+      },
+    );
+
+    const getSessionUserSpy = vi.fn(async () => ({ id: 'srv_u99' }));
+
+    try {
+      const plugin = reknew({
+        server: {
+          getSessionUser: getSessionUserSpy,
+        },
+      });
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: {
+            url?: string;
+            method?: string;
+            headers: Record<string, string>;
+            [Symbol.asyncIterator]?: () => AsyncIterator<Buffer>;
+          },
+          res: ReturnType<typeof createMockMiddlewareResponse>['res'],
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        transformIndexHtml: async (_url: string, html: string) => html,
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            const serverMod = await import('../../packages/reknew/src/server');
+            return {
+              handleRpcRequest: serverMod.handleRpcRequest,
+              handleApiRoute: serverMod.handleApiRoute,
+              runMiddleware: serverMod.runMiddleware,
+              matchesMiddlewarePattern: serverMod.matchesMiddlewarePattern,
+              createRequestContext: serverMod.createRequestContext,
+              getRequestContext: serverMod.getRequestContext,
+              getAllServerLoaders: serverMod.getAllServerLoaders,
+              getAllServerActions: serverMod.getAllServerActions,
+              handleSsr: serverMod.handleSsr,
+            };
+          }
+          const React = await import('react');
+          return {
+            default: () => React.createElement('div', null, 'home'),
+            pageLoader: privateLoader,
+          };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const publicMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: `/_reknew/loader/${publicLoader.id}?args=${encodeURIComponent(JSON.stringify({}))}`,
+          method: 'GET',
+          headers: {
+            host: 'localhost:5173',
+            cookie: 'sid=secret',
+            'x-reknew-request': '1',
+            accept: 'application/json',
+          },
+        },
+        publicMock.res,
+        () => {},
+      );
+      expect(publicMock.res.statusCode).toBe(200);
+      expect(getSessionUserSpy).toHaveBeenCalledTimes(0);
+      const pubJson = JSON.parse(publicMock.text()) as {
+        data?: { publicOk?: boolean };
+      };
+      expect(pubJson.data).toEqual({
+        publicOk: true,
+      });
+
+      const batchMock = createMockMiddlewareResponse();
+      const batchBody = Buffer.from(
+        JSON.stringify({ loaders: [{ loaderId: privateLoader.id, args: {} }] }),
+        'utf8',
+      );
+      await middleware?.(
+        {
+          url: '/_reknew/private-batch',
+          method: 'POST',
+          headers: {
+            host: 'localhost:5173',
+            origin: 'http://localhost:5173',
+            cookie: 'sid=secret',
+            'content-type': 'application/json',
+            'x-reknew-request': '1',
+            accept: 'application/json',
+          },
+          async *[Symbol.asyncIterator]() {
+            yield batchBody;
+          },
+        },
+        batchMock.res,
+        () => {},
+      );
+      expect(batchMock.res.statusCode).toBe(200);
+      expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
+      const batchJson = JSON.parse(batchMock.text()) as {
+        userScope?: string;
+        updated: Record<
+          string,
+          { data?: { sessionUser?: unknown; cookies?: Record<string, string> } }
+        >;
+      };
+      expect(batchJson.userScope).toMatch(/^hmac_/);
+      const batchEntry = Object.values(batchJson.updated)[0];
+      expect(batchEntry?.data?.sessionUser).toEqual({ id: 'srv_u99' });
+      expect(batchEntry?.data?.cookies).toEqual({ sid: 'secret' });
+
+      const ssrMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: '/',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'text/html' },
+        },
+        ssrMock.res,
+        () => {},
+      );
+      expect(ssrMock.res.statusCode).toBe(200);
+      expect(getSessionUserSpy).toHaveBeenCalledTimes(2);
+      const cacheMatch = ssrMock
+        .text()
+        .match(/<script[^>]*id="__REKNEW_CACHE__"[^>]*>([\s\S]*?)<\/script>/);
+      const ssrCacheJson = JSON.parse(cacheMatch?.[1] ?? '{}') as { userScope?: string };
+      expect(ssrCacheJson.userScope).toBe(batchJson.userScope);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
