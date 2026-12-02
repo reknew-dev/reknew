@@ -48,12 +48,11 @@ function buildImageUrl(
   const hashIndex = src.indexOf('#');
   const basePart = hashIndex !== -1 ? src.slice(0, hashIndex) : src;
   const hashPart = hashIndex !== -1 ? src.slice(hashIndex) : '';
-  const queryIndex = basePart.indexOf('?');
-  const pathnamePart = queryIndex !== -1 ? basePart.slice(0, queryIndex) : basePart;
-  const searchParams = new URLSearchParams(queryIndex !== -1 ? basePart.slice(queryIndex + 1) : '');
+  const searchParams = new URLSearchParams();
+  searchParams.set('url', basePart);
   searchParams.set('w', String(width));
   searchParams.set('q', String(quality));
-  return `${pathnamePart}?${searchParams.toString()}${hashPart}`;
+  return `/_reknew/image?${searchParams.toString()}${hashPart}`;
 }
 
 function findReusedImageSource(src: string): string | undefined {
@@ -82,11 +81,22 @@ function findReusedImageSource(src: string): string | undefined {
     }
     try {
       const entryUrl = new URL(entry.name, window.location.origin);
-      if (
-        entryUrl.origin === targetUrl.origin &&
-        entryUrl.pathname === targetUrl.pathname &&
-        entryUrl.href !== targetUrl.href
-      ) {
+      if (entryUrl.origin !== targetUrl.origin || entryUrl.href === targetUrl.href) {
+        continue;
+      }
+      let candidatePathname = entryUrl.pathname;
+      if (entryUrl.pathname === '/_reknew/image') {
+        const wrappedUrl = entryUrl.searchParams.get('url');
+        if (!wrappedUrl) {
+          continue;
+        }
+        const resolvedWrapped = new URL(wrappedUrl, window.location.origin);
+        if (resolvedWrapped.origin !== targetUrl.origin) {
+          continue;
+        }
+        candidatePathname = resolvedWrapped.pathname;
+      }
+      if (candidatePathname === targetUrl.pathname) {
         return entry.name;
       }
     } catch {}
