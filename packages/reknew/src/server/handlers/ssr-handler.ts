@@ -159,6 +159,85 @@ function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
   );
 }
 
+const explicitPreloadArgsMap = new WeakMap<object, unknown>();
+
+function resolveEffectiveLoaderArgs(
+  loader: AnyServerLoader,
+  params: Record<string, string>,
+  searchParams: URLSearchParams,
+): unknown {
+  if (explicitPreloadArgsMap.has(loader)) {
+    return explicitPreloadArgsMap.get(loader);
+  }
+  return resolveLoaderArgs(loader, params, searchParams);
+}
+
+function buildEffectiveMatchedRoute(
+  matchedRoute: MatchedRoute,
+  effectiveSearchParams: URLSearchParams,
+): MatchedRoute {
+  if (typeof matchedRoute.preloadLoaders !== 'function') {
+    return matchedRoute;
+  }
+
+  let extraItems: ReturnType<NonNullable<MatchedRoute['preloadLoaders']>> = [];
+  try {
+    const raw = matchedRoute.preloadLoaders({
+      params: matchedRoute.params,
+      searchParams: effectiveSearchParams,
+    });
+    if (Array.isArray(raw)) {
+      extraItems = raw;
+    }
+  } catch {
+    return matchedRoute;
+  }
+
+  if (extraItems.length === 0) {
+    return matchedRoute;
+  }
+
+  const combinedLoaders: AnyServerLoader[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const loader of matchedRoute.loaders ?? []) {
+    const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
+    seenKeys.add(buildLoaderCacheKey(loader.id, rawArgs));
+    combinedLoaders.push(loader);
+  }
+
+  for (const item of extraItems) {
+    if (!item?.loader) {
+      continue;
+    }
+    const targetLoader = item.loader as AnyServerLoader;
+    const key = buildLoaderCacheKey(targetLoader.id, item.args);
+    if (seenKeys.has(key)) {
+      continue;
+    }
+    seenKeys.add(key);
+
+    const wrappedLoader =
+      typeof targetLoader === 'function'
+        ? (Object.defineProperties(
+            (args?: unknown) => targetLoader(args),
+            Object.getOwnPropertyDescriptors(targetLoader),
+          ) as AnyServerLoader)
+        : (Object.defineProperties(
+            {},
+            Object.getOwnPropertyDescriptors(targetLoader),
+          ) as AnyServerLoader);
+
+    explicitPreloadArgsMap.set(wrappedLoader, item.args);
+    combinedLoaders.push(wrappedLoader);
+  }
+
+  return {
+    ...matchedRoute,
+    loaders: combinedLoaders,
+  };
+}
+
 function isPurePublicRoute(matchedRoute: MatchedRoute): boolean {
   if (matchedRoute.head?.loader) {
     const headScope = matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
@@ -602,16 +681,15 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   };
 
   const url = new URL(request.url);
-  const matchedRoute = options.manifest.match(url.pathname);
+  const rawMatchedRoute = options.manifest.match(url.pathname);
 
-  if (!matchedRoute) {
+  if (!rawMatchedRoute) {
     return renderNotFoundHtmlResponse(request, options, options.manifest.notFound, [
       options.manifest.rootLayout,
     ]);
   }
 
   const shellCacheMode = options.shellCache ?? 'all';
-  const isPurePublic = isPurePublicRoute(matchedRoute);
   const isGetOrHead = request.method === 'GET' || request.method === 'HEAD';
   const searchSuffix = buildCanonicalSearchSuffix(url.searchParams, options);
   const routerInitialSearch =
@@ -620,6 +698,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     options.cacheQueryAllowlist || options.cacheQueryIgnore
       ? new URLSearchParams(searchSuffix)
       : url.searchParams;
+  const matchedRoute = buildEffectiveMatchedRoute(rawMatchedRoute, effectiveSearchParams);
+  const isPurePublic = isPurePublicRoute(matchedRoute);
   const cacheKey = `shell:${url.pathname}${searchSuffix}`;
 
   if (isPurePublic && isGetOrHead && options.serverMemoryCache && shellCacheMode !== 'off') {
@@ -630,7 +710,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const ttlSeconds = Math.max(0, Math.round(remainingHtmlTtlMs / 1000));
       const debugLoaders: DebugLoaderLogEntry[] = await Promise.all(
         (matchedRoute.loaders ?? []).map(async (loader) => {
-          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
+          const rawArgs = resolveEffectiveLoaderArgs(
+            loader,
+            matchedRoute.params,
+            effectiveSearchParams,
+          );
           const validatedArgs = parseLoaderArgsSafe(loader, rawArgs).value;
           const tags = evaluateLoaderTagsSafe(loader, validatedArgs);
           let loaderTtlSeconds = ttlSeconds;
@@ -730,7 +814,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       );
       shellTtlMs = remainingShellTtlMs;
       for (const loader of loaderClassification.publicLoaders) {
-        const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
+        const rawArgs = resolveEffectiveLoaderArgs(
+          loader,
+          matchedRoute.params,
+          effectiveSearchParams,
+        );
         const args = parseLoaderArgsSafe(loader, rawArgs).value;
         const tags = evaluateLoaderTagsSafe(loader, args);
         let loaderTtlSeconds = Math.max(0, Math.round(remainingShellTtlMs / 1000));
@@ -876,7 +964,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const publicLoaderResults = await Promise.all(
         loaderClassification.publicLoaders.map(async (loader) => {
-          const args = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
+          const args = resolveEffectiveLoaderArgs(
+            loader,
+            matchedRoute.params,
+            effectiveSearchParams,
+          );
           const parsed = parseLoaderArgsSafe(loader, args);
           const validatedKey = buildLoaderCacheKey(loader.id, parsed.value);
           const cacheKey = buildLoaderCacheKey(loader.id, args);
@@ -1095,7 +1187,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       if (request.method === 'HEAD') {
         for (const loader of loaderClassification.privateLoaders) {
-          const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
+          const rawArgs = resolveEffectiveLoaderArgs(
+            loader,
+            matchedRoute.params,
+            effectiveSearchParams,
+          );
           const args = parseLoaderArgsSafe(loader, rawArgs).value;
           const tags = evaluateLoaderTagsSafe(loader, args);
           debugLoaders.push({
@@ -1173,7 +1269,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           await runWithRequestContext(requestContext, async () => {
             await Promise.allSettled(
               loaderClassification.privateLoaders.map(async (loader, idx) => {
-                const args = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
+                const args = resolveEffectiveLoaderArgs(
+                  loader,
+                  matchedRoute.params,
+                  effectiveSearchParams,
+                );
                 const cacheKey = buildLoaderCacheKey(loader.id, args);
                 const staleTime = loader.options?.staleTime ?? 0;
                 let validatedArgs: unknown = args;
@@ -1350,7 +1450,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         ReturnType<typeof parseLoaderArgsSafe>
       >();
       for (const l of matchedRoute.loaders ?? []) {
-        const rawArgs = resolveLoaderArgs(l, matchedRoute.params, effectiveSearchParams);
+        const rawArgs = resolveEffectiveLoaderArgs(l, matchedRoute.params, effectiveSearchParams);
         hoistedKeys.push(buildLoaderCacheKey(l.id, rawArgs));
         const parsed = parseLoaderArgsSafe(l, rawArgs);
         preParsedRouteLoaders.set(l, parsed);
@@ -1558,7 +1658,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           matchedRoute.loaders.map(async (loader) => {
             const scope =
               (loader.options?.scope ?? loader.scope) === 'public' ? 'public' : 'private';
-            const args = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
+            const args = resolveEffectiveLoaderArgs(
+              loader,
+              matchedRoute.params,
+              effectiveSearchParams,
+            );
             const preParsed =
               preParsedRouteLoaders.get(loader) ?? parseLoaderArgsSafe(loader, args);
             const validatedArgs = preParsed.value;

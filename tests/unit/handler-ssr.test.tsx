@@ -1217,6 +1217,54 @@ describe('handleSsr streaming SSR handler', () => {
     const matchedHtml = await matchedRes.text();
     expect(matchedHtml).toContain('postId:404');
   });
+
+  it('executes optional matchedRoute.preloadLoaders entries in parallel with deduplication and hydrates #__REKNEW_CACHE__', async () => {
+    let calls = 0;
+    const computedLoader = serverLoader(
+      async ({ key }: { key: string }) => {
+        calls += 1;
+        return { value: `computed:${key}` };
+      },
+      {
+        id: 'computedPreloadLoader',
+        scope: 'public',
+        staleTime: 60_000,
+      },
+    );
+
+    const res = await handleSsr(new Request('https://example.com/computed/42'), {
+      manifest: {
+        routes: [],
+        match: (pathname: string) => {
+          if (pathname === '/computed/42') {
+            return {
+              id: 'computed-route',
+              pattern: '^/computed/:id$',
+              params: { id: '42' },
+              component: () => <ComputedPreloadPage loader={computedLoader} id="42" />,
+              loaders: [],
+              preloadLoaders: ({ params }) => [
+                { loader: computedLoader, args: { key: `prefix_${params.id}` } },
+                { loader: computedLoader, args: { key: `prefix_${params.id}` } },
+              ],
+            };
+          }
+          return null;
+        },
+      },
+      shellCache: 'off',
+    });
+
+    expect(res.status).toBe(200);
+    expect(calls).toBe(1);
+    const html = await res.text();
+    expect(html).toContain('computed:prefix_42');
+    const cacheMatch = html.match(/id="__REKNEW_CACHE__">([\s\S]*?)<\/script>/);
+    const cacheJson = JSON.parse(cacheMatch?.[1] ?? '{}');
+    expect(cacheJson['computedPreloadLoader:{"key":"prefix_42"}']?.data).toEqual({
+      value: 'computed:prefix_42',
+    });
+  });
 });
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
@@ -1246,6 +1294,17 @@ function HeadRawArgsItemPage({
 }) {
   const data = loader.read({ id: '1' } as unknown as { id: string; page: number });
   return <div data-testid="item">{`${data.id}:${data.page}`}</div>;
+}
+
+function ComputedPreloadPage({
+  loader,
+  id,
+}: {
+  loader: { read: (args: { key: string }) => { value: string } };
+  id: string;
+}) {
+  const result = loader.read({ key: `prefix_${id}` });
+  return <div data-testid="computed-val">{result.value}</div>;
 }
 
 const rootLayoutNavLoader = serverLoader<Record<string, never>, { nav: string }>(
