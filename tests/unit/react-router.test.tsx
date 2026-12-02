@@ -2001,7 +2001,7 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
           component: Matched404PostPage,
           layouts: [Matched404PostLayout],
           notFound: Matched404PostNotFound,
-          loaders: [wrappedMatched404Loader],
+          loaders: [matched404ArticleLoader as unknown as AnyServerLoader],
         },
       ],
       match: (p) => {
@@ -2009,7 +2009,7 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
           return {
             id: 'home',
             pattern: '/',
-            params: {},
+            params: {} as Record<string, string>,
             component: Matched404HomePage,
             loaders: [],
           };
@@ -2018,11 +2018,11 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
           return {
             id: 'post',
             pattern: '/posts/:postId',
-            params: { postId: '999' },
+            params: { postId: '999' } as Record<string, string>,
             component: Matched404PostPage,
             layouts: [Matched404PostLayout],
             notFound: Matched404PostNotFound,
-            loaders: [wrappedMatched404Loader],
+            loaders: [matched404ArticleLoader as unknown as AnyServerLoader],
           };
         }
         return null;
@@ -2150,23 +2150,14 @@ function Matched404HomePage() {
 
 const matched404ArticleLoader = __createLoaderProxy<{ postId: string }, { title: string }>(
   'matched404ArticleLoader',
-  'public',
-);
-
-const wrappedMatched404Loader = Object.assign(
-  (a: unknown) => matched404ArticleLoader(a as { postId: string }),
   {
-    id: 'matched404ArticleLoader',
-    scope: 'public' as const,
-    read: matched404ArticleLoader.read,
-    prefetch: matched404ArticleLoader.prefetch,
-    key: matched404ArticleLoader.key,
-    argsSource: 'params' as const,
+    scope: 'public',
+    argsSource: 'params',
     paramKeyMap: { postId: 'postId' },
   },
 );
 
 function Matched404PostPage() {
-  const data = wrappedMatched404Loader.read({ postId: '999' });
+  const data = matched404ArticleLoader.read({ postId: '999' });
   return <div data-testid="post-body">{data.title}</div>;
 }
