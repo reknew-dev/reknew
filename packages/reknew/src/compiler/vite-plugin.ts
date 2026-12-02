@@ -1210,14 +1210,30 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           ? `configureImages({ breakpoints: ${JSON.stringify(resolvedImages?.breakpoints)} });\n\n`
           : '';
         return `import React from 'react';
-import { RouterRoot, hydrateClient${imageImport} } from 'reknew';
+import { RouterRoot, hydrateClient, isInitialNotFound${imageImport} } from 'reknew';
 import manifest from 'virtual:reknew/routes';
 
 ${imageSetup}async function bootstrap() {
+  const initialNotFound = isInitialNotFound();
   const matched = manifest.match(window.location.pathname);
-  if (matched && typeof matched.preload === 'function') {
+  if (matched && !initialNotFound && typeof matched.preload === 'function') {
     try {
       await matched.preload();
+    } catch {}
+  } else if (matched && initialNotFound) {
+    const nfLayouts =
+      matched.layouts && matched.layouts.length > 0
+        ? matched.layouts
+        : matched.layout
+          ? [matched.layout]
+          : [];
+    try {
+      await Promise.all(
+        [
+          ...nfLayouts.map((l) => l?.preload?.()),
+          (matched.notFound ?? manifest.notFound)?.preload?.(),
+        ].filter(Boolean),
+      );
     } catch {}
   } else if (!matched) {
     try {
@@ -1233,6 +1249,7 @@ ${imageSetup}async function bootstrap() {
     element: React.createElement(RouterRoot, {
       manifest,
       initialPath: window.location.pathname + window.location.search,
+      initialNotFound,
       notFoundComponent: manifest.notFound,
       errorComponent: manifest.error,
     }),

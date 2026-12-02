@@ -547,6 +547,7 @@ async function renderNotFoundHtmlResponse(
   });
   const initialCacheJson = safeJsonSerialize({
     ...resolvedNotFoundCache,
+    __notFound: true,
     ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
   });
   const cacheScriptTag = `<script type="application/json" id="__REKNEW_CACHE__">${initialCacheJson}</script>`;

@@ -15,6 +15,7 @@ export {
   type HydrateClientOptions,
   hydrateClient,
   ingestInitialCache,
+  isInitialNotFound,
 } from './runtime/client-entry';
 export {
   DataCacheContext,
