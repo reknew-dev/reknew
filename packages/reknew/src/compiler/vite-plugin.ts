@@ -1254,7 +1254,13 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             return next();
           }
 
-          if (isDevSsrHtmlStream) {
+          const finalContentType = finalResponse.headers.get('content-type') ?? '';
+          if (
+            isDevSsrHtmlStream &&
+            req.method !== 'HEAD' &&
+            finalResponse.status !== 304 &&
+            finalContentType.includes('text/html')
+          ) {
             const nonce = extractCspNonce(finalResponse.headers.get('content-security-policy'));
             const devHeadScripts = await extractDevHeadScripts(
               server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
