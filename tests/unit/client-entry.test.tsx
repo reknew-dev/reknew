@@ -310,4 +310,25 @@ describe('client-entry hydration and streaming queue', () => {
       ),
     ).toBe(false);
   });
+
+  it('detects __notFound: true via isInitialNotFound and skips storing __notFound as a DataCache entry', async () => {
+    const { isInitialNotFound } = await import('../../packages/reknew/src/runtime/client-entry');
+    document.body.innerHTML = '';
+    const script = document.createElement('script');
+    script.id = '__REKNEW_CACHE__';
+    script.type = 'application/json';
+    script.textContent = JSON.stringify({
+      __notFound: true,
+      buildId: 'nf-build',
+      'navLoader:{}': { data: { ok: true }, scope: 'public', staleTime: 60_000 },
+    });
+    document.body.appendChild(script);
+
+    expect(isInitialNotFound(document)).toBe(true);
+
+    const cache = createDataCache({});
+    ingestInitialCache(cache, document, window);
+    expect(cache.getSnapshot('__notFound').status).toBe('pending');
+    expect(cache.getSnapshot('navLoader:{}').data).toEqual({ ok: true });
+  });
 });

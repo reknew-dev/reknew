@@ -215,5 +215,7 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
 
     expect(clientEntryCode).toContain('manifest.rootLayout?.preload?.()');
     expect(clientEntryCode).toContain('manifest.notFound?.preload?.()');
+    expect(clientEntryCode).toContain('isInitialNotFound');
+    expect(clientEntryCode).toContain('initialNotFound');
   });
 });

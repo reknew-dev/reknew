@@ -1982,6 +1982,69 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       errorSpy.mockRestore();
     }
   });
+
+  it('hydrates matched route directly in route not-found mode when initialNotFound is true without refetching and resets on navigation', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ status: 200, data: { title: 'Post' } });
+    const cache = createDataCache({ fetcher });
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'home',
+          pattern: '/',
+          component: Matched404HomePage,
+          loaders: [],
+        },
+        {
+          id: 'post',
+          pattern: '/posts/:postId',
+          component: Matched404PostPage,
+          layouts: [Matched404PostLayout],
+          notFound: Matched404PostNotFound,
+          loaders: [matched404ArticleLoader as unknown as AnyServerLoader],
+        },
+      ],
+      match: (p) => {
+        if (p === '/') {
+          return {
+            id: 'home',
+            pattern: '/',
+            params: {} as Record<string, string>,
+            component: Matched404HomePage,
+            loaders: [],
+          };
+        }
+        if (p === '/posts/999') {
+          return {
+            id: 'post',
+            pattern: '/posts/:postId',
+            params: { postId: '999' } as Record<string, string>,
+            component: Matched404PostPage,
+            layouts: [Matched404PostLayout],
+            notFound: Matched404PostNotFound,
+            loaders: [matched404ArticleLoader as unknown as AnyServerLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot initialPath="/posts/999" manifest={manifest} initialNotFound={true} />
+      </DataCacheProvider>,
+    );
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(screen.getByTestId('matched-404-layout')).toBeTruthy();
+    expect(screen.getByTestId('matched-404-view').textContent).toContain('Post 999 Not Found');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    expect(screen.getByTestId('home-after-404').textContent).toBe('Home');
+  });
 });
 
 function SameRouteProbe({
@@ -2066,4 +2129,33 @@ function GatedLoginPage() {
 
 function LazyBoundaryThrowingPage(): React.ReactElement {
   throw new Error('Lazy boundary boom');
+}
+
+function Matched404PostLayout({ children }: { children: ReactNode }) {
+  return <section data-testid="matched-404-layout">{children}</section>;
+}
+
+function Matched404PostNotFound() {
+  return (
+    <div data-testid="matched-404-view">
+      <span>Post 999 Not Found</span>
+      <TestNavButton to="/" />
+    </div>
+  );
+}
+
+function Matched404HomePage() {
+  return <div data-testid="home-after-404">Home</div>;
+}
+
+const matched404ArticleLoader = __createLoaderProxy<{ postId: string }, { title: string }>(
+  'matched404ArticleLoader',
+  {
+    scope: 'public',
+  },
+);
+
+function Matched404PostPage() {
+  const data = matched404ArticleLoader.read({ postId: '999' });
+  return <div data-testid="post-body">{data.title}</div>;
 }

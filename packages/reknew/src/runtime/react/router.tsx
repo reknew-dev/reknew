@@ -286,6 +286,8 @@ function RouteResolvedMarker({
 
 export interface RouterRootProps {
   initialPath?: string;
+  /** When true, initializes the matched route directly in its not-found state for SSR 404 hydration parity. */
+  initialNotFound?: boolean;
   manifest?: RouteManifest;
   loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
@@ -381,6 +383,7 @@ function syncHeadTags(meta: HeadMetadata): void {
 
 export function RouterRoot({
   initialPath,
+  initialNotFound,
   manifest,
   loadingComponent,
   notFoundComponent,
@@ -411,7 +414,9 @@ export function RouterRoot({
   });
 
   const [isNavigating, setIsNavigating] = useState(false);
-  const [notFoundTriggered, setNotFoundTriggered] = useState(false);
+  const [notFoundMode, setNotFoundMode] = useState<'none' | 'route' | 'root'>(() =>
+    initialNotFound ? 'route' : 'none',
+  );
   const [resolvedVersion, setResolvedVersion] = useState(0);
   const navStartTimeRef = useRef<number | null>(null);
   const initialTitleRef = useRef<string | null>(null);
@@ -575,7 +580,7 @@ export function RouterRoot({
         );
       }
       syncHoistedKeysForRoute(nextPathname, nextSearchParams);
-      setNotFoundTriggered(false);
+      setNotFoundMode('none');
       setIsNavigating(isSameRoute ? false : Boolean(manifest));
       setPathname(nextPathname);
       setSearchParams(nextSearchParams);
@@ -642,7 +647,7 @@ export function RouterRoot({
       if (manifest) {
         prevLayoutChunksRef.current = new Set(manifest.match(pathname)?.layoutChunks ?? []);
       }
-      setNotFoundTriggered(false);
+      setNotFoundMode('none');
       setIsNavigating(isSameRoute ? false : Boolean(manifest));
 
       if (options?.replace) {
@@ -755,7 +760,7 @@ export function RouterRoot({
 
   let routeElement: ReactNode = null;
   if (manifest) {
-    if (!matched || notFoundTriggered) {
+    if (!matched || notFoundMode !== 'none') {
       let notFoundContent: ReactNode = (
         <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
           <EffectiveNotFound />
@@ -771,12 +776,31 @@ export function RouterRoot({
             </RootLayoutComp>
           </Suspense>
         );
+      } else if (matched && notFoundMode === 'route') {
+        const nfLayouts =
+          matched.layouts && matched.layouts.length > 0
+            ? matched.layouts
+            : matched.layout
+              ? [matched.layout]
+              : [];
+        for (let i = nfLayouts.length - 1; i >= 0; i--) {
+          const LayoutComp = nfLayouts[i];
+          if (LayoutComp) {
+            notFoundContent = (
+              <Suspense fallback={EffectiveLoading ? <EffectiveLoading /> : null}>
+                <LayoutComp params={currentParams} searchParams={searchParams}>
+                  {notFoundContent}
+                </LayoutComp>
+              </Suspense>
+            );
+          }
+        }
       }
       routeElement = (
         <RouteErrorBoundary
           key={pathname}
           onRedirect={(location) => navigate(location, { replace: true })}
-          onNotFound={() => setNotFoundTriggered(true)}
+          onNotFound={() => setNotFoundMode('root')}
           onError={() => setIsNavigating(false)}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}
@@ -837,7 +861,7 @@ export function RouterRoot({
         <RouteErrorBoundary
           resetKey={boundaryResetKey}
           onRedirect={(location) => navigate(location, { replace: true })}
-          onNotFound={() => setNotFoundTriggered(true)}
+          onNotFound={() => setNotFoundMode('root')}
           onError={() => setIsNavigating(false)}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}

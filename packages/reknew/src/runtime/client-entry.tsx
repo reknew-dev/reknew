@@ -20,6 +20,20 @@ declare global {
   }
 }
 
+export function isInitialNotFound(doc?: Document): boolean {
+  const currentDoc = doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const scriptEl = currentDoc?.getElementById('__REKNEW_CACHE__');
+  if (!scriptEl?.textContent) {
+    return false;
+  }
+  try {
+    const payload = JSON.parse(scriptEl.textContent) as { __notFound?: unknown };
+    return payload?.__notFound === true;
+  } catch {
+    return false;
+  }
+}
+
 export function isExpectedShellAbortError(error: unknown, isShellHydration = false): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (
@@ -97,7 +111,10 @@ function applyCacheScriptElement(
         : (payload as Record<string, unknown>);
 
       for (const [key, value] of Object.entries(entries)) {
-        if (!hasEntriesWrapper && (key === 'userScope' || key === 'buildId')) {
+        if (
+          !hasEntriesWrapper &&
+          (key === 'userScope' || key === 'buildId' || key === '__notFound')
+        ) {
           continue;
         }
         if (value && typeof value === 'object' && 'data' in value) {
