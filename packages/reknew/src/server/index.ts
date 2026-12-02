@@ -1,6 +1,7 @@
 export {
   createEdgeHandler,
   createRequestHandler,
+  detectRuntimeMode,
   type ReknewServerOptions,
   resolveBootstrapAssets,
   type ViteManifestChunk,
