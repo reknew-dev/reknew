@@ -70,6 +70,9 @@ describe('create-reknew project scaffolding', () => {
     expect(readFileSync(join(tempDir, 'app/api/health/route.ts'), 'utf8')).toContain(
       'export function GET',
     );
+    const errorTsx = readFileSync(join(tempDir, 'app/error.tsx'), 'utf8');
+    expect(errorTsx).toContain('error: unknown');
+    expect(errorTsx).toContain('error instanceof Error');
   });
 
   it('throws and preserves existing files when target directory is non-empty', () => {
