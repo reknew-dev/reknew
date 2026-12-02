@@ -1662,9 +1662,14 @@ export default function Page() {
       );
 
       expect(status404).toBe(404);
-      expect(capturedManifest?.match?.('/does-not-exist')).toBeNull();
-      expect(capturedManifest?.notFound).toBeDefined();
-      expect(capturedManifest?.rootLayout).toBeDefined();
+      const manifestSnapshot = capturedManifest as {
+        match?: (path: string) => unknown;
+        notFound?: unknown;
+        rootLayout?: unknown;
+      } | null;
+      expect(manifestSnapshot?.match?.('/does-not-exist')).toBeNull();
+      expect(manifestSnapshot?.notFound).toBeDefined();
+      expect(manifestSnapshot?.rootLayout).toBeDefined();
       const csp = headers404.get('content-security-policy') ?? '';
       expect(csp).toContain('ws:');
       expect(csp).toContain('wss:');
