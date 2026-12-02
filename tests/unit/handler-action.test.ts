@@ -1779,6 +1779,7 @@ describe('Action POST handler (POST /_reknew/action/:actionId)', () => {
         const avatar = formData.get('avatar');
         const hasInternalField = formData.has('__reknew_activeLoaders__');
         profileVersion += 1;
+        await invalidate(profileLoader, { userId: 'u1' });
         return {
           title,
           hasInternalField,
