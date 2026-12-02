@@ -1982,6 +1982,108 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       errorSpy.mockRestore();
     }
   });
+
+  it('hydrates matched route directly in route not-found mode when initialNotFound is true without refetching and resets on navigation', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ status: 200, data: { title: 'Post' } });
+    const cache = createDataCache({ fetcher });
+    const articleLoader = __createLoaderProxy<{ postId: string }, { title: string }>(
+      'matched404ArticleLoader',
+      'public',
+    );
+    const wrappedLoader = Object.assign((a: unknown) => articleLoader(a as { postId: string }), {
+      id: 'matched404ArticleLoader',
+      scope: 'public' as const,
+      read: articleLoader.read,
+      prefetch: articleLoader.prefetch,
+      key: articleLoader.key,
+      argsSource: 'params' as const,
+      paramKeyMap: { postId: 'postId' },
+    });
+
+    function PostPage() {
+      const data = wrappedLoader.read({ postId: '999' });
+      return <div data-testid="post-body">{data.title}</div>;
+    }
+
+    function PostLayout({ children }: { children: ReactNode }) {
+      return <section data-testid="matched-404-layout">{children}</section>;
+    }
+
+    function PostNotFound() {
+      return (
+        <div data-testid="matched-404-view">
+          <span>Post 999 Not Found</span>
+          <TestNavButton to="/" />
+        </div>
+      );
+    }
+
+    function HomePage() {
+      return <div data-testid="home-after-404">Home</div>;
+    }
+
+    const manifest: RouteManifest = {
+      routes: [
+        {
+          id: 'home',
+          pattern: '/',
+          component: HomePage,
+          loaders: [],
+        },
+        {
+          id: 'post',
+          pattern: '/posts/:postId',
+          component: PostPage,
+          layouts: [PostLayout],
+          notFound: PostNotFound,
+          loaders: [wrappedLoader],
+        },
+      ],
+      match: (p) => {
+        if (p === '/') {
+          return {
+            id: 'home',
+            pattern: '/',
+            params: {},
+            component: HomePage,
+            loaders: [],
+          };
+        }
+        if (p === '/posts/999') {
+          return {
+            id: 'post',
+            pattern: '/posts/:postId',
+            params: { postId: '999' },
+            component: PostPage,
+            layouts: [PostLayout],
+            notFound: PostNotFound,
+            loaders: [wrappedLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    render(
+      <DataCacheProvider cache={cache}>
+        <RouterRoot
+          initialPath="/posts/999"
+          manifest={manifest}
+          {...({ initialNotFound: true } as Record<string, unknown>)}
+        />
+      </DataCacheProvider>,
+    );
+
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(screen.getByTestId('matched-404-layout')).toBeTruthy();
+    expect(screen.getByTestId('matched-404-view').textContent).toContain('Post 999 Not Found');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('nav-button'));
+    });
+
+    expect(screen.getByTestId('home-after-404').textContent).toBe('Home');
+  });
 });
 
 function SameRouteProbe({
