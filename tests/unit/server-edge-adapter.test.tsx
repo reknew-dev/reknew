@@ -6,7 +6,18 @@ import {
   serverAction,
   serverLoader,
 } from '../../packages/reknew/src/server/index';
-import type { RouteManifest } from '../../packages/reknew/src/types';
+import type { MatchedApiRoute, RouteManifest } from '../../packages/reknew/src/types';
+
+const edgeApiItemsHandlers = {
+  GET: async (
+    _req: Request,
+    ctx: { params: Record<string, string>; searchParams: URLSearchParams },
+  ) => Response.json({ id: ctx.params.id, filter: ctx.searchParams.get('filter') }),
+  POST: async (req: Request, ctx: { params: Record<string, string> }) => {
+    const payload = await req.json();
+    return Response.json({ created: true, id: ctx.params.id, payload }, { status: 201 });
+  },
+};
 
 const edgeGreetingLoader = serverLoader(async () => ({ message: 'Edge Hello' }), {
   id: 'edgeGreetingLoader',
@@ -336,5 +347,60 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     const errRes = await handler.fetch(new Request('https://edge.example.com/boom'));
     expect(errRes.status).toBe(500);
     expect(await errRes.text()).toBe('Internal Server Error');
+  });
+
+  it('dispatches matched API routes for GET, POST, and 405 before falling through to SSR', async () => {
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [],
+        match: () => null,
+        apiRoutes: [
+          {
+            id: 'api-items-id',
+            pattern: '/api/items/:id',
+            handlers: edgeApiItemsHandlers,
+          },
+        ],
+        matchApi: (pathname: string): MatchedApiRoute | null => {
+          const m = /^\/api\/items\/([^/]+)$/.exec(pathname);
+          if (!m?.[1]) {
+            return null;
+          }
+          return {
+            id: 'api-items-id',
+            pattern: '/api/items/:id',
+            params: { id: m[1] },
+            handlers: edgeApiItemsHandlers,
+          };
+        },
+      },
+      secrets: ['edge-api-secret'],
+    });
+
+    const getRes = await handler.fetch(
+      new Request('https://edge.example.com/api/items/99?filter=active'),
+    );
+    expect(getRes.status).toBe(200);
+    await expect(getRes.json()).resolves.toEqual({ id: '99', filter: 'active' });
+
+    const postRes = await handler.fetch(
+      new Request('https://edge.example.com/api/items/99', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'widget' }),
+      }),
+    );
+    expect(postRes.status).toBe(201);
+    await expect(postRes.json()).resolves.toEqual({
+      created: true,
+      id: '99',
+      payload: { name: 'widget' },
+    });
+
+    const delRes = await handler.fetch(
+      new Request('https://edge.example.com/api/items/99', { method: 'DELETE' }),
+    );
+    expect(delRes.status).toBe(405);
+    expect(delRes.headers.get('Allow')).toBe('GET, HEAD, POST, OPTIONS');
   });
 });

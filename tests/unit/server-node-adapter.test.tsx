@@ -11,7 +11,18 @@ import {
   serverAction,
   serverLoader,
 } from '../../packages/reknew/src/server/index';
-import type { RouteManifest } from '../../packages/reknew/src/types';
+import type { MatchedApiRoute, RouteManifest } from '../../packages/reknew/src/types';
+
+const nodeApiHealthHandlers = {
+  GET: () => Response.json({ status: 'healthy' }),
+};
+
+const nodeApiEchoHandlers = {
+  POST: async (req: Request) => {
+    const body = await req.json();
+    return Response.json({ echoed: body }, { status: 201 });
+  },
+};
 
 const nodeGreetingLoader = serverLoader(async () => ({ message: 'Node Hello' }), {
   id: 'nodeGreetingLoader',
@@ -376,6 +387,68 @@ describe('Node.js production HTTP and static asset adapter', () => {
 
     expect(outcome).toBe('resolved');
     expect(mockRes.listenerCount('drain')).toBe(0);
+  });
+
+  it('serves GET /api/health and POST /api/echo API routes over real node:http server', async () => {
+    const apiHandler = createNodeHandler({
+      manifest: {
+        routes: [],
+        match: () => null,
+        apiRoutes: [
+          { id: 'api-health', pattern: '/api/health', handlers: nodeApiHealthHandlers },
+          { id: 'api-echo', pattern: '/api/echo', handlers: nodeApiEchoHandlers },
+        ],
+        matchApi: (pathname: string): MatchedApiRoute | null => {
+          if (pathname === '/api/health') {
+            return {
+              id: 'api-health',
+              pattern: '/api/health',
+              params: {},
+              handlers: nodeApiHealthHandlers,
+            };
+          }
+          if (pathname === '/api/echo') {
+            return {
+              id: 'api-echo',
+              pattern: '/api/echo',
+              params: {},
+              handlers: nodeApiEchoHandlers,
+            };
+          }
+          return null;
+        },
+      },
+      secrets: ['node-api-secret'],
+    });
+
+    const apiServer = createServer((req, res) => {
+      void apiHandler(req, res);
+    });
+
+    const apiPort = await new Promise<number>((resolve) => {
+      apiServer.listen(0, '127.0.0.1', () => {
+        const addr = apiServer.address();
+        resolve(addr && typeof addr === 'object' ? addr.port : 0);
+      });
+    });
+
+    try {
+      const healthRes = await sendHttpRequest(apiPort, '/api/health');
+      expect(healthRes.statusCode).toBe(200);
+      expect(JSON.parse(healthRes.body)).toEqual({ status: 'healthy' });
+
+      const echoRes = await sendHttpRequest(apiPort, '/api/echo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hello: 'node' }),
+      });
+      expect(echoRes.statusCode).toBe(201);
+      expect(JSON.parse(echoRes.body)).toEqual({ echoed: { hello: 'node' } });
+    } finally {
+      await new Promise<void>((resolve) => {
+        apiServer.close(() => resolve());
+      });
+    }
   });
 });
 

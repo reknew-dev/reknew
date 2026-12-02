@@ -1254,6 +1254,7 @@ bootstrap();
           syncManifestAndTypes();
         }
         const routes = currentManifest?.routes ?? [];
+        const apiRoutes = currentManifest?.apiRoutes ?? [];
 
         const uniqueFiles = new Set<string>();
         if (currentManifest?.rootLayoutFile) uniqueFiles.add(currentManifest.rootLayoutFile);
@@ -1267,6 +1268,9 @@ bootstrap();
           if (route.loadingFile) uniqueFiles.add(route.loadingFile);
           if (route.errorFile) uniqueFiles.add(route.errorFile);
           if (route.notFoundFile) uniqueFiles.add(route.notFoundFile);
+        }
+        for (const apiRoute of apiRoutes) {
+          if (apiRoute.routeFile) uniqueFiles.add(apiRoute.routeFile);
         }
 
         const fileVarMap = new Map<string, string>();
@@ -1328,6 +1332,26 @@ bootstrap();
   }`);
         }
 
+        const apiRouteEntries: string[] = [];
+        for (const apiRoute of apiRoutes) {
+          const modVar = fileVarMap.get(apiRoute.routeFile) ?? 'undefined';
+          apiRouteEntries.push(`  {
+    id: ${JSON.stringify(apiRoute.id)},
+    pattern: ${JSON.stringify(apiRoute.pattern)},
+    regex: new RegExp(${JSON.stringify(apiRoute.pattern)}),
+    paramNames: ${JSON.stringify(apiRoute.paramNames)},
+    handlers: {
+      GET: ${modVar}?.GET,
+      HEAD: ${modVar}?.HEAD,
+      POST: ${modVar}?.POST,
+      PUT: ${modVar}?.PUT,
+      PATCH: ${modVar}?.PATCH,
+      DELETE: ${modVar}?.DELETE,
+      OPTIONS: ${modVar}?.OPTIONS,
+    },
+  }`);
+        }
+
         const hasBreakpoints = Boolean(resolvedImages?.breakpoints);
         const imageImportLine = hasBreakpoints ? "import { configureImages } from 'reknew';\n" : '';
         const imageSetupLine = hasBreakpoints
@@ -1360,6 +1384,10 @@ function resolveHead(pageMod, layoutMods) {
 
 const routes = [
 ${routeEntries.join(',\n')}
+];
+
+const apiRoutes = [
+${apiRouteEntries.join(',\n')}
 ];
 
 function tryDecodeParam(value) {
@@ -1402,9 +1430,34 @@ function match(pathname) {
   return null;
 }
 
+function matchApi(pathname) {
+  const normalized = pathname.startsWith('/') ? pathname : '/' + pathname;
+  for (const r of apiRoutes) {
+    const m = r.regex.exec(normalized);
+    if (m) {
+      const params = {};
+      for (let i = 0; i < r.paramNames.length; i++) {
+        const key = r.paramNames[i];
+        if (key && m[i + 1] !== undefined) {
+          params[key] = tryDecodeParam(m[i + 1]);
+        }
+      }
+      return {
+        id: r.id,
+        pattern: r.pattern,
+        params,
+        handlers: r.handlers,
+      };
+    }
+  }
+  return null;
+}
+
 export const manifest = {
   routes,
   match,
+  apiRoutes,
+  matchApi,
   rootLayout: ${currentManifest?.rootLayoutFile ? `${fileVarMap.get(currentManifest.rootLayoutFile) ?? 'undefined'}?.default` : 'undefined'},
   notFound: ${currentManifest?.rootNotFoundFile ? `${fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined'}?.default` : 'undefined'},
   error: ${currentManifest?.rootErrorFile ? `${fileVarMap.get(currentManifest.rootErrorFile) ?? 'undefined'}?.default` : 'undefined'},

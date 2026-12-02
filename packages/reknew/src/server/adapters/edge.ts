@@ -5,6 +5,7 @@ import type {
   SsrShellCacheMode,
 } from '../../types';
 import type { ActionHandlerOptions, AnyServerAction } from '../handlers/action-handler';
+import { handleApiRoute } from '../handlers/api-handler';
 import type { AnyServerLoader } from '../handlers/public-loader';
 import { handleRpcRequest } from '../handlers/rpc-dispatcher';
 import { handleSsr } from '../handlers/ssr-handler';
@@ -257,6 +258,16 @@ export function createRequestHandler(
         if (rpcResponse) {
           return rpcResponse;
         }
+      }
+
+      const apiResponse = await handleApiRoute(request, {
+        manifest: options.manifest,
+        getCookies,
+        getHeaders,
+        getSessionUser: options.getSessionUser,
+      });
+      if (apiResponse) {
+        return apiResponse;
       }
 
       return await handleSsr(request, {

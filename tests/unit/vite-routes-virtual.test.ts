@@ -218,4 +218,30 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(clientEntryCode).toContain('isInitialNotFound');
     expect(clientEntryCode).toContain('initialNotFound');
   });
+
+  it('emits apiRoutes and matchApi in virtual:reknew/server-manifest when app/api/health/route.ts exists', () => {
+    const appDir = join(tempDir, 'app');
+    mkdirSync(join(appDir, 'api', 'health'), { recursive: true });
+    writeFileSync(join(appDir, 'page.tsx'), 'export default function HomePage() {}');
+    writeFileSync(
+      join(appDir, 'api', 'health', 'route.ts'),
+      'export const GET = () => Response.json({ ok: true });',
+    );
+
+    const plugin = reknew();
+    const configResolved = plugin.configResolved as (config: { root: string }) => void;
+    configResolved({ root: tempDir });
+
+    const buildStart = plugin.buildStart as () => void;
+    buildStart();
+
+    const load = plugin.load as (id: string) => string | null;
+    const serverManifestCode = load('\0virtual:reknew/server-manifest') ?? '';
+
+    expect(serverManifestCode).toContain('/app/api/health/route.ts');
+    expect(serverManifestCode).toContain('const apiRoutes = [');
+    expect(serverManifestCode).toContain('function matchApi(');
+    expect(serverManifestCode).toContain('apiRoutes,');
+    expect(serverManifestCode).toContain('matchApi,');
+  });
 });
