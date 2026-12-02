@@ -2152,8 +2152,6 @@ const matched404ArticleLoader = __createLoaderProxy<{ postId: string }, { title:
   'matched404ArticleLoader',
   {
     scope: 'public',
-    argsSource: 'params',
-    paramKeyMap: { postId: 'postId' },
   },
 );
 
