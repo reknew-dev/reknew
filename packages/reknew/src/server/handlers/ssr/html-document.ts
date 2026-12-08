@@ -1,3 +1,5 @@
+import type { PlatformAdapter } from '../../../types';
+
 export const PERSONALIZED_HTML_CACHE_CONTROL = 'private, no-store, no-cache, no-transform';
 
 export function formatPublicCacheControl(sMaxAgeSeconds: number, swrSeconds?: number): string {
@@ -10,6 +12,31 @@ export function formatPublicCacheControl(sMaxAgeSeconds: number, swrSeconds?: nu
 
 export function filterPublicCacheTags(tags: string[]): string[] {
   return tags.filter((t) => !t.startsWith('__rk_'));
+}
+
+export function applyPublicCacheHeaders(
+  headers: Headers,
+  meta: {
+    sMaxAgeSeconds: number;
+    swrSeconds?: number;
+    tags: string[];
+    platform?: PlatformAdapter;
+  },
+): void {
+  headers.set('Cache-Control', formatPublicCacheControl(meta.sMaxAgeSeconds, meta.swrSeconds));
+  if (meta.tags.length > 0) {
+    headers.set('Cache-Tag', meta.tags.join(', '));
+  }
+  if (meta.platform?.formatCdnHeaders) {
+    const cdnHeaders = meta.platform.formatCdnHeaders({
+      sMaxAgeSeconds: meta.sMaxAgeSeconds,
+      swrSeconds: meta.swrSeconds,
+      tags: meta.tags,
+    });
+    for (const [key, value] of Object.entries(cdnHeaders)) {
+      headers.set(key, value);
+    }
+  }
 }
 
 export function createNonceSentinel(): string {

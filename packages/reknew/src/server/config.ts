@@ -2,6 +2,7 @@ import type {
   CspDirectives,
   DebugLogEvent,
   DocumentShellConfig,
+  PlatformAdapter,
   ReknewConfig,
   ReknewDebugOptions,
   SsrShellCacheMode,
@@ -33,6 +34,7 @@ export interface ResolvedServerRuntimeConfig {
   rootId: string | undefined;
   cspTemplate: string | undefined;
   cspDirectives: CspDirectives | undefined;
+  platform: PlatformAdapter | undefined;
   getCookies: ((req: Request) => Record<string, string>) | undefined;
   getHeaders: ((req: Request) => Headers) | undefined;
   getSessionUser: ((req: Request) => Promise<unknown> | unknown) | undefined;
@@ -74,7 +76,7 @@ export function resolveServerRuntimeConfig(
   const mode = input.mode ?? detectRuntimeMode();
   const envSecret = typeof process !== 'undefined' ? process.env?.REKNEW_SECRET : undefined;
   const secrets = input.secrets ?? input.security?.secrets ?? (envSecret ? [envSecret] : undefined);
-  const storeAdapter = input.cache?.storeAdapter;
+  const storeAdapter = input.cache?.storeAdapter ?? input.platform?.cacheStore;
   const memoryCache =
     input.memoryCache ??
     (mode === 'serverless' && !storeAdapter
@@ -108,6 +110,7 @@ export function resolveServerRuntimeConfig(
     rootId: input.rootId ?? input.server?.rootId,
     cspTemplate: input.cspTemplate ?? input.server?.cspTemplate,
     cspDirectives: input.cspDirectives ?? input.security?.csp,
+    platform: input.platform,
     getCookies: input.getCookies ?? input.server?.getCookies,
     getHeaders: input.getHeaders ?? input.server?.getHeaders,
     getSessionUser: input.getSessionUser ?? input.server?.getSessionUser,

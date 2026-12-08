@@ -2,6 +2,7 @@ import type {
   CspDirectives,
   DebugLogEvent,
   DocumentShellConfig,
+  PlatformAdapter,
   ReknewConfig,
   ReknewDebugOptions,
   RouteManifest,
@@ -100,6 +101,8 @@ export interface ReknewServerOptions {
   shellCache?: SsrShellCacheMode;
   /** Enables structured debug logging or configures debug log options. */
   debug?: boolean | ReknewDebugOptions;
+  /** Platform integration hooks for distributed cache, CDN headers, tag purging, and waitUntil. */
+  platform?: PlatformAdapter;
   /** Callback invoked with structured debug log events. */
   onLog?: (event: DebugLogEvent) => void;
   /** Configuration and hooks for the built-in `/_reknew/image` optimization endpoint. */
@@ -282,6 +285,7 @@ export function createRequestHandler(
         buildId: resolved.buildId,
         userScope,
         memoryCache: effectiveMemoryCache,
+        platform: resolved.platform,
         contextInit,
         secrets: effectiveSecrets,
         preventCrossSite: resolved.preventCrossSite,
@@ -301,6 +305,7 @@ export function createRequestHandler(
     const apiResponse = await effectiveHandleApiRoute(request, {
       manifest: activeManifest,
       memoryCache: effectiveMemoryCache,
+      platform: resolved.platform,
       getCookies,
       getHeaders,
       getSessionUser: resolved.getSessionUser,
@@ -330,6 +335,7 @@ export function createRequestHandler(
       cacheQueryAllowlist: resolved.cacheQueryAllowlist,
       cacheQueryIgnore: resolved.cacheQueryIgnore,
       staleWhileRevalidateMs: resolved.staleWhileRevalidateMs,
+      platform: resolved.platform,
       debug: resolved.debug,
       onLog: resolved.onLog,
     });
@@ -358,6 +364,7 @@ export function createRequestHandler(
             mwCtx,
             () => dispatchInner(request, activeManifest),
             effectiveMemoryCache,
+            resolved.platform,
           );
         }
       }

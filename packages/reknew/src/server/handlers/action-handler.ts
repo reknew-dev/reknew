@@ -8,6 +8,7 @@ import type {
   DebugActionLogEvent,
   DebugLoaderLogEntry,
   DebugLogEvent,
+  PlatformAdapter,
   ReknewDebugOptions,
 } from '../../types';
 import { flushContextInvalidations } from '../cache-invalidation';
@@ -42,6 +43,7 @@ export interface ActionHandlerOptions {
   buildId?: string;
   userScope?: string;
   memoryCache?: ServerMemoryCache;
+  platform?: PlatformAdapter;
   contextInit?: RequestContextOptions;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
@@ -204,6 +206,7 @@ export async function handleAction(
   const { invalidatedTags, invalidatedKeys } = await flushContextInvalidations(
     ctx,
     options.memoryCache,
+    { platform: options.platform },
   );
 
   const updatedLoaders: Record<

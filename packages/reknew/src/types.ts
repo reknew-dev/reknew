@@ -66,6 +66,8 @@ export interface ReknewConfig {
     storeAdapter?: ServerCacheStoreAdapter;
     enableLocalCache?: boolean;
   };
+  /** Platform integration hooks for distributed cache storage, CDN headers, tag purging, and waitUntil. */
+  platform?: PlatformAdapter;
   security: {
     secrets: [string, ...string[]];
     serverOnlyPackages?: string[];
@@ -135,6 +137,19 @@ export interface CspDirectives {
 export interface DocumentShellConfig {
   htmlAttributes?: Record<string, string>;
   bodyAttributes?: Record<string, string>;
+}
+
+/** Platform-native integration hooks for distributed caching, CDN headers, tag purging, and background tasks. */
+export interface PlatformAdapter {
+  readonly name: string;
+  cacheStore?: ServerCacheStoreAdapter;
+  formatCdnHeaders?: (meta: {
+    sMaxAgeSeconds: number;
+    swrSeconds?: number;
+    tags: string[];
+  }) => Record<string, string>;
+  purgeCdnTags?: (tags: string[]) => Promise<void>;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export type PublicLoaderOptions<TOutput, TInput = TOutput> = {
