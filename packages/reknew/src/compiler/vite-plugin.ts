@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { isBuiltin } from 'node:module';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -41,7 +41,11 @@ import type {
   ServerCacheStoreAdapter,
   SsrShellCacheMode,
 } from '../types';
-import { parseModuleAst, transformServerCode } from './ast-transform';
+import {
+  getAllowedServerModuleExports,
+  parseModuleAst,
+  transformServerCode,
+} from './ast-transform';
 import {
   extractHeadModule,
   generateRouteManifest,
@@ -427,12 +431,12 @@ function hasRpcCallInAst(code: string, filePath: string): boolean {
   }
 }
 
-function isTransformableRpcModule(
+function resolveServerModuleFilePath(
   id: string,
   importer: string | undefined,
   projectRoot?: string,
   aliases?: ViteAliasConfig,
-): boolean {
+): string | null {
   const cleanId = stripQueryAndHash(id);
   const aliasedId = resolveAliasId(cleanId, projectRoot, aliases);
   let basePath =
@@ -442,24 +446,57 @@ function isTransformableRpcModule(
     aliasedId.startsWith('/') &&
     projectRoot &&
     !isUnderDir(aliasedId, projectRoot) &&
+    !existsSync(aliasedId) &&
     !SUPPORTED_SOURCE_EXTS.some((ext) => existsSync(`${aliasedId}${ext}`))
   ) {
     basePath = resolve(projectRoot, aliasedId.slice(1));
   }
 
-  for (const ext of SUPPORTED_SOURCE_EXTS) {
-    const candidate = `${basePath}${ext}`;
-    if (existsSync(candidate)) {
-      try {
-        const content = readFileSync(candidate, 'utf8');
-        return hasRpcCallInAst(content, candidate);
-      } catch {
-        return false;
+  if (existsSync(basePath)) {
+    try {
+      if (statSync(basePath).isFile()) {
+        return basePath;
       }
+    } catch {
+      return null;
     }
   }
 
-  return false;
+  for (const ext of SUPPORTED_SOURCE_EXTS) {
+    const candidate = `${basePath}${ext}`;
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+function getAllowedServerExports(filePath: string): Set<string> {
+  try {
+    const content = readFileSync(filePath, 'utf8');
+    return getAllowedServerModuleExports(content, filePath);
+  } catch {
+    return new Set();
+  }
+}
+
+function isTransformableRpcModule(
+  id: string,
+  importer: string | undefined,
+  projectRoot?: string,
+  aliases?: ViteAliasConfig,
+): boolean {
+  const candidate = resolveServerModuleFilePath(id, importer, projectRoot, aliases);
+  if (!candidate) {
+    return false;
+  }
+  try {
+    const content = readFileSync(candidate, 'utf8');
+    return hasRpcCallInAst(content, candidate);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1716,8 +1753,69 @@ export default {
         return null;
       }
 
-      if (code.includes('serverLoader') || code.includes('serverAction')) {
+      if (!SERVER_MODULE_REGEX.test(cleanId) && code.includes('.server')) {
+        const ast = parseModuleAst(code, cleanId);
+        if (Array.isArray(ast?.program?.body)) {
+          for (const stmt of ast.program.body) {
+            if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') {
+              continue;
+            }
+            const sourceValue = typeof stmt.source?.value === 'string' ? stmt.source.value : '';
+            const cleanSource = stripQueryAndHash(sourceValue);
+            if (!SERVER_MODULE_REGEX.test(cleanSource)) {
+              continue;
+            }
+            const targetFile = resolveServerModuleFilePath(
+              cleanSource,
+              cleanId,
+              projectRoot,
+              resolvedAliases,
+            );
+            if (!targetFile) {
+              continue;
+            }
+            const allowedExports = getAllowedServerExports(targetFile);
+            for (const spec of stmt.specifiers ?? []) {
+              if (spec.type === 'ImportSpecifier') {
+                if (spec.importKind === 'type') {
+                  continue;
+                }
+                const importedName =
+                  spec.imported?.type === 'Identifier'
+                    ? spec.imported.name
+                    : typeof spec.imported?.value === 'string'
+                      ? spec.imported.value
+                      : '';
+                if (importedName && !allowedExports.has(importedName)) {
+                  throw new Error(
+                    `[reknew] Client code in "${cleanId}" cannot import non-RPC export "${importedName}" from server module "${sourceValue}".`,
+                  );
+                }
+              } else if (spec.type === 'ImportDefaultSpecifier') {
+                if (!allowedExports.has('default')) {
+                  throw new Error(
+                    `[reknew] Client code in "${cleanId}" cannot import non-RPC export "default" from server module "${sourceValue}".`,
+                  );
+                }
+              } else if (spec.type === 'ImportNamespaceSpecifier') {
+                throw new Error(
+                  `[reknew] Client code in "${cleanId}" cannot import non-RPC export "*" from server module "${sourceValue}".`,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      if (
+        SERVER_MODULE_REGEX.test(cleanId) ||
+        code.includes('serverLoader') ||
+        code.includes('serverAction')
+      ) {
         const result = transformServerCode(code, { id, ssr: false, projectRoot });
+        if (result.code === code) {
+          return null;
+        }
         return {
           code: result.code,
           map: result.map,

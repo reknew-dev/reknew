@@ -211,7 +211,7 @@ export function PostTitle({ title }: { title: string }) {
 `;
 
     const result = transformServerCode(input, {
-      id: '/src/entities/post/model.server.ts',
+      id: '/src/entities/post/model.ts',
       ssr: false,
     });
 
