@@ -5,6 +5,7 @@ import type {
   RouteManifest,
   SsrShellCacheMode,
 } from '../../types';
+import { parseCookieHeader } from '../cookies';
 import type { ActionHandlerOptions, AnyServerAction } from '../handlers/action-handler';
 import { handleApiRoute } from '../handlers/api-handler';
 import { handleImageRequest, type ImageHandlerOptions } from '../handlers/image-handler';
@@ -148,31 +149,6 @@ export function resolveBootstrapAssets(
   return { bootstrapModules, stylesheets };
 }
 
-function parseCookies(cookieHeader: string | null): Record<string, string> {
-  const result: Record<string, string> = Object.create(null);
-  if (!cookieHeader) {
-    return result;
-  }
-  const pairs = cookieHeader.split(';');
-  for (const pair of pairs) {
-    const eqIdx = pair.indexOf('=');
-    if (eqIdx <= 0) {
-      continue;
-    }
-    const rawKey = pair.slice(0, eqIdx).trim();
-    const rawVal = pair.slice(eqIdx + 1).trim();
-    if (!rawKey || rawKey in result) {
-      continue;
-    }
-    try {
-      result[rawKey] = decodeURIComponent(rawVal);
-    } catch {
-      result[rawKey] = rawVal;
-    }
-  }
-  return result;
-}
-
 function mergeRegistries<T>(
   explicit: Record<string, T> | undefined,
   globalMap: Map<string, T>,
@@ -239,7 +215,7 @@ export function createRequestHandler(
       : undefined);
 
   const getCookies =
-    options.getCookies ?? ((req: Request) => parseCookies(req.headers.get('cookie')));
+    options.getCookies ?? ((req: Request) => parseCookieHeader(req.headers.get('cookie')));
   const getHeaders = options.getHeaders ?? ((req: Request) => req.headers);
 
   const dispatchInner = async (request: Request): Promise<Response> => {

@@ -498,36 +498,4 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   };
 }
 
-const PROTECTED_RESPONSE_HEADERS = new Set([
-  'set-cookie',
-  'content-type',
-  'content-length',
-  'transfer-encoding',
-  'cache-control',
-  'content-security-policy',
-  'etag',
-  'x-reknew-shell',
-  'x-reload-required',
-]);
-
-export function mergeContextResponseHeaders(target: Headers, ctx: RequestContextData): void {
-  const source = ctx.getResponseHeaders?.();
-  if (!source) {
-    return;
-  }
-  const cookies = typeof source.getSetCookie === 'function' ? source.getSetCookie() : [];
-  for (const cookie of cookies) {
-    target.append('Set-Cookie', cookie);
-  }
-  const appendedNames = ctx.getAppendedResponseHeaderNames?.();
-  source.forEach((value, key) => {
-    const lower = key.toLowerCase();
-    if (!PROTECTED_RESPONSE_HEADERS.has(lower)) {
-      if (appendedNames?.has(lower)) {
-        target.append(key, value);
-      } else {
-        target.set(key, value);
-      }
-    }
-  });
-}
+export { mergeContextResponseHeaders } from './response-headers';

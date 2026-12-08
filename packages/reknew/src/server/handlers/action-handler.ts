@@ -10,6 +10,7 @@ import type {
   DebugLogEvent,
   ReknewDebugOptions,
 } from '../../types';
+import { validateMutationCsrf } from '../csrf';
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag } from '../etag';
 import { invokeValidatedAction, invokeValidatedLoader, type ServerAction } from '../loader-action';
@@ -63,23 +64,9 @@ export async function handleAction(
     return new Response('Method Not Allowed', { status: 405 });
   }
 
-  if (request.headers.get('x-reknew-request') !== '1') {
-    return new Response('Forbidden: Missing X-Reknew-Request header', {
-      status: 403,
-    });
-  }
-
-  const origin = request.headers.get('origin');
-  const expectedHost = request.headers.get('host') ?? new URL(request.url).host;
-  if (origin && expectedHost) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost !== expectedHost) {
-        return new Response('Forbidden: Origin mismatch', { status: 403 });
-      }
-    } catch {
-      return new Response('Forbidden: Invalid Origin', { status: 403 });
-    }
+  const csrfError = validateMutationCsrf(request);
+  if (csrfError) {
+    return csrfError;
   }
 
   const url = new URL(request.url);

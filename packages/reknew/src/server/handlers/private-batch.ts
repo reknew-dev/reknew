@@ -1,4 +1,6 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
+import { isControlEnvelope } from '../../shared/envelopes';
+import { validateMutationCsrf } from '../csrf';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader } from '../loader-action';
 import { parseSchemaWithEmptyObjectFallback } from '../loader-key';
@@ -19,14 +21,6 @@ export interface PrivateBatchHandlerOptions {
   contextInit?: RequestContextOptions;
 }
 
-function isControlEnvelope(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const envelopeType = (value as Record<string, unknown>).$type;
-  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
-}
-
 export async function handlePrivateBatch(
   request: Request,
   options: PrivateBatchHandlerOptions,
@@ -35,23 +29,9 @@ export async function handlePrivateBatch(
     return new Response('Method Not Allowed', { status: 405 });
   }
 
-  if (request.headers.get('x-reknew-request') !== '1') {
-    return new Response('Forbidden: Missing X-Reknew-Request header', {
-      status: 403,
-    });
-  }
-
-  const origin = request.headers.get('origin');
-  const expectedHost = request.headers.get('host') ?? new URL(request.url).host;
-  if (origin && expectedHost) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost !== expectedHost) {
-        return new Response('Forbidden: Origin mismatch', { status: 403 });
-      }
-    } catch {
-      return new Response('Forbidden: Invalid Origin', { status: 403 });
-    }
+  const csrfError = validateMutationCsrf(request);
+  if (csrfError) {
+    return csrfError;
   }
 
   const url = new URL(request.url);

@@ -9,6 +9,7 @@ import {
 import { createDataCache } from '../../runtime/cache/data-cache';
 import { renderHeadElements } from '../../runtime/react/head';
 import { resolveLoaderArgs } from '../../runtime/route-args';
+import { isErrorEnvelope, isNotFoundEnvelope, isRedirectEnvelope } from '../../shared/envelopes';
 import type {
   AnyServerLoader,
   DebugLoaderLogEntry,
@@ -132,31 +133,6 @@ function buildCanonicalSearchSuffix(
   });
   const normalized = new URLSearchParams(entries).toString();
   return normalized ? `?${normalized}` : '';
-}
-
-function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'redirect' &&
-    typeof (value as Record<string, unknown>).location === 'string'
-  );
-}
-
-function isNotFoundEnvelope(value: unknown): value is NotFoundEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'notFound'
-  );
-}
-
-function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'error'
-  );
 }
 
 const explicitPreloadArgsMap = new WeakMap<object, unknown>();
