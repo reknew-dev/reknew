@@ -22,6 +22,7 @@ import {
   matchesMiddlewarePattern,
   runMiddleware,
 } from '../server';
+import { mergeReknewConfigs } from '../server/config';
 import { parseCookieHeader } from '../server/cookies';
 import { createLocalImageAssetLoader } from '../server/local-image-asset';
 import { deriveUserScope } from '../server/user-scope';
@@ -700,38 +701,24 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         resolvedConfig.mode ?? 'development',
       );
       if (fileConfig) {
-        const mergedPackages = new Set([
-          ...(fileConfig.security?.serverOnlyPackages ?? []),
-          ...(options.security?.serverOnlyPackages ?? []),
-        ]);
-        serverOnlyPackages = Array.from(mergedPackages);
-        resolvedMode = options.mode ?? fileConfig.mode ?? 'stateful';
+        const merged = mergeReknewConfigs(fileConfig, options);
+        serverOnlyPackages = [...(merged.security?.serverOnlyPackages ?? [])];
+        resolvedMode = merged.mode ?? 'stateful';
         resolvedCache = {
-          maxMemoryBytes: options.cache?.maxMemoryBytes ?? fileConfig.cache?.maxMemoryBytes,
-          storeAdapter: options.cache?.storeAdapter ?? fileConfig.cache?.storeAdapter,
-          enableLocalCache: options.cache?.enableLocalCache ?? fileConfig.cache?.enableLocalCache,
+          maxMemoryBytes: merged.cache?.maxMemoryBytes,
+          storeAdapter: merged.cache?.storeAdapter,
+          enableLocalCache: merged.cache?.enableLocalCache,
         };
-        resolvedSecrets = options.security?.secrets ?? fileConfig.security?.secrets;
-        resolvedPreventCrossSite =
-          options.security?.preventPublicLoaderCrossSite ??
-          fileConfig.security?.preventPublicLoaderCrossSite;
-        resolvedRequireReknewRequest =
-          options.security?.requireReknewRequest ?? fileConfig.security?.requireReknewRequest;
-        resolvedMaxActionBodyBytes =
-          options.security?.maxActionBodyBytes ?? fileConfig.security?.maxActionBodyBytes;
-        resolvedSsr =
-          fileConfig.ssr || options.ssr ? { ...fileConfig.ssr, ...options.ssr } : undefined;
-        resolvedDebug = options.debug ?? fileConfig.debug;
+        resolvedSecrets = merged.security?.secrets;
+        resolvedPreventCrossSite = merged.security?.preventPublicLoaderCrossSite;
+        resolvedRequireReknewRequest = merged.security?.requireReknewRequest;
+        resolvedMaxActionBodyBytes = merged.security?.maxActionBodyBytes;
+        resolvedSsr = merged.ssr;
+        resolvedDebug = merged.debug;
         resolvedDev =
           fileConfig.dev || options.dev ? { ...fileConfig.dev, ...options.dev } : undefined;
-        resolvedServer =
-          fileConfig.server || options.server
-            ? { ...fileConfig.server, ...options.server }
-            : undefined;
-        resolvedImages =
-          fileConfig.images || options.images
-            ? { ...fileConfig.images, ...options.images }
-            : undefined;
+        resolvedServer = merged.server;
+        resolvedImages = merged.images;
       }
       if (typeof resolvedImages?.loader === 'function') {
         console.warn(

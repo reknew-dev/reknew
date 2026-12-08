@@ -784,7 +784,7 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
       loaders: { edgeStoreBackedLoader: storeBackedLoader },
       mode: 'serverless',
       cache: { storeAdapter },
-    } as Parameters<typeof createEdgeHandler>[0]);
+    });
 
     const first = await handler.fetch(
       new Request(
