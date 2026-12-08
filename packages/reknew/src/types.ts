@@ -537,6 +537,7 @@ export interface MatchedRoute {
   notFound?: ComponentType<any>;
   notFoundHead?: AnyHeadDefinition;
   head?: AnyHeadDefinition;
+  heads?: AnyHeadDefinition[];
   loaders?: AnyServerLoader[];
   preloadLoaders?: RoutePreloadFunction;
   preloadChunk?: () => Promise<unknown>;
@@ -628,6 +629,7 @@ export interface RouteManifest {
     notFound?: ComponentType<any>;
     notFoundHead?: AnyHeadDefinition;
     head?: AnyHeadDefinition;
+    heads?: AnyHeadDefinition[];
     loaders?: AnyServerLoader[];
     preloadLoaders?: RoutePreloadFunction;
     preloadChunk?: () => Promise<unknown>;

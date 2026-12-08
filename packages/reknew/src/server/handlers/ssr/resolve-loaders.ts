@@ -1,4 +1,5 @@
 import { canonicalJson, normalizeLoaderData } from '../../../runtime/cache/canonical-json';
+import { getRouteHeads } from '../../../runtime/react/head';
 import { resolveLoaderArgs } from '../../../runtime/route-args';
 import { isErrorEnvelope, isNotFoundEnvelope, isRedirectEnvelope } from '../../../shared/envelopes';
 import type {
@@ -98,10 +99,12 @@ export function buildEffectiveMatchedRoute(
 }
 
 export function isPurePublicRoute(matchedRoute: MatchedRoute): boolean {
-  if (matchedRoute.head?.loader) {
-    const headScope = matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
-    if (headScope !== 'public') {
-      return false;
+  for (const headDef of getRouteHeads(matchedRoute)) {
+    if (headDef.loader) {
+      const headScope = headDef.loader.options?.scope ?? headDef.loader.scope;
+      if (headScope !== 'public') {
+        return false;
+      }
     }
   }
   if (matchedRoute.loaders) {
@@ -136,13 +139,14 @@ export function classifyRouteLoaders(matchedRoute: MatchedRoute): {
   }
 
   const isPurePublic = isPurePublicRoute(matchedRoute);
-  const headLoaderScope = matchedRoute.head?.loader
-    ? (matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope)
-    : undefined;
-  const isMixed =
-    publicLoaders.length > 0 &&
-    privateLoaders.length > 0 &&
-    (!matchedRoute.head?.loader || headLoaderScope === 'public');
+  const hasPrivateHeadLoader = getRouteHeads(matchedRoute).some((headDef) => {
+    if (!headDef.loader) {
+      return false;
+    }
+    const scope = headDef.loader.options?.scope ?? headDef.loader.scope;
+    return scope !== 'public';
+  });
+  const isMixed = publicLoaders.length > 0 && privateLoaders.length > 0 && !hasPrivateHeadLoader;
 
   return { isPurePublic, isMixed, publicLoaders, privateLoaders };
 }

@@ -7,13 +7,14 @@ import {
   safeJsonSerialize,
 } from '../../runtime/cache/canonical-json';
 import { createDataCache } from '../../runtime/cache/data-cache';
-import { renderHeadElements } from '../../runtime/react/head';
+import { getRouteHeads, mergeHeadMetadata, renderHeadElements } from '../../runtime/react/head';
 import { isNotFoundEnvelope, isRedirectEnvelope } from '../../shared/envelopes';
 import type {
   AnyServerLoader,
   DebugLoaderLogEntry,
   DebugLogEvent,
   DebugSsrLogEvent,
+  HeadMetadata,
   NotFoundEnvelope,
   RedirectEnvelope,
   ReknewDebugOptions,
@@ -99,12 +100,14 @@ function resolveStaticSwrSeconds(
       swrTimes.push(swr);
     }
   }
-  if (matchedRoute.head?.loader) {
-    const headScope = matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
-    const headSwr = (matchedRoute.head.loader.options as { serverSwrTime?: number } | undefined)
-      ?.serverSwrTime;
-    if (headScope !== 'private' && typeof headSwr === 'number') {
-      swrTimes.push(headSwr);
+  for (const headDef of getRouteHeads(matchedRoute)) {
+    if (headDef.loader) {
+      const headScope = headDef.loader.options?.scope ?? headDef.loader.scope;
+      const headSwr = (headDef.loader.options as { serverSwrTime?: number } | undefined)
+        ?.serverSwrTime;
+      if (headScope !== 'private' && typeof headSwr === 'number') {
+        swrTimes.push(headSwr);
+      }
     }
   }
   const effectiveSwrMs = swrTimes.length > 0 ? Math.min(...swrTimes) : (defaultSwrMs ?? 60_000);
@@ -411,83 +414,89 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       const publicShellCtx = createRequestContext({ currentScope: 'public' });
 
       const resolvedHeadPublicByKey = new Map<string, ResolvedPublicLoaderEntry>();
-      if (matchedRoute.head) {
-        let headLoaderData: unknown;
+      const placeholderNonce = createNonceSentinel();
+      const shellRouteHeads = getRouteHeads(matchedRoute);
+      if (shellRouteHeads.length > 0) {
+        const shellHeadMetas: HeadMetadata[] = [];
+        for (const headDef of shellRouteHeads) {
+          let headLoaderData: unknown;
 
-        if (matchedRoute.head.loader) {
-          const headScope =
-            matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
-          if (headScope === 'public') {
-            const loader = matchedRoute.head.loader;
-            const args = matchedRoute.head.getArgs
-              ? matchedRoute.head.getArgs({
-                  params: matchedRoute.params,
-                  searchParams: effectiveSearchParams,
-                })
-              : undefined;
+          if (headDef.loader) {
+            const headScope = headDef.loader.options?.scope ?? headDef.loader.scope;
+            if (headScope === 'public') {
+              const loader = headDef.loader;
+              const args = headDef.getArgs
+                ? headDef.getArgs({
+                    params: matchedRoute.params,
+                    searchParams: effectiveSearchParams,
+                  })
+                : undefined;
 
-            const entry = await runWithRequestContext(publicShellCtx, () =>
-              resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache),
-            );
+              const entry = await runWithRequestContext(publicShellCtx, () =>
+                resolvePublicLoaderEntry(loader, args, effectiveShellMemoryCache),
+              );
 
-            if (isRedirectEnvelope(entry)) {
+              if (isRedirectEnvelope(entry)) {
+                return new Response(null, {
+                  status: entry.status ?? 302,
+                  headers: {
+                    Location: entry.location,
+                  },
+                });
+              }
+
+              if (isNotFoundEnvelope(entry)) {
+                return renderMatchedRouteNotFound(request, options, matchedRoute);
+              }
+
+              headLoaderData = entry.data;
+              const validatedHeadArgs = entry.validatedArgs;
+              const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
+              resolvedHeadPublicByKey.set(validatedCacheKey, entry);
+              const rawCacheKey = buildLoaderCacheKey(loader.id, args);
+              publicCache[rawCacheKey] = {
+                data: entry.data,
+                etag: entry.etag,
+                tags: entry.tags,
+                scope: 'public',
+                serverStaleTime: entry.remainingTtlMs,
+                staleTime: entry.staleTime,
+              };
+
+              for (const tag of entry.tags) {
+                publicTags.push(tag);
+              }
+              publicTags.push(`__rk_loader:${loader.id}`);
+              publicTags.push(`__rk_key:${validatedCacheKey}`);
+              publicStaleTimes.push(entry.remainingTtlMs);
+            }
+          }
+
+          try {
+            const headMeta = await headDef.resolve({
+              data: headLoaderData,
+              params: matchedRoute.params,
+              searchParams: effectiveSearchParams,
+            });
+            shellHeadMetas.push(headMeta);
+          } catch (err) {
+            if (isRedirectEnvelope(err)) {
               return new Response(null, {
-                status: entry.status ?? 302,
+                status: err.status ?? 302,
                 headers: {
-                  Location: entry.location,
+                  Location: err.location,
                 },
               });
             }
-
-            if (isNotFoundEnvelope(entry)) {
+            if (isNotFoundEnvelope(err)) {
               return renderMatchedRouteNotFound(request, options, matchedRoute);
             }
-
-            headLoaderData = entry.data;
-            const validatedHeadArgs = entry.validatedArgs;
-            const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
-            resolvedHeadPublicByKey.set(validatedCacheKey, entry);
-            const rawCacheKey = buildLoaderCacheKey(loader.id, args);
-            publicCache[rawCacheKey] = {
-              data: entry.data,
-              etag: entry.etag,
-              tags: entry.tags,
-              scope: 'public',
-              serverStaleTime: entry.remainingTtlMs,
-              staleTime: entry.staleTime,
-            };
-
-            for (const tag of entry.tags) {
-              publicTags.push(tag);
-            }
-            publicTags.push(`__rk_loader:${loader.id}`);
-            publicTags.push(`__rk_key:${validatedCacheKey}`);
-            publicStaleTimes.push(entry.remainingTtlMs);
+            throw err;
           }
         }
-
-        try {
-          const headMeta = await matchedRoute.head.resolve({
-            data: headLoaderData,
-            params: matchedRoute.params,
-            searchParams: effectiveSearchParams,
-          });
-
-          headHtml = renderHeadElements(headMeta);
-        } catch (err) {
-          if (isRedirectEnvelope(err)) {
-            return new Response(null, {
-              status: err.status ?? 302,
-              headers: {
-                Location: err.location,
-              },
-            });
-          }
-          if (isNotFoundEnvelope(err)) {
-            return renderMatchedRouteNotFound(request, options, matchedRoute);
-          }
-          throw err;
-        }
+        headHtml = renderHeadElements(mergeHeadMetadata(shellHeadMetas), {
+          nonce: placeholderNonce,
+        });
       }
 
       const publicLoaderResults = await Promise.all(
@@ -576,7 +585,6 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         });
       }
 
-      const placeholderNonce = createNonceSentinel();
       const shellAppTree = React.createElement(
         DataCacheProvider,
         { cache: shellDataCache },
@@ -985,24 +993,27 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
         }
       }
-      let preParsedHead: ReturnType<typeof parseLoaderArgsSafe> | undefined;
-      if (matchedRoute.head?.loader) {
-        const headArgs = matchedRoute.head.getArgs
-          ? matchedRoute.head.getArgs({
-              params: matchedRoute.params,
-              searchParams: effectiveSearchParams,
-            })
-          : undefined;
-        hoistedKeys.push(buildLoaderCacheKey(matchedRoute.head.loader.id, headArgs));
-        const parsedHead = parseLoaderArgsSafe(matchedRoute.head.loader, headArgs);
-        preParsedHead = parsedHead;
-        if (parsedHead.ok) {
-          const validatedHeadKey = buildLoaderCacheKey(
-            matchedRoute.head.loader.id,
-            parsedHead.value,
-          );
-          if (!hoistedKeys.includes(validatedHeadKey)) {
-            hoistedKeys.push(validatedHeadKey);
+      const mainRouteHeads = getRouteHeads(matchedRoute);
+      const preParsedHeadByDef = new Map<
+        (typeof mainRouteHeads)[number],
+        ReturnType<typeof parseLoaderArgsSafe>
+      >();
+      for (const headDef of mainRouteHeads) {
+        if (headDef.loader) {
+          const headArgs = headDef.getArgs
+            ? headDef.getArgs({
+                params: matchedRoute.params,
+                searchParams: effectiveSearchParams,
+              })
+            : undefined;
+          hoistedKeys.push(buildLoaderCacheKey(headDef.loader.id, headArgs));
+          const parsedHead = parseLoaderArgsSafe(headDef.loader, headArgs);
+          preParsedHeadByDef.set(headDef, parsedHead);
+          if (parsedHead.ok) {
+            const validatedHeadKey = buildLoaderCacheKey(headDef.loader.id, parsedHead.value);
+            if (!hoistedKeys.includes(validatedHeadKey)) {
+              hoistedKeys.push(validatedHeadKey);
+            }
           }
         }
       }
@@ -1022,139 +1033,142 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
       >();
 
-      if (matchedRoute.head) {
-        let headLoaderData: unknown;
+      if (mainRouteHeads.length > 0) {
+        const resolvedHeadMetas: HeadMetadata[] = [];
+        for (const headDef of mainRouteHeads) {
+          let headLoaderData: unknown;
+          const preParsedHead = preParsedHeadByDef.get(headDef);
 
-        if (matchedRoute.head.loader) {
-          const loader = matchedRoute.head.loader;
-          const args = matchedRoute.head.getArgs
-            ? matchedRoute.head.getArgs({
-                params: matchedRoute.params,
-                searchParams: effectiveSearchParams,
-              })
-            : undefined;
+          if (headDef.loader) {
+            const loader = headDef.loader;
+            const args = headDef.getArgs
+              ? headDef.getArgs({
+                  params: matchedRoute.params,
+                  searchParams: effectiveSearchParams,
+                })
+              : undefined;
 
-          const headScope = loader.options?.scope ?? loader.scope;
-          if (headScope === 'public') {
-            const entry = await resolvePublicLoaderEntry(
-              loader,
-              args,
-              effectiveMemoryCache,
-              preParsedHead?.ok ? { value: preParsedHead.value } : undefined,
-            );
+            const headScope = loader.options?.scope ?? loader.scope;
+            if (headScope === 'public') {
+              const entry = await resolvePublicLoaderEntry(
+                loader,
+                args,
+                effectiveMemoryCache,
+                preParsedHead?.ok ? { value: preParsedHead.value } : undefined,
+              );
 
-            if (isRedirectEnvelope(entry)) {
-              return new Response(null, {
-                status: entry.status ?? 302,
-                headers: {
-                  Location: entry.location,
-                },
+              if (isRedirectEnvelope(entry)) {
+                return new Response(null, {
+                  status: entry.status ?? 302,
+                  headers: {
+                    Location: entry.location,
+                  },
+                });
+              }
+
+              if (isNotFoundEnvelope(entry)) {
+                return renderMatchedRouteNotFound(request, options, matchedRoute);
+              }
+
+              headLoaderData = entry.data;
+              const validatedHeadArgs = entry.validatedArgs;
+              const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
+              resolvedHeadEntries.set(validatedCacheKey, { kind: 'public', entry });
+              allTags.push(`__rk_loader:${loader.id}`);
+              allTags.push(`__rk_key:${validatedCacheKey}`);
+              const rawCacheKey = buildLoaderCacheKey(loader.id, args);
+              initialCache[rawCacheKey] = {
+                data: entry.data,
+                etag: entry.etag,
+                tags: entry.tags,
+                scope: 'public',
+                serverStaleTime: entry.remainingTtlMs,
+                staleTime: entry.staleTime,
+              };
+
+              for (const tag of entry.tags) {
+                allTags.push(tag);
+              }
+              allStaleTimes.push(entry.remainingTtlMs);
+            } else {
+              const headPrivStart = performance.now();
+              const validatedHeadPrivArgs = preParsedHead?.ok
+                ? preParsedHead.value
+                : loader.options?.schema
+                  ? loader.options.schema.parse(args)
+                  : args;
+              const result = await invokeValidatedLoader(loader, validatedHeadPrivArgs);
+              const headPrivDuration = performance.now() - headPrivStart;
+
+              if (isRedirectEnvelope(result)) {
+                const redirectHeaders = new Headers({ Location: result.location });
+                mergeContextResponseHeaders(redirectHeaders, requestContext);
+                return new Response(null, {
+                  status: result.status ?? 302,
+                  headers: redirectHeaders,
+                });
+              }
+
+              if (isNotFoundEnvelope(result)) {
+                return renderMatchedRouteNotFound(request, options, matchedRoute, requestContext);
+              }
+
+              const normalizedHeadData = normalizeLoaderData(result);
+              headLoaderData = normalizedHeadData;
+              const validatedHeadArgs = validatedHeadPrivArgs;
+              const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
+              const rawCacheKey = buildLoaderCacheKey(loader.id, args);
+              const headJsonStr = canonicalJson(normalizedHeadData);
+              const headEtag = generateWeakEtag(headJsonStr);
+              const headTags = evaluateLoaderTagsSafe(loader, validatedHeadArgs);
+              const headServerStaleTime =
+                loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
+              const headStaleTime = loader.options?.staleTime ?? 0;
+
+              resolvedHeadEntries.set(validatedCacheKey, {
+                kind: 'private',
+                data: normalizedHeadData,
+                etag: headEtag,
+                tags: headTags,
+                serverStaleTime: headServerStaleTime,
+                staleTime: headStaleTime,
+                durationMs: headPrivDuration,
               });
+              initialCache[rawCacheKey] = {
+                data: normalizedHeadData,
+                etag: headEtag,
+                tags: headTags,
+                scope: 'private',
+                serverStaleTime: headServerStaleTime,
+                staleTime: headStaleTime,
+              };
+
+              for (const tag of headTags) {
+                allTags.push(tag);
+              }
+              allStaleTimes.push(headServerStaleTime);
             }
-
-            if (isNotFoundEnvelope(entry)) {
-              return renderMatchedRouteNotFound(request, options, matchedRoute);
-            }
-
-            headLoaderData = entry.data;
-            const validatedHeadArgs = entry.validatedArgs;
-            const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
-            resolvedHeadEntries.set(validatedCacheKey, { kind: 'public', entry });
-            allTags.push(`__rk_loader:${loader.id}`);
-            allTags.push(`__rk_key:${validatedCacheKey}`);
-            const rawCacheKey = buildLoaderCacheKey(loader.id, args);
-            initialCache[rawCacheKey] = {
-              data: entry.data,
-              etag: entry.etag,
-              tags: entry.tags,
-              scope: 'public',
-              serverStaleTime: entry.remainingTtlMs,
-              staleTime: entry.staleTime,
-            };
-
-            for (const tag of entry.tags) {
-              allTags.push(tag);
-            }
-            allStaleTimes.push(entry.remainingTtlMs);
-          } else {
-            const headPrivStart = performance.now();
-            const validatedHeadPrivArgs = preParsedHead?.ok
-              ? preParsedHead.value
-              : loader.options?.schema
-                ? loader.options.schema.parse(args)
-                : args;
-            const result = await invokeValidatedLoader(loader, validatedHeadPrivArgs);
-            const headPrivDuration = performance.now() - headPrivStart;
-
-            if (isRedirectEnvelope(result)) {
-              const redirectHeaders = new Headers({ Location: result.location });
-              mergeContextResponseHeaders(redirectHeaders, requestContext);
-              return new Response(null, {
-                status: result.status ?? 302,
-                headers: redirectHeaders,
-              });
-            }
-
-            if (isNotFoundEnvelope(result)) {
-              return renderMatchedRouteNotFound(request, options, matchedRoute, requestContext);
-            }
-
-            const normalizedHeadData = normalizeLoaderData(result);
-            headLoaderData = normalizedHeadData;
-            const validatedHeadArgs = validatedHeadPrivArgs;
-            const validatedCacheKey = buildLoaderCacheKey(loader.id, validatedHeadArgs);
-            const rawCacheKey = buildLoaderCacheKey(loader.id, args);
-            const headJsonStr = canonicalJson(normalizedHeadData);
-            const headEtag = generateWeakEtag(headJsonStr);
-            const headTags = evaluateLoaderTagsSafe(loader, validatedHeadArgs);
-            const headServerStaleTime =
-              loader.options?.serverStaleTime ?? loader.options?.staleTime ?? 300_000;
-            const headStaleTime = loader.options?.staleTime ?? 0;
-
-            resolvedHeadEntries.set(validatedCacheKey, {
-              kind: 'private',
-              data: normalizedHeadData,
-              etag: headEtag,
-              tags: headTags,
-              serverStaleTime: headServerStaleTime,
-              staleTime: headStaleTime,
-              durationMs: headPrivDuration,
-            });
-            initialCache[rawCacheKey] = {
-              data: normalizedHeadData,
-              etag: headEtag,
-              tags: headTags,
-              scope: 'private',
-              serverStaleTime: headServerStaleTime,
-              staleTime: headStaleTime,
-            };
-
-            for (const tag of headTags) {
-              allTags.push(tag);
-            }
-            allStaleTimes.push(headServerStaleTime);
           }
-        }
 
-        const routeHead = matchedRoute.head;
-        const isPublicHead =
-          !routeHead.loader ||
-          (routeHead.loader.options?.scope ?? routeHead.loader.scope) === 'public';
-        const headMeta = isPublicHead
-          ? await runWithRequestContext(createRequestContext({ currentScope: 'public' }), () =>
-              routeHead.resolve({
+          const isPublicHead =
+            !headDef.loader || (headDef.loader.options?.scope ?? headDef.loader.scope) === 'public';
+          const headMeta = isPublicHead
+            ? await runWithRequestContext(createRequestContext({ currentScope: 'public' }), () =>
+                headDef.resolve({
+                  data: headLoaderData,
+                  params: matchedRoute.params,
+                  searchParams: effectiveSearchParams,
+                }),
+              )
+            : await headDef.resolve({
                 data: headLoaderData,
                 params: matchedRoute.params,
                 searchParams: effectiveSearchParams,
-              }),
-            )
-          : await routeHead.resolve({
-              data: headLoaderData,
-              params: matchedRoute.params,
-              searchParams: effectiveSearchParams,
-            });
+              });
+          resolvedHeadMetas.push(headMeta);
+        }
 
-        headHtml = renderHeadElements(headMeta);
+        headHtml = renderHeadElements(mergeHeadMetadata(resolvedHeadMetas), { nonce });
       }
 
       if (matchedRoute.loaders && matchedRoute.loaders.length > 0) {

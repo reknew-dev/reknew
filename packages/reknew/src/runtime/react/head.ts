@@ -1,4 +1,5 @@
 import type {
+  AnyHeadDefinition,
   HeadDefinition,
   HeadMetadata,
   HeadScriptEntry,
@@ -100,6 +101,21 @@ function formatAttributes(item: Record<string, unknown>): string {
   return sanitizeHeadAttributes(item)
     .map(([k, v]) => `${k}="${escapeHtml(v)}"`)
     .join(' ');
+}
+
+export function getRouteHeads(
+  route:
+    | { head?: AnyHeadDefinition | null; heads?: ReadonlyArray<AnyHeadDefinition> }
+    | null
+    | undefined,
+): AnyHeadDefinition[] {
+  if (!route) {
+    return [];
+  }
+  if (route.heads && route.heads.length > 0) {
+    return [...route.heads];
+  }
+  return route.head ? [route.head] : [];
 }
 
 function getMetaEntryKey(item: Record<string, string | undefined>): string {

@@ -2122,6 +2122,90 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
     });
     expect(window.location.pathname + window.location.search).toBe('/raw-search?mode=compact');
   });
+
+  it('merges hierarchical layout-to-page heads[] and updates application/ld+json scripts across CSR navigation', async () => {
+    const layoutHead = createHead(() => ({
+      titleTemplate: '%s | Site',
+      meta: [{ name: 'theme-color', content: '#111111' }],
+    }));
+    const homeHead = createHead(() => ({
+      title: 'Home',
+      scripts: [{ type: 'application/ld+json', json: { '@type': 'WebSite' } }],
+    }));
+    const postsHead = createHead(() => ({
+      title: 'Posts',
+      scripts: [{ type: 'application/ld+json', json: { '@type': 'CollectionPage' } }],
+    }));
+
+    const headsManifest: RouteManifest = {
+      routes: [
+        {
+          id: 'home',
+          pattern: '/',
+          component: HierarchicalHeadHomePage,
+          head: homeHead,
+          heads: [layoutHead, homeHead],
+        },
+        {
+          id: 'posts',
+          pattern: '/posts',
+          component: HierarchicalHeadPostsPage,
+          head: postsHead,
+          heads: [layoutHead, postsHead],
+        },
+      ],
+      match: (p) => {
+        if (p === '/') {
+          return {
+            id: 'home',
+            pattern: '/',
+            params: {},
+            component: HierarchicalHeadHomePage,
+            head: homeHead,
+            heads: [layoutHead, homeHead],
+          };
+        }
+        if (p === '/posts') {
+          return {
+            id: 'posts',
+            pattern: '/posts',
+            params: {},
+            component: HierarchicalHeadPostsPage,
+            head: postsHead,
+            heads: [layoutHead, postsHead],
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/" manifest={headsManifest} />);
+
+    await waitFor(() => {
+      expect(document.title).toBe('Home | Site');
+    });
+    expect(document.head.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
+      '#111111',
+    );
+    expect(
+      document.head.querySelector('script[type="application/ld+json"]')?.textContent,
+    ).toContain('"@type":"WebSite"');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('to-posts-head'));
+    });
+
+    await waitFor(() => {
+      expect(document.title).toBe('Posts | Site');
+    });
+    expect(document.head.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
+      '#111111',
+    );
+    const ldScripts = document.head.querySelectorAll('script[type="application/ld+json"]');
+    expect(ldScripts).toHaveLength(1);
+    expect(ldScripts[0]?.textContent).toContain('"@type":"CollectionPage"');
+    expect(ldScripts[0]?.textContent).not.toContain('WebSite');
+  });
 });
 
 function SameRouteProbe({
@@ -2287,4 +2371,17 @@ function RawSearchPage() {
       />
     </div>
   );
+}
+
+function HierarchicalHeadHomePage() {
+  const { navigate } = useRouter();
+  return (
+    <button type="button" data-testid="to-posts-head" onClick={() => navigate('/posts')}>
+      Go Posts
+    </button>
+  );
+}
+
+function HierarchicalHeadPostsPage() {
+  return <div data-testid="posts-head-page">Posts</div>;
 }
