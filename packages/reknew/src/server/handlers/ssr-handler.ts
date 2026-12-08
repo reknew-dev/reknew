@@ -8,15 +8,12 @@ import {
 } from '../../runtime/cache/canonical-json';
 import { createDataCache } from '../../runtime/cache/data-cache';
 import { renderHeadElements } from '../../runtime/react/head';
-import { resolveLoaderArgs } from '../../runtime/route-args';
-import { isErrorEnvelope, isNotFoundEnvelope, isRedirectEnvelope } from '../../shared/envelopes';
+import { isNotFoundEnvelope, isRedirectEnvelope } from '../../shared/envelopes';
 import type {
   AnyServerLoader,
   DebugLoaderLogEntry,
   DebugLogEvent,
   DebugSsrLogEvent,
-  ErrorEnvelope,
-  MatchedRoute,
   NotFoundEnvelope,
   RedirectEnvelope,
   ReknewDebugOptions,
@@ -32,7 +29,6 @@ import {
   createRequestContext,
   getRequestContext,
   mergeContextResponseHeaders,
-  type RequestContextData,
   runWithRequestContext,
 } from '../request-context';
 import { deriveUserScope } from '../user-scope';
@@ -42,43 +38,25 @@ import {
   generateEarlyHeadHtml,
   generatePushScript,
 } from './early-head';
-
-function filterPublicCacheTags(tags: string[]): string[] {
-  return tags.filter((t) => !t.startsWith('__rk_'));
-}
-
-function createNonceSentinel(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  let hex = '';
-  for (let i = 0; i < bytes.length; i++) {
-    const byte = bytes[i];
-    if (byte !== undefined) {
-      hex += byte.toString(16).padStart(2, '0');
-    }
-  }
-  return `__REKNEW_NONCE__${hex}__`;
-}
-
-const PERSONALIZED_HTML_CACHE_CONTROL = 'private, no-store, no-cache, no-transform';
-
-function replaceNonceSentinelAttributes(html: string, sentinel: string, nonce: string): string {
-  return html.replaceAll(`nonce="${sentinel}"`, `nonce="${nonce}"`);
-}
-
-function serializeCachedHtmlTemplate(sentinel: string, html: string): string {
-  return JSON.stringify({ sentinel, html });
-}
-
-function hydrateCachedHtmlTemplate(jsonPayload: string, nonce: string): string {
-  try {
-    const parsed = JSON.parse(jsonPayload) as { sentinel?: unknown; html?: unknown };
-    if (typeof parsed.sentinel === 'string' && typeof parsed.html === 'string') {
-      return replaceNonceSentinelAttributes(parsed.html, parsed.sentinel, nonce);
-    }
-  } catch {}
-  return jsonPayload;
-}
+import {
+  buildCanonicalSearchSuffix,
+  createNonceSentinel,
+  filterPublicCacheTags,
+  hydrateCachedHtmlTemplate,
+  injectCacheScriptIntoEarlyHead,
+  PERSONALIZED_HTML_CACHE_CONTROL,
+  serializeCachedHtmlTemplate,
+} from './ssr/html-document';
+import { renderNotFoundHtmlResponse } from './ssr/render-not-found';
+import {
+  buildEffectiveMatchedRoute,
+  classifyRouteLoaders,
+  isPurePublicRoute,
+  type ResolvedPublicLoaderEntry,
+  resolveEffectiveLoaderArgs,
+  resolveEffectiveSessionUser,
+  resolvePublicLoaderEntry,
+} from './ssr/resolve-loaders';
 
 export interface SsrHandlerOptions {
   manifest: RouteManifest;
@@ -104,548 +82,6 @@ export interface SsrHandlerOptions {
   cacheQueryIgnore?: string[];
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
-}
-
-function buildCanonicalSearchSuffix(
-  searchParams: URLSearchParams,
-  options: SsrHandlerOptions,
-): string {
-  const allowSet = options.cacheQueryAllowlist ? new Set(options.cacheQueryAllowlist) : null;
-  const ignoreSet = options.cacheQueryIgnore ? new Set(options.cacheQueryIgnore) : null;
-  const entries = Array.from(searchParams.entries()).filter(([k]) => {
-    if (allowSet && !allowSet.has(k)) {
-      return false;
-    }
-    if (ignoreSet?.has(k)) {
-      return false;
-    }
-    return true;
-  });
-  if (entries.length === 0) {
-    return '';
-  }
-  entries.sort((a, b) => {
-    if (a[0] < b[0]) return -1;
-    if (a[0] > b[0]) return 1;
-    if (a[1] < b[1]) return -1;
-    if (a[1] > b[1]) return 1;
-    return 0;
-  });
-  const normalized = new URLSearchParams(entries).toString();
-  return normalized ? `?${normalized}` : '';
-}
-
-const explicitPreloadArgsMap = new WeakMap<object, unknown>();
-
-function resolveEffectiveLoaderArgs(
-  loader: AnyServerLoader,
-  params: Record<string, string>,
-  searchParams: URLSearchParams,
-): unknown {
-  if (explicitPreloadArgsMap.has(loader)) {
-    return explicitPreloadArgsMap.get(loader);
-  }
-  return resolveLoaderArgs(loader, params, searchParams);
-}
-
-function buildEffectiveMatchedRoute(
-  matchedRoute: MatchedRoute,
-  effectiveSearchParams: URLSearchParams,
-): MatchedRoute {
-  if (typeof matchedRoute.preloadLoaders !== 'function') {
-    return matchedRoute;
-  }
-
-  let extraItems: ReturnType<NonNullable<MatchedRoute['preloadLoaders']>> = [];
-  try {
-    const raw = matchedRoute.preloadLoaders({
-      params: matchedRoute.params,
-      searchParams: effectiveSearchParams,
-    });
-    if (Array.isArray(raw)) {
-      extraItems = raw;
-    }
-  } catch {
-    return matchedRoute;
-  }
-
-  if (extraItems.length === 0) {
-    return matchedRoute;
-  }
-
-  const combinedLoaders: AnyServerLoader[] = [];
-  const seenKeys = new Set<string>();
-
-  for (const loader of matchedRoute.loaders ?? []) {
-    const rawArgs = resolveLoaderArgs(loader, matchedRoute.params, effectiveSearchParams);
-    seenKeys.add(buildLoaderCacheKey(loader.id, rawArgs));
-    combinedLoaders.push(loader);
-  }
-
-  for (const item of extraItems) {
-    if (!item?.loader) {
-      continue;
-    }
-    const targetLoader = item.loader as AnyServerLoader;
-    const key = buildLoaderCacheKey(targetLoader.id, item.args);
-    if (seenKeys.has(key)) {
-      continue;
-    }
-    seenKeys.add(key);
-
-    const wrappedLoader =
-      typeof targetLoader === 'function'
-        ? (Object.defineProperties(
-            (args?: unknown) => targetLoader(args),
-            Object.getOwnPropertyDescriptors(targetLoader),
-          ) as AnyServerLoader)
-        : (Object.defineProperties(
-            {},
-            Object.getOwnPropertyDescriptors(targetLoader),
-          ) as AnyServerLoader);
-
-    explicitPreloadArgsMap.set(wrappedLoader, item.args);
-    combinedLoaders.push(wrappedLoader);
-  }
-
-  return {
-    ...matchedRoute,
-    loaders: combinedLoaders,
-  };
-}
-
-function isPurePublicRoute(matchedRoute: MatchedRoute): boolean {
-  if (matchedRoute.head?.loader) {
-    const headScope = matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
-    if (headScope !== 'public') {
-      return false;
-    }
-  }
-  if (matchedRoute.loaders) {
-    for (const loader of matchedRoute.loaders) {
-      const scope = loader.options?.scope ?? loader.scope;
-      if (scope !== 'public') {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-function classifyRouteLoaders(matchedRoute: MatchedRoute): {
-  isPurePublic: boolean;
-  isMixed: boolean;
-  publicLoaders: AnyServerLoader[];
-  privateLoaders: AnyServerLoader[];
-} {
-  const publicLoaders: AnyServerLoader[] = [];
-  const privateLoaders: AnyServerLoader[] = [];
-
-  if (matchedRoute.loaders) {
-    for (const loader of matchedRoute.loaders) {
-      const scope = loader.options?.scope ?? loader.scope;
-      if (scope === 'public') {
-        publicLoaders.push(loader);
-      } else {
-        privateLoaders.push(loader);
-      }
-    }
-  }
-
-  const isPurePublic = isPurePublicRoute(matchedRoute);
-  const headLoaderScope = matchedRoute.head?.loader
-    ? (matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope)
-    : undefined;
-  const isMixed =
-    publicLoaders.length > 0 &&
-    privateLoaders.length > 0 &&
-    (!matchedRoute.head?.loader || headLoaderScope === 'public');
-
-  return { isPurePublic, isMixed, publicLoaders, privateLoaders };
-}
-
-const SSR_CONTROL_SENTINEL = Symbol('reknewSsrControl');
-
-interface ResolvedPublicLoaderEntry {
-  data: unknown;
-  etag: string;
-  tags: string[];
-  serverStaleTime: number;
-  staleTime: number;
-  remainingTtlMs: number;
-  status: 'HIT' | 'MISS';
-  durationMs: number;
-  validatedArgs: unknown;
-}
-
-async function resolvePublicLoaderEntry(
-  loader: AnyServerLoader,
-  args: unknown,
-  memoryCache?: ServerMemoryCache,
-  preValidated?: { value: unknown },
-): Promise<ResolvedPublicLoaderEntry | RedirectEnvelope | NotFoundEnvelope> {
-  const publicContext = createRequestContext({
-    currentScope: 'public',
-  });
-  return runWithRequestContext(publicContext, async () => {
-    const validatedArgs = preValidated
-      ? preValidated.value
-      : loader.options?.schema
-        ? loader.options.schema.parse(args)
-        : args;
-    const cacheKey = `${loader.id}:${canonicalJson(validatedArgs)}`;
-    const serverStaleTime = Math.max(0, loader.options?.serverStaleTime ?? 300_000);
-    const staleTime = loader.options?.staleTime ?? 0;
-    const start = performance.now();
-
-    if (memoryCache && serverStaleTime > 0) {
-      let computedInThisCall = false;
-      try {
-        const cached = await memoryCache.fetchOrSet(cacheKey, async () => {
-          computedInThisCall = true;
-          let result: unknown;
-          try {
-            result = await invokeValidatedLoader(loader, validatedArgs);
-          } catch (err) {
-            if (isRedirectEnvelope(err) || isNotFoundEnvelope(err) || isErrorEnvelope(err)) {
-              throw { [SSR_CONTROL_SENTINEL]: err };
-            }
-            throw err;
-          }
-          if (isRedirectEnvelope(result) || isNotFoundEnvelope(result) || isErrorEnvelope(result)) {
-            throw { [SSR_CONTROL_SENTINEL]: result };
-          }
-          const normalizedResult = normalizeLoaderData(result);
-          const jsonStr = canonicalJson(normalizedResult);
-          const etag = generateWeakEtag(jsonStr);
-          const tags = loader.options?.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
-          const normalizedTags = Array.isArray(tags) ? tags : [];
-          const completedAt = Date.now();
-          return {
-            jsonPayload: JSON.stringify({
-              data: normalizedResult,
-              etag,
-              tags: normalizedTags,
-              serverStaleTime,
-            }),
-            etag,
-            tags: normalizedTags,
-            createdAt: completedAt,
-            ttlMs: serverStaleTime,
-          };
-        });
-
-        const remainingTtlMs = Math.max(0, cached.createdAt + cached.ttlMs - Date.now());
-        let data: unknown;
-        try {
-          const parsed = JSON.parse(cached.jsonPayload) as Record<string, unknown>;
-          data = parsed && typeof parsed === 'object' && 'data' in parsed ? parsed.data : parsed;
-        } catch {
-          data = cached.jsonPayload;
-        }
-
-        if (isRedirectEnvelope(data) || isNotFoundEnvelope(data)) {
-          return data;
-        }
-        if (isErrorEnvelope(data)) {
-          return {
-            data,
-            etag: '',
-            tags: [],
-            serverStaleTime: 0,
-            staleTime,
-            remainingTtlMs: 0,
-            status: computedInThisCall ? 'MISS' : 'HIT',
-            durationMs: performance.now() - start,
-            validatedArgs,
-          };
-        }
-
-        return {
-          data,
-          etag: cached.etag,
-          tags: cached.tags,
-          serverStaleTime,
-          staleTime,
-          remainingTtlMs,
-          status: computedInThisCall ? 'MISS' : 'HIT',
-          durationMs: performance.now() - start,
-          validatedArgs,
-        };
-      } catch (err) {
-        if (err && typeof err === 'object' && SSR_CONTROL_SENTINEL in err) {
-          const sentinel = (
-            err as Record<
-              typeof SSR_CONTROL_SENTINEL,
-              RedirectEnvelope | NotFoundEnvelope | ErrorEnvelope
-            >
-          )[SSR_CONTROL_SENTINEL];
-          if (isErrorEnvelope(sentinel)) {
-            return {
-              data: sentinel,
-              etag: '',
-              tags: [],
-              serverStaleTime: 0,
-              staleTime,
-              remainingTtlMs: 0,
-              status: 'MISS',
-              durationMs: performance.now() - start,
-              validatedArgs,
-            };
-          }
-          return sentinel;
-        }
-        throw err;
-      }
-    }
-
-    let result: unknown;
-    try {
-      result = await invokeValidatedLoader(loader, validatedArgs);
-    } catch (err) {
-      if (isRedirectEnvelope(err) || isNotFoundEnvelope(err)) {
-        return err;
-      }
-      if (isErrorEnvelope(err)) {
-        return {
-          data: err,
-          etag: '',
-          tags: [],
-          serverStaleTime: 0,
-          staleTime,
-          remainingTtlMs: 0,
-          status: 'MISS',
-          durationMs: performance.now() - start,
-          validatedArgs,
-        };
-      }
-      throw err;
-    }
-    const durationMs = performance.now() - start;
-    if (isRedirectEnvelope(result) || isNotFoundEnvelope(result)) {
-      return result;
-    }
-    if (isErrorEnvelope(result)) {
-      return {
-        data: result,
-        etag: '',
-        tags: [],
-        serverStaleTime: 0,
-        staleTime,
-        remainingTtlMs: 0,
-        status: 'MISS',
-        durationMs,
-        validatedArgs,
-      };
-    }
-
-    const normalizedResult = normalizeLoaderData(result);
-    const jsonStr = canonicalJson(normalizedResult);
-    const etag = generateWeakEtag(jsonStr);
-    const tags = loader.options?.cacheTag ? loader.options.cacheTag(validatedArgs) : [];
-    const normalizedTags = Array.isArray(tags) ? tags : [];
-
-    return {
-      data: normalizedResult,
-      etag,
-      tags: normalizedTags,
-      serverStaleTime,
-      staleTime,
-      remainingTtlMs: serverStaleTime,
-      status: 'MISS',
-      durationMs,
-      validatedArgs,
-    };
-  });
-}
-
-async function resolveEffectiveSessionUser(
-  request: Request,
-  options: SsrHandlerOptions,
-): Promise<unknown> {
-  const existingCtx = getRequestContext();
-  if (existingCtx && existingCtx.currentScope !== 'public') {
-    const existingUser = existingCtx.getSessionUser();
-    if (existingUser !== undefined) {
-      return existingUser;
-    }
-  }
-  return options.getSessionUser ? await options.getSessionUser(request) : undefined;
-}
-
-async function renderNotFoundHtmlResponse(
-  request: Request,
-  options: SsrHandlerOptions,
-  // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found component
-  notFoundComp: React.ComponentType<any> | undefined,
-  // biome-ignore lint/suspicious/noExplicitAny: dynamic layout components
-  layouts: Array<React.ComponentType<any> | undefined>,
-  requestContext?: RequestContextData,
-  layoutParams: Record<string, string> = {},
-): Promise<Response> {
-  if (!notFoundComp) {
-    const nfHeaders = new Headers({
-      'Content-Type': 'text/plain; charset=utf-8',
-    });
-    if (requestContext) {
-      mergeContextResponseHeaders(nfHeaders, requestContext);
-    }
-    return new Response(request.method === 'HEAD' ? null : 'Not Found', {
-      status: 404,
-      headers: nfHeaders,
-    });
-  }
-
-  const nonce = generateCspNonce();
-  const csp = createCspHeader(nonce, options.cspTemplate);
-  const nfHeaders = new Headers({
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-cache, no-store',
-    'Content-Security-Policy': csp,
-  });
-  if (request.method === 'HEAD') {
-    if (requestContext) {
-      mergeContextResponseHeaders(nfHeaders, requestContext);
-    }
-    return new Response(null, { status: 404, headers: nfHeaders });
-  }
-
-  const reqUrl = new URL(request.url);
-  const initialPath = `${reqUrl.pathname}${reqUrl.search}`;
-  const effectiveMemoryCache =
-    (options.shellCache ?? 'all') === 'off' ? undefined : options.serverMemoryCache;
-  const activeNotFoundParentCtx = getRequestContext();
-  const inheritedNotFoundPrivateCtx =
-    activeNotFoundParentCtx && activeNotFoundParentCtx.currentScope !== 'public'
-      ? activeNotFoundParentCtx
-      : undefined;
-  const effectiveCtx =
-    requestContext ??
-    createRequestContext({
-      requestId: inheritedNotFoundPrivateCtx?.requestId ?? nonce,
-      currentScope: 'private',
-      cookies: options.getCookies ? options.getCookies(request) : {},
-      headers: options.getHeaders ? options.getHeaders(request) : request.headers,
-      sessionUser: await resolveEffectiveSessionUser(request, options),
-      locals: inheritedNotFoundPrivateCtx?.getLocalsMap?.(),
-    });
-  const resolvedNotFoundCache: Record<string, unknown> = {};
-  const cache = createDataCache({
-    disableGc: true,
-    fetcher: async (loaderId, args) => {
-      const l = getServerLoaderById(loaderId);
-      if (!l) {
-        return { status: 404 };
-      }
-      const loaderScope = (l.options?.scope ?? l.scope) === 'public' ? 'public' : 'private';
-      if (loaderScope === 'public') {
-        const entry = await runWithRequestContext(effectiveCtx, () =>
-          resolvePublicLoaderEntry(l, args, effectiveMemoryCache),
-        );
-        if (isRedirectEnvelope(entry) || isNotFoundEnvelope(entry)) {
-          return { status: 200, data: entry };
-        }
-        resolvedNotFoundCache[`${loaderId}:${canonicalJson(args)}`] = {
-          data: entry.data,
-          etag: entry.etag,
-          tags: entry.tags,
-          scope: 'public',
-          serverStaleTime: entry.remainingTtlMs,
-          staleTime: entry.staleTime,
-        };
-        return { status: 200, data: entry.data };
-      }
-      const validatedArgs = l.options?.schema ? l.options.schema.parse(args) : args;
-      const data = await runWithRequestContext(effectiveCtx, () =>
-        invokeValidatedLoader(l, validatedArgs),
-      );
-      const normalized = normalizeLoaderData(data);
-      resolvedNotFoundCache[`${loaderId}:${canonicalJson(args)}`] = {
-        data: normalized,
-        etag: generateWeakEtag(canonicalJson(normalized)),
-        tags: evaluateLoaderTagsSafe(l, validatedArgs),
-        scope: 'private',
-        serverStaleTime: l.options?.serverStaleTime ?? l.options?.staleTime ?? 300_000,
-        staleTime: l.options?.staleTime ?? 0,
-      };
-      return { status: 200, data: normalized };
-    },
-  });
-
-  let element: React.ReactElement = React.createElement(
-    React.Suspense,
-    { fallback: null },
-    React.createElement(notFoundComp),
-  );
-  const layoutProps = {
-    params: layoutParams,
-    searchParams: reqUrl.searchParams,
-  };
-  for (let i = layouts.length - 1; i >= 0; i--) {
-    const Layout = layouts[i];
-    if (Layout) {
-      element = React.createElement(
-        React.Suspense,
-        { fallback: null },
-        React.createElement(Layout, layoutProps, element),
-      );
-    }
-  }
-  const tree = React.createElement(
-    DataCacheProvider,
-    { cache },
-    React.createElement(RouterRoot, { initialPath }, element),
-  );
-
-  const reactHtml = await runWithRequestContext(effectiveCtx, async () => {
-    const reactStream = await renderToReadableStream(tree, {
-      bootstrapModules: options.bootstrapModules,
-      nonce,
-    });
-    await reactStream.allReady;
-
-    const reader = reactStream.getReader();
-    const decoder = new TextDecoder();
-    let output = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value) {
-        output += decoder.decode(value, { stream: true });
-      }
-    }
-    output += decoder.decode();
-    return output;
-  });
-
-  mergeContextResponseHeaders(nfHeaders, effectiveCtx);
-
-  const earlyHeadHtml = generateEarlyHeadHtml({
-    nonce,
-    headHtml: '',
-    stylesheets: options.stylesheets,
-    lang: options.lang,
-    rootId: options.rootId,
-  });
-  const initialCacheJson = safeJsonSerialize({
-    ...resolvedNotFoundCache,
-    __notFound: true,
-    ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
-  });
-  const cacheScriptTag = `<script type="application/json" id="__REKNEW_CACHE__">${initialCacheJson}</script>`;
-  const rootDivIdx = earlyHeadHtml.lastIndexOf('<div id="');
-  const streamHeadHtml =
-    rootDivIdx !== -1
-      ? `${earlyHeadHtml.slice(0, rootDivIdx)}${cacheScriptTag}\n  ${earlyHeadHtml.slice(rootDivIdx)}`
-      : `${earlyHeadHtml}${cacheScriptTag}`;
-  const html = `${streamHeadHtml}${reactHtml}</div>\n</body>\n</html>`;
-
-  return new Response(html, {
-    status: 404,
-    headers: nfHeaders,
-  });
 }
 
 /**
@@ -1128,11 +564,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
         });
         const shellCacheTag = `<script nonce="${placeholderNonce}">window.__REKNEW_SHELL__ = true;</script>\n  <script type="application/json" id="__REKNEW_CACHE__">${shellCacheJson}</script>`;
-        const shellRootIdx = earlyHeadHtml.lastIndexOf('<div id="');
-        const shellHeadWithCache =
-          shellRootIdx !== -1
-            ? `${earlyHeadHtml.slice(0, shellRootIdx)}${shellCacheTag}\n  ${earlyHeadHtml.slice(shellRootIdx)}`
-            : `${earlyHeadHtml}${shellCacheTag}`;
+        const shellHeadWithCache = injectCacheScriptIntoEarlyHead(earlyHeadHtml, shellCacheTag);
 
         shellTemplate = `${shellHeadWithCache}${shellReactHtml}</div>\n</body>\n</html>`;
         const shellEtag = generateWeakEtag(shellTemplate);
@@ -2015,11 +1447,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
       });
       const cacheScriptTag = `<script type="application/json" id="__REKNEW_CACHE__">${initialCacheJson}</script>`;
-      const rootDivIdx = earlyHeadHtml.lastIndexOf('<div id="');
-      const streamHeadHtml =
-        rootDivIdx !== -1
-          ? `${earlyHeadHtml.slice(0, rootDivIdx)}${cacheScriptTag}\n  ${earlyHeadHtml.slice(rootDivIdx)}`
-          : `${earlyHeadHtml}${cacheScriptTag}`;
+      const streamHeadHtml = injectCacheScriptIntoEarlyHead(earlyHeadHtml, cacheScriptTag);
 
       if (isPurePublic && isGetOrHead && shellCacheMode !== 'off' && minServerStaleTime > 0) {
         const reader = reactStream.getReader();
