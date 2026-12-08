@@ -131,6 +131,21 @@ export type LoaderOptions<TOutput, TInput = TOutput> =
   | PublicLoaderOptions<TOutput, TInput>
   | PrivateLoaderOptions<TOutput, TInput>;
 
+/**
+ * Conditional rest-parameter tuple that makes the argument optional when `TArgs`
+ * is `void`, `undefined`, `unknown`, empty object (`{}` / `Record<string, never>`),
+ * or an object whose properties are all optional.
+ */
+export type OptionalArgsTuple<TArgs> = [TArgs] extends [never]
+  ? [args?: undefined]
+  : [TArgs] extends [void | undefined]
+    ? [args?: TArgs]
+    : undefined extends TArgs
+      ? [args?: TArgs]
+      : Record<string, never> extends TArgs
+        ? [args?: TArgs]
+        : [args: TArgs];
+
 export interface ClientLoaderMeta {
   scope: 'public' | 'private';
   staleTime?: number;
@@ -141,20 +156,20 @@ export interface ClientLoaderMeta {
 export interface LoaderClientProxy<TArgs = unknown, TData = unknown> {
   readonly id: string;
   readonly options: ClientLoaderMeta;
-  read(...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): TData;
+  read(...args: OptionalArgsTuple<TArgs>): TData;
 }
 
 /**
  * Server-side loader with client reading capability.
  */
 export interface ServerLoader<TArgs = unknown, TData = unknown, TValidatedArgs = TArgs> {
-  (args: TArgs): Promise<TData>;
+  (...args: OptionalArgsTuple<TArgs>): Promise<TData>;
   readonly id: string;
   readonly scope: 'public' | 'private';
   readonly options: LoaderOptions<TValidatedArgs, TArgs>;
   /** Whether the underlying loader handler accepts zero required arguments. */
   readonly acceptsZeroArgs?: boolean;
-  read(...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): TData;
+  read(...args: OptionalArgsTuple<TArgs>): TData;
 }
 
 /**
@@ -193,14 +208,14 @@ export interface ServerActionOptions<TOutput = unknown, TInput = TOutput> {
  * Server-side action function with metadata.
  */
 export interface ServerAction<TArgs = unknown, TResult = unknown, TValidatedArgs = TArgs> {
-  (...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): Promise<TResult>;
+  (...args: OptionalArgsTuple<TArgs>): Promise<TResult>;
   readonly id: string;
   readonly schema?: Schema<TValidatedArgs, TArgs>;
 }
 
 export interface ActionClientProxy<TArgs = unknown, TResult = unknown> {
   readonly id: string;
-  (...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]): Promise<TResult>;
+  (...args: OptionalArgsTuple<TArgs>): Promise<TResult>;
 }
 
 export interface UseActionOptions<TArgs = unknown, TResult = unknown> {
@@ -210,7 +225,7 @@ export interface UseActionOptions<TArgs = unknown, TResult = unknown> {
 }
 
 export interface UseActionResult<TArgs = unknown, TResult = unknown> {
-  execute: (...args: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]) => Promise<TResult>;
+  execute: (...args: OptionalArgsTuple<TArgs>) => Promise<TResult>;
   isPending: boolean;
   data: TResult | undefined;
   error: Error | undefined;
