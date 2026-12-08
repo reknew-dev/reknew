@@ -30,9 +30,25 @@ describe('Route Manifest generator & URL matching', () => {
     mkdirSync(join(appDir, 'posts', '[id]'), { recursive: true });
 
     writeFileSync(
+      join(appDir, 'loaders.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const globalUserLoader = serverLoader(async () => ({ name: 'Alice' }), { scope: 'private' });
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'posts', '[id]', 'loaders.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const postDetailLoader = serverLoader(async () => ({ title: 'Post' }), { scope: 'public' });
+`,
+    );
+
+    writeFileSync(
       join(appDir, 'layout.tsx'),
       `
-import { globalUserLoader } from './loaders';
+import { globalUserLoader } from './loaders.server';
 export default function Layout() {
   const user = globalUserLoader.read();
   return <div>{user.name}</div>;
@@ -53,7 +69,7 @@ export default function HomePage() {
       join(appDir, 'posts', '[id]', 'page.tsx'),
       `
 import { createHead } from 'reknew';
-import { postDetailLoader } from './loaders';
+import { postDetailLoader } from './loaders.server';
 
 export const head = createHead(async ({ params }) => ({
   title: 'Post ' + params.id,
@@ -91,8 +107,18 @@ export default function PostPage({ params }: { params: { id: string } }) {
   it('traverses static relative imports from app/page.tsx into src/pages/* slices to collect hoisted loaders', () => {
     const appDir = join(tempDir, 'app');
     const fsdPageDir = join(tempDir, 'src', 'pages', 'catalog', 'ui');
+    const entitiesDir = join(tempDir, 'src', 'entities');
     mkdirSync(appDir, { recursive: true });
     mkdirSync(fsdPageDir, { recursive: true });
+    mkdirSync(entitiesDir, { recursive: true });
+
+    writeFileSync(
+      join(entitiesDir, 'catalog.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const catalogItemsLoader = serverLoader(async () => [], { scope: 'public' });
+`,
+    );
 
     writeFileSync(
       join(fsdPageDir, 'CatalogView.tsx'),
@@ -217,6 +243,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     );
 
     writeFileSync(
+      join(appDir, 'dashboard', 'loaders.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const categoryLoader = serverLoader(async () => [], { scope: 'public' });
+`,
+    );
+
+    writeFileSync(
       join(appDir, 'dashboard', 'page.tsx'),
       `
 import { categoryLoader } from './loaders';
@@ -244,6 +278,14 @@ export default function DashboardPage() {
   it('deduplicates hoisted loader calls when literal argument keys differ only in ordering', () => {
     const appDir = join(tempDir, 'app');
     mkdirSync(join(appDir, 'catalog'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'catalog', 'loaders.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const filterLoader = serverLoader(async () => ({ count: 0 }), { scope: 'public' });
+`,
+    );
 
     writeFileSync(
       join(appDir, 'catalog', 'page.tsx'),

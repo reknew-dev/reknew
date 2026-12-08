@@ -1330,9 +1330,18 @@ export function analyzeRouteModule(
   }
 
   walkScopedAst(ast, rootScope, inheritedSeed, (node, { destructuredParams, symbolicBindings }) => {
-    if (node.type === 'ImportDeclaration' && typeof node.source?.value === 'string') {
+    if (
+      node.type === 'ImportDeclaration' &&
+      node.importKind !== 'type' &&
+      typeof node.source?.value === 'string'
+    ) {
       const src: string = node.source.value;
+      let hasValueSpecifier = false;
       for (const spec of node.specifiers) {
+        if (spec.importKind === 'type') {
+          continue;
+        }
+        hasValueSpecifier = true;
         if (spec.local?.name) {
           const importedName =
             spec.type === 'ImportDefaultSpecifier'
@@ -1345,11 +1354,12 @@ export function analyzeRouteModule(
           importBindings.set(spec.local.name, { source: src, importedName });
         }
       }
-      if (isTrackableNonServer(src)) {
+      if ((hasValueSpecifier || node.specifiers.length === 0) && isTrackableNonServer(src)) {
         relativeImports.push(src);
       }
     } else if (
       (node.type === 'ExportNamedDeclaration' || node.type === 'ExportAllDeclaration') &&
+      node.exportKind !== 'type' &&
       typeof node.source?.value === 'string'
     ) {
       const src: string = node.source.value;
@@ -1536,8 +1546,6 @@ export function analyzeRouteModule(
         callee.object.type === 'Identifier'
       ) {
         loaderName = callee.object.name;
-      } else if (callee.type === 'Identifier' && callee.name.endsWith('Loader')) {
-        loaderName = callee.name;
       }
 
       if (loaderName) {
@@ -1568,24 +1576,25 @@ export function analyzeRouteModule(
           continue;
         }
         const targetFile = resolveModuleFilePath(projectRoot, filePath, binding.source, aliases);
-        if (targetFile) {
-          const meta = resolveExportedLoaderMetadata(
-            projectRoot,
-            filePath,
-            binding.source,
-            binding.importedName,
-            new Set<string>(),
-            aliases,
-          );
-          if (!meta) {
-            continue;
-          }
-          l.loaderId = meta.loaderId;
-          l.scope = meta.scope;
-          l.staleTime = meta.staleTime;
-          l.gcTime = meta.gcTime;
-          l.revalidateOnFocus = meta.revalidateOnFocus;
+        if (!targetFile) {
+          continue;
         }
+        const meta = resolveExportedLoaderMetadata(
+          projectRoot,
+          filePath,
+          binding.source,
+          binding.importedName,
+          new Set<string>(),
+          aliases,
+        );
+        if (!meta) {
+          continue;
+        }
+        l.loaderId = meta.loaderId;
+        l.scope = meta.scope;
+        l.staleTime = meta.staleTime;
+        l.gcTime = meta.gcTime;
+        l.revalidateOnFocus = meta.revalidateOnFocus;
         verifiedLoaders.push(l);
       } else {
         const meta = findLocalServerLoaderMeta(ast, l.loaderName, absFilePath, projectRoot);
