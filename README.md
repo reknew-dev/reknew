@@ -10,7 +10,7 @@ Write standard React 19 components without `'use client'` or `'use server'` dire
 
 ## Key Features
 
-- **Declarative Server Separation (`serverLoader`, `serverAction`):** Server-only imports, database drivers, and secrets are stripped at build time and replaced with lightweight client proxies. Client imports of `*.server.*` files, Node built-ins, or configured server packages fail fast at compile time.
+- **Declarative Server Separation (`serverLoader`, `serverAction`):** Server-only imports, database drivers, and secrets are stripped at build time and replaced with lightweight client proxies. Non-RPC value exports from `*.server.*` files are stripped as well, and client imports of pure server files, non-RPC exports, Node built-ins, or configured server packages fail fast at compile time.
 - **Zero-Directive Automatic SSR Modes (`STATIC` / `SHELL` / `DYNAMIC`):**
   - **`STATIC`**: Pure `public` routes cache full rendered HTML with per-request CSP nonce substitution and CDN `s-maxage` / `Cache-Tag` / `ETag` headers.
   - **`SHELL`**: Mixed `public` + `private` routes serve the cached public HTML shell immediately (`0ms` TTFB) and stream per-user `private` loader payloads via `window.__REKNEW_PUSH__` in the same HTTP response—no special cache directives required, just standard React `<Suspense>`.
@@ -118,8 +118,8 @@ export default function PostPage({ params }: { params: { postId: string } }) {
 
 | Import Path | Purpose |
 | :--- | :--- |
-| `reknew` | Client & shared runtime (`serverLoader`, `serverAction`, `useAction`, `useCache`, `useHydrated`, `useRouter`, `useParams`, `useSearchParams`, `createHead`, `createTag`, `invalidate`, `redirect`, `notFound`, `<Link>`, `<Image>`, `<Form>`) |
-| `reknew/server` | Server runtime & adapters (`createNodeHandler`, `createEdgeHandler`, `createRequestHandler`, `handleSsr`, `handleRpcRequest`, `handleApiRoute`, `handleImageRequest`, `createServerMemoryCache`, `getRequestContext`) |
+| `reknew` | Client & shared runtime (`serverLoader`, `serverAction`, `useAction`, `useCache`, `useHydrated`, `useRouter`, `useParams`, `useSearchParams`, `useBlocker`, `createHead`, `mergeHeadMetadata`, `createTag`, `invalidate`, `redirect`, `notFound`, `<Link>`, `<Image>`, `<Form>`) |
+| `reknew/server` | Server runtime & adapters (`createNodeHandler`, `createEdgeHandler`, `createRequestHandler`, `createVercelPlatformAdapter`, `createKvCacheAdapter`, `emitVercelBuildOutput`, `buildCspHeader`, `handleSsr`, `handleRpcRequest`, `handleApiRoute`, `handleImageRequest`, `createServerMemoryCache`, `getRequestContext`) |
 | `reknew/vite` | Vite plugin (`reknew()`) and compiler utilities |
 | `reknew/types` | Pure TypeScript type definitions (`ReknewConfig`, `Schema`, `CacheClient`, `ServerCacheStoreAdapter`, etc.) |
 
