@@ -6,6 +6,7 @@ import {
   assertClientBoundary,
   isNodeBuiltin,
   isServerOnlyModule,
+  reknew,
 } from '../../packages/reknew/src/compiler/vite-plugin';
 
 describe('Environment boundary guard', () => {
@@ -174,6 +175,63 @@ describe('Environment boundary guard', () => {
           }),
         ).toThrow(/Server-only module/);
       }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks client non-RPC value imports from .server modules at transform time while allowing type, loader, action, and tag imports', async () => {
+    const tempDir = join(tmpdir(), `reknew-boundary-rpc-${Date.now()}`);
+    mkdirSync(tempDir, { recursive: true });
+
+    const serverFile = join(tempDir, 'article.server.ts');
+    writeFileSync(
+      serverFile,
+      [
+        "import { serverLoader, createTag } from 'reknew';",
+        'export type Post = { id: string };',
+        'export const mockDb = { a: 1 };',
+        "export const ArticleTag = createTag('article');",
+        "export const articleLoader = serverLoader(async () => ({ ok: true }), { scope: 'public' });",
+      ].join('\n'),
+    );
+
+    const plugin = reknew();
+    if (typeof plugin.configResolved === 'function') {
+      await plugin.configResolved({
+        root: tempDir,
+        command: 'serve',
+        mode: 'development',
+        resolve: { alias: [] },
+      } as never);
+    }
+
+    const transformHook = plugin.transform;
+    const runTransform = (code: string, id: string) => {
+      if (typeof transformHook === 'function') {
+        return transformHook.call({} as never, code, id, { ssr: false });
+      }
+      if (transformHook && typeof transformHook === 'object' && 'handler' in transformHook) {
+        return transformHook.handler.call({} as never, code, id, { ssr: false });
+      }
+      throw new Error('Missing transform hook');
+    };
+
+    try {
+      const pageId = join(tempDir, 'page.tsx');
+      expect(() =>
+        runTransform(
+          "import { mockDb } from './article.server';\nexport default function Page() { return String(mockDb.a); }",
+          pageId,
+        ),
+      ).toThrow(/cannot import non-RPC export "mockDb" from server module/);
+
+      expect(() =>
+        runTransform(
+          "import type { Post } from './article.server';\nimport { articleLoader, ArticleTag } from './article.server';\nexport default function Page() { return { articleLoader, ArticleTag }; }",
+          pageId,
+        ),
+      ).not.toThrow();
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

@@ -23,7 +23,7 @@ export const articleLoader = serverLoader(
 `;
 
     const result = transformServerCode(input, {
-      id: '/src/entities/article/model/article.server.ts',
+      id: '/src/entities/article/model/article.ts',
       ssr: false,
     });
 
@@ -132,7 +132,7 @@ export const clientUtil = () => clientHelper('ready');
 `;
 
     const result = transformServerCode(input, {
-      id: '/src/entities/article/model/article.server.ts',
+      id: '/src/entities/article/model/article.ts',
       ssr: false,
     });
 
@@ -735,6 +735,41 @@ export const l = serverLoader(async () => 1, extOpts);
     expect(result.code).not.toContain('PrismaClient');
     expect(result.code).not.toContain('__createLoaderProxy');
     expect(result.code).toContain('export const ok = 1;');
+    expect(() =>
+      parse(result.code, { sourceType: 'module', plugins: ['typescript', 'jsx'] }),
+    ).not.toThrow();
+  });
+
+  it('strips non-RPC value exports from .server modules in client transforms while keeping tags, types, and RPC proxies', () => {
+    const source = [
+      "import { serverLoader, createTag } from 'reknew';",
+      "import { db } from './db';",
+      'export type Post = { id: string; title: string };',
+      "export const SECRET = 's';",
+      'export const mockDb = { a: 1 };',
+      'export function queryDb() {',
+      '  return db.find();',
+      '}',
+      "export const ArticleTag = createTag('article');",
+      'export const articleLoader = serverLoader(async () => db.find(), {',
+      "  id: 'article_loader',",
+      "  scope: 'public',",
+      '});',
+    ].join('\n');
+
+    const result = transformServerCode(source, {
+      id: '/src/entities/article/model/article.server.ts',
+      ssr: false,
+    });
+
+    expect(result.code).not.toContain('SECRET');
+    expect(result.code).not.toContain('mockDb');
+    expect(result.code).not.toContain('queryDb');
+    expect(result.code).not.toContain('./db');
+    expect(result.code).toContain('export type Post');
+    expect(result.code).toContain('ArticleTag');
+    expect(result.code).toContain('createTag');
+    expect(result.code).toContain('__createLoaderProxy');
     expect(() =>
       parse(result.code, { sourceType: 'module', plugins: ['typescript', 'jsx'] }),
     ).not.toThrow();
