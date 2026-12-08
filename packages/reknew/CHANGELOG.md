@@ -1,5 +1,15 @@
 # reknew
 
+## 0.2.0
+
+### Minor Changes
+
+- 3b9a831: Export `OptionalArgsTuple<TArgs>` from `reknew/types` and allow calling `loader.read()`, `await loader()`, `useLoaderData()`, `action()`, and `useAction().execute()` without arguments when `TArgs` is `void`, `undefined`, `unknown`, `{}` / `Record<string, never>`, or an all-optional object schema, with automatic empty-object schema fallback when `undefined` is supplied at runtime.
+
+### Patch Changes
+
+- 29025a6: Generate `docs/llms-full.txt` and bundle version-matched documentation (`docs/`) and the `SKILL.md` agent skill (`skills/reknew/SKILL.md`) inside the published `reknew` package.
+
 ## 0.1.0
 
 ### Minor Changes

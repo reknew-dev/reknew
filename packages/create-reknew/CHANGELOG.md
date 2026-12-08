@@ -1,5 +1,11 @@
 # create-reknew
 
+## 0.2.0
+
+### Patch Changes
+
+- 4be70c7: Scaffold a lightweight `AGENTS.md` in new Reknew apps pointing AI coding agents to bundled documentation in `node_modules/reknew/` and update `app/page.tsx` to use zero-arg `greetingLoader.read()`.
+
 ## 0.1.0
 
 ### Minor Changes
