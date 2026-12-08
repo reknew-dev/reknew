@@ -97,7 +97,7 @@ export const head = createHead(
 );
 
 export default function HomePage() {
-  const data = greetingLoader.read({});
+  const data = greetingLoader.read();
 
   return (
     <section>
@@ -142,6 +142,26 @@ export default function NotFoundPage() {
     'app/api/health/route.ts': `export function GET() {
   return Response.json({ ok: true });
 }
+`,
+    'AGENTS.md': `# Project Instructions for AI Coding Agents
+
+This application is built with **Reknew** (React 19 + Vite meta-framework). It is **not** Next.js or Remix.
+
+## Read Before Writing Code
+
+Always consult the version-matched documentation bundled in \`node_modules/reknew/\` before creating routes, loaders, actions, API endpoints, or middleware:
+
+1. Start with \`node_modules/reknew/skills/reknew/SKILL.md\` (concise rules, anti-hallucination table, and canonical patterns).
+2. For complete details, read \`node_modules/reknew/docs/llms-full.txt\` or individual guides in \`node_modules/reknew/docs/\`.
+
+## Non-Negotiable Rules
+
+- **No directives:** Never write \`'use client'\` or \`'use server'\`.
+- **Correct imports:** Import client/shared APIs (\`serverLoader\`, \`serverAction\`, \`useLoaderData\`, \`useAction\`, \`Link\`, \`Image\`, \`Form\`, \`createHead\`, \`useParams\`, \`useSearchParams\`, \`redirect\`, \`notFound\`) from \`'reknew'\`, server-only APIs (\`getRequestContext\`) from \`'reknew/server'\`, and types from \`'reknew/types'\`. Never import from \`next/*\`.
+- **Routing boundary:** Route files (\`page.tsx\`, \`layout.tsx\`, \`loading.tsx\`, \`error.tsx\`, \`not-found.tsx\`, \`route.ts\`, \`middleware.ts\`) live exclusively in \`app/\`. Keep shared components, models, and \`*.server.ts\` files in \`src/\`.
+- **Loader hook rules:** \`loader.read()\` invokes React hooks internally—call it only at the top level of components or custom hooks (never inside conditionals, loops, or event handlers). Zero-arg and all-optional loaders can be called as \`loader.read()\`. Use \`useCache().fetch()\` in event handlers, or \`useLoaderData(loader, args)\` when strict hook linting requires a \`use*\` prefix.
+- **Public vs Private safety:** Never access cookies, headers, session users, or authenticated \`ctx.fetch()\` calls inside \`scope: 'public'\` loaders. In mixed routes (\`public\` + \`private\`), wrap \`private\` loader reads inside a local \`<Suspense>\` boundary to preserve \`SHELL\` streaming.
+- **Verification:** Run \`pnpm typecheck\` and \`pnpm build\` after making changes.
 `,
   };
 }
