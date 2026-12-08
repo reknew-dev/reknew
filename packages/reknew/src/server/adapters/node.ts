@@ -1,6 +1,8 @@
 import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
+import { createBrotliCompress, createGzip } from 'node:zlib';
+import { matchesIfNoneMatch } from '../etag';
 import { nodeRequestToWebRequest, sendWebResponse } from '../http-bridge';
 import { createLocalImageAssetLoader } from '../local-image-asset';
 import { createRequestHandler, type ReknewServerOptions } from './edge';
@@ -30,7 +32,45 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
 };
+
+const COMPRESSIBLE_EXTS = new Set([
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.html',
+  '.svg',
+  '.txt',
+  '.xml',
+  '.webmanifest',
+]);
+
+function resolveStaticCacheControl(decodedPath: string): string {
+  if (decodedPath.startsWith('/assets/')) {
+    return 'public, max-age=31536000, immutable';
+  }
+  if (decodedPath === '/sw.js') {
+    return 'no-cache, must-revalidate';
+  }
+  return 'public, max-age=3600';
+}
+
+function negotiateCompression(req: IncomingMessage): 'br' | 'gzip' | null {
+  const rawHeader = req.headers['accept-encoding'];
+  const headerValue = (
+    Array.isArray(rawHeader) ? rawHeader.join(',') : (rawHeader ?? '')
+  ).toLowerCase();
+  if (/\bbr\b/.test(headerValue)) {
+    return 'br';
+  }
+  if (/\bgzip\b/.test(headerValue)) {
+    return 'gzip';
+  }
+  return null;
+}
 
 function isUnderDir(baseDir: string, targetPath: string): boolean {
   const rel = relative(baseDir, targetPath);
@@ -101,12 +141,54 @@ function tryServeStaticAsset(
 
     const ext = extname(candidatePath).toLowerCase();
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+    const weakEtag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+    const cacheControl = resolveStaticCacheControl(decodedPath);
+
+    res.setHeader('etag', weakEtag);
+    res.setHeader('cache-control', cacheControl);
+
+    const rawIfNoneMatch = req.headers['if-none-match'];
+    const ifNoneMatch = Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch.join(', ') : rawIfNoneMatch;
+    if (matchesIfNoneMatch(ifNoneMatch, weakEtag)) {
+      res.statusCode = 304;
+      res.end();
+      return true;
+    }
+
     res.statusCode = 200;
     res.setHeader('content-type', contentType);
-    res.setHeader('content-length', String(stat.size));
-    if (decodedPath.startsWith('/assets/')) {
-      res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+
+    const compression =
+      method === 'GET' && stat.size >= 1024 && COMPRESSIBLE_EXTS.has(ext)
+        ? negotiateCompression(req)
+        : null;
+
+    if (compression) {
+      res.setHeader('content-encoding', compression);
+      res.setHeader('vary', 'Accept-Encoding');
+
+      const stream = createReadStream(candidatePath);
+      const compressor = compression === 'br' ? createBrotliCompress() : createGzip();
+      const handleStreamError = () => {
+        if (!res.headersSent) {
+          res.statusCode = 500;
+        }
+        if (!res.writableEnded) {
+          res.end();
+        }
+      };
+
+      res.once('close', () => {
+        stream.destroy();
+        compressor.destroy();
+      });
+      stream.on('error', handleStreamError);
+      compressor.on('error', handleStreamError);
+      stream.pipe(compressor).pipe(res);
+      return true;
     }
+
+    res.setHeader('content-length', String(stat.size));
 
     if (method === 'HEAD') {
       res.end();
