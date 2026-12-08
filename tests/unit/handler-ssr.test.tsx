@@ -1265,6 +1265,94 @@ describe('handleSsr streaming SSR handler', () => {
       value: 'computed:prefix_42',
     });
   });
+
+  it('returns HTTP 500 with private no-store and skips static cache when component throws outside Suspense', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const errorCache = createServerMemoryCache();
+      const fatalManifest: RouteManifest = {
+        routes: [],
+        match: (pathname: string) => {
+          if (pathname === '/fatal-static') {
+            return {
+              id: 'fatal-static',
+              pattern: '/fatal-static',
+              params: {},
+              component: CrashOutsideSuspensePage,
+              error: RouteFatalErrorView,
+              loaders: [fatalPublicLoader],
+            };
+          }
+          if (pathname === '/fatal-dynamic') {
+            return {
+              id: 'fatal-dynamic',
+              pattern: '/fatal-dynamic',
+              params: {},
+              component: CrashOutsideSuspensePage,
+              error: RouteFatalErrorView,
+              loaders: [fatalPrivateLoader],
+            };
+          }
+          return null;
+        },
+      };
+
+      const staticCrashRes = await handleSsr(new Request('https://example.com/fatal-static'), {
+        manifest: fatalManifest,
+        serverMemoryCache: errorCache,
+      });
+      expect(staticCrashRes.status).toBe(500);
+      expect(staticCrashRes.headers.get('cache-control')).toContain('no-store');
+      const staticHtml = await staticCrashRes.text();
+      expect(staticHtml).toContain('Fatal crash');
+      expect(await errorCache.get('shell:/fatal-static')).toBeNull();
+
+      const dynamicCrashRes = await handleSsr(new Request('https://example.com/fatal-dynamic'), {
+        manifest: fatalManifest,
+        serverMemoryCache: errorCache,
+        shellCache: 'off',
+      });
+      expect(dynamicCrashRes.status).toBe(500);
+      expect(dynamicCrashRes.headers.get('cache-control')).toContain('no-store');
+      const dynamicHtml = await dynamicCrashRes.text();
+      expect(dynamicHtml).toContain('Fatal crash');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('renders notFoundHead on 404 responses and defaults to noindex meta when omitted', async () => {
+    const custom404Head = createHead(() => ({
+      title: 'Custom 404',
+    }));
+
+    const customHeadManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+      notFoundHead: custom404Head,
+    } as unknown as RouteManifest;
+
+    const customRes = await handleSsr(new Request('https://example.com/missing-with-head'), {
+      manifest: customHeadManifest,
+    });
+    expect(customRes.status).toBe(404);
+    const customHtml = await customRes.text();
+    expect(customHtml).toContain('<title>Custom 404</title>');
+
+    const defaultHeadManifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+    };
+
+    const defaultRes = await handleSsr(new Request('https://example.com/missing-default-head'), {
+      manifest: defaultHeadManifest,
+    });
+    expect(defaultRes.status).toBe(404);
+    const defaultHtml = await defaultRes.text();
+    expect(defaultHtml).toContain('<meta name="robots" content="noindex"/>');
+  });
 });
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
@@ -1395,4 +1483,24 @@ function RouteLayoutWithPostIdParam({
       {children}
     </section>
   );
+}
+
+const fatalPublicLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'fatalCrashPublicLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+const fatalPrivateLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'fatalCrashPrivateLoader',
+  scope: 'private',
+});
+
+function CrashOutsideSuspensePage(): React.ReactElement {
+  throw new Error('Fatal crash');
+}
+
+function RouteFatalErrorView({ error }: { error: unknown; reset: () => void }) {
+  const message = error instanceof Error ? error.message : String(error);
+  return <div data-testid="fatal-error">Recovered: {message}</div>;
 }
