@@ -23,7 +23,8 @@ LLMs often default to Next.js or Remix conventions. Follow these rules strictly:
 | Use React 18 legacy patterns (`React.forwardRef`, `<Context.Provider>`, `throw promise`) | Use React 19 native APIs (plain `ref` prop, `<Context value={...}>`, `React.use()`) |
 | Read cookies, headers, session user, or send `Authorization` in `scope: 'public'` loaders | Use `scope: 'private'` (or populate session in `app/middleware.ts` via `setSessionUser`) |
 | Call a `scope: 'private'` loader at the top level of a mixed (`public` + `private`) route | Wrap the `private` loader consumer in a local `<Suspense fallback={...}>` so `SHELL` streaming caches the public shell |
-| Import pure `*.server.ts` files (without `serverLoader`/`serverAction`), `node:*`, `reknew/server`, or `reknew/vite` in client components | Keep DB clients and server-only utilities inside `serverLoader`/`serverAction` bodies, `app/**/route.ts`, or `app/middleware.ts` |
+| Import pure `*.server.ts` files (without `serverLoader`/`serverAction`), non-RPC exports from mixed `*.server.*` files, `node:*`, `reknew/server`, or `reknew/vite` in client components | Keep DB clients and non-RPC server utilities inside `serverLoader`/`serverAction` bodies, `app/**/route.ts`, or `app/middleware.ts` (all non-RPC `*.server.*` exports are stripped from client bundles) |
+| Read sessions eagerly in `app/middleware.ts` for public/static routes | Call `await mwCtx.resolveSessionUser()` lazily only when auth is needed so `STATIC` routes pay zero session-lookup cost; use `mwCtx.rewrite()` for internal rewrites |
 | Pass a custom `images.loader` function in `reknew.config.ts` expecting client hydration | Call `configureImages({ loader })` in a shared module executed on both server and client (e.g., top of `app/layout.tsx`) or pass `loader` directly to `<Image>` |
 | Import JSON without import attributes in Edge entries | Use `import viteManifest from './dist/client/.vite/manifest.json' with { type: 'json' };` |
 
@@ -33,10 +34,10 @@ LLMs often default to Next.js or Remix conventions. Follow these rules strictly:
 
 Always import from the exact subpath:
 
-- **`reknew`** (client & shared): `serverLoader`, `serverAction`, `createTag`, `invalidate`, `redirect`, `notFound`, `useLoaderData`, `useAction`, `useCache`, `useHydrated`, `useRouter`, `useParams`, `useSearchParams`, `createHead`, `configureImages`, `Link`, `Image`, `Form`
-- **`reknew/server`** (server-only): `getRequestContext`, `createNodeHandler`, `createEdgeHandler`, `createRequestHandler`, `detectRuntimeMode`, `createServerMemoryCache`, `handleSsr`, `handleRpcRequest`, `handleApiRoute`, `handleImageRequest`, `PublicLoaderSecurityError`
+- **`reknew`** (client & shared): `serverLoader`, `serverAction`, `createTag`, `invalidate`, `redirect`, `notFound`, `useLoaderData`, `useAction`, `useCache`, `useHydrated`, `useRouter`, `useParams`, `useSearchParams`, `useBlocker`, `createHead`, `mergeHeadMetadata`, `configureImages`, `Link`, `Image`, `Form`
+- **`reknew/server`** (server-only): `getRequestContext`, `createNodeHandler`, `createEdgeHandler`, `createRequestHandler`, `createVercelPlatformAdapter`, `createKvCacheAdapter`, `emitVercelBuildOutput`, `buildCspHeader`, `detectRuntimeMode`, `createServerMemoryCache`, `handleSsr`, `handleRpcRequest`, `handleApiRoute`, `handleImageRequest`, `PublicLoaderSecurityError`
 - **`reknew/vite`** (Vite config only): default export `reknew(options?)`
-- **`reknew/types`** (type-only): `ReknewConfig`, `Schema`, `ApiRouteContext`, `MiddlewareContext`, `RoutePreloadFunction`, `ServerCacheStoreAdapter`, `SsrShellCacheMode`, `CacheClient`, `OptionalArgsTuple`
+- **`reknew/types`** (type-only): `ReknewConfig`, `Schema`, `ApiRouteContext`, `MiddlewareContext`, `NavigationBlocker`, `PlatformAdapter`, `KvCacheBackend`, `KvCacheAdapterOptions`, `VercelAdapterConfig`, `CspDirectives`, `DocumentShellConfig`, `RoutePreloadFunction`, `ServerCacheStoreAdapter`, `SsrShellCacheMode`, `CacheClient`, `OptionalArgsTuple`
 
 ---
 
@@ -241,9 +242,12 @@ export const config = { matcher: ['/dashboard/:path*', '/api/:path*', '/_reknew/
 
 export default async function middleware(
   request: Request,
-  { next, setSessionUser, set, requestId }: MiddlewareContext,
+  { next, rewrite, resolveSessionUser, setSessionUser, set, requestId }: MiddlewareContext,
 ) {
-  const user = await verifySession(request);
+  if (new URL(request.url).pathname === '/promo') {
+    return rewrite('/articles/special?src=promo');
+  }
+  const user = await resolveSessionUser();
   setSessionUser(user);
   set('startedAt', Date.now());
 
@@ -254,17 +258,18 @@ export default async function middleware(
 }
 ```
 
-*Note:* Values set with `setSessionUser()` and `set()` propagate into downstream API routes, SSR private loaders, `private-batch`, and `serverAction` via `getRequestContext()`, while `scope: 'public'` loaders remain isolated.
+*Note:* Values set with `setSessionUser()` and `set()` propagate into downstream API routes, SSR private loaders, `private-batch`, and `serverAction` via `getRequestContext()`, while `scope: 'public'` loaders remain isolated. Calling `invalidate(tag)` inside API routes or middleware flushes both server caches and `PlatformAdapter.purgeCdnTags`.
 
 ### Pattern F: CLI & Deployment
 
 ```sh
-reknew dev    # Development server (Vite + SSR + RPC + terminal telemetry)
-reknew build  # Builds dist/client and dist/server/entry.js
-reknew start  # Production Node.js 20+ server (reads PORT, HOST, REKNEW_SECRET, REKNEW_MODE)
+reknew dev                   # Development server (Vite + SSR + RPC + terminal telemetry)
+reknew build                 # Builds dist/client and dist/server/entry.js
+reknew build --adapter vercel # Emits Vercel Build Output API v3 (.vercel/output; also auto-detected via VERCEL=1)
+reknew start                 # Production Node.js 20+ server (reads PORT, HOST, REKNEW_SECRET, REKNEW_MODE)
 ```
 
-Runtime mode (`stateful` vs `serverless`) is auto-detected; override with `REKNEW_MODE`. For custom servers, import `createNodeHandler` or `createEdgeHandler` from `'reknew/server'` and `import serverEntry from './dist/server/entry.js'`.
+Runtime mode (`stateful` vs `serverless`) is auto-detected; override with `REKNEW_MODE`. For distributed KV/Redis caching use `createKvCacheAdapter(backend)` from `'reknew/server'`, for Vercel runtime caching/CDN purging use `createVercelPlatformAdapter()` (auto-injected by `--adapter vercel`), and customize CSP/document attributes via `security.csp` / `ssr.document`. For custom servers, import `createNodeHandler` or `createEdgeHandler` from `'reknew/server'` and `import serverEntry from './dist/server/entry.js'`.
 
 ---
 
