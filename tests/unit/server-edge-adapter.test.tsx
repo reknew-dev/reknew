@@ -1092,3 +1092,44 @@ describe('PlatformAdapter integration in createEdgeHandler', () => {
     expect(purgeCdnTagsSpy).toHaveBeenCalledWith(['articles']);
   });
 });
+
+function SpecialArticlesPage({ searchParams }: { searchParams?: URLSearchParams }) {
+  return React.createElement('p', null, `Special:${searchParams?.get('src') ?? 'none'}`);
+}
+
+describe('Middleware rewrite support in createEdgeHandler', () => {
+  it('internally rewrites /promo to /articles/special?src=promo and renders with HTTP 200', async () => {
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'articles-special',
+            pattern: '/articles/special',
+            component: SpecialArticlesPage,
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/articles/special'
+            ? {
+                id: 'articles-special',
+                pattern: '/articles/special',
+                params: {},
+                component: SpecialArticlesPage,
+              }
+            : null,
+        middleware: {
+          handler: async (req, mwCtx) => {
+            if (new URL(req.url).pathname === '/promo') {
+              return mwCtx.rewrite('/articles/special?src=promo');
+            }
+            return mwCtx.next();
+          },
+        },
+      },
+    });
+
+    const res = await handler.fetch(new Request('https://edge.example.com/promo'));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('Special:promo');
+  });
+});
