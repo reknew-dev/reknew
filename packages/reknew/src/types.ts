@@ -72,6 +72,8 @@ export interface ReknewConfig {
     preventPublicLoaderCrossSite?: boolean;
     requireReknewRequest?: boolean;
     maxActionBodyBytes?: number;
+    /** Maximum decoded args query string length for public loader GET requests. Default: 1024. */
+    maxPublicLoaderArgsLength?: number;
   };
   ssr?: {
     shellTimeoutMs?: number;

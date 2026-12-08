@@ -69,6 +69,7 @@ export interface ReknewPluginOptions {
     preventPublicLoaderCrossSite?: boolean;
     requireReknewRequest?: boolean;
     maxActionBodyBytes?: number;
+    maxPublicLoaderArgsLength?: number;
   };
   ssr?: {
     shellTimeoutMs?: number;
@@ -594,6 +595,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let resolvedPreventCrossSite = options.security?.preventPublicLoaderCrossSite;
   let resolvedRequireReknewRequest = options.security?.requireReknewRequest;
   let resolvedMaxActionBodyBytes = options.security?.maxActionBodyBytes;
+  let resolvedMaxPublicLoaderArgsLength = options.security?.maxPublicLoaderArgsLength;
   let resolvedSsr = options.ssr;
   let resolvedDebug = options.debug;
   let resolvedDev = options.dev;
@@ -670,6 +672,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         resolvedPreventCrossSite = merged.security?.preventPublicLoaderCrossSite;
         resolvedRequireReknewRequest = merged.security?.requireReknewRequest;
         resolvedMaxActionBodyBytes = merged.security?.maxActionBodyBytes;
+        resolvedMaxPublicLoaderArgsLength = merged.security?.maxPublicLoaderArgsLength;
         resolvedSsr = merged.ssr;
         resolvedDebug = merged.debug;
         resolvedDev =
@@ -842,6 +845,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           preventCrossSite: resolvedPreventCrossSite,
           requireReknewRequest: resolvedRequireReknewRequest,
           maxBodyBytes: resolvedMaxActionBodyBytes,
+          maxPublicLoaderArgsLength: resolvedMaxPublicLoaderArgsLength,
           bootstrapModules: ['/@id/virtual:reknew/client-entry'],
           buildId: resolvedServer?.buildId,
           lang: resolvedServer?.lang,

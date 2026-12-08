@@ -983,7 +983,7 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
       {
         ...options,
         maxArgsLength: 4096,
-      } as never,
+      },
     );
     expect(customRes.status).toBe(200);
   });
