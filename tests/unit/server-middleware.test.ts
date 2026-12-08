@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createRequestContext,
+  createServerMemoryCache,
   getRequestContext,
+  invalidate,
   matchesMiddlewarePattern,
   runMiddleware,
 } from '../../packages/reknew/src/server';
@@ -129,5 +131,42 @@ describe('matchesMiddlewarePattern and runMiddleware', () => {
     } finally {
       appendSpy.mockRestore();
     }
+  });
+
+  it('flushes invalidate() calls made in middleware into memoryCache', async () => {
+    const memoryCache = createServerMemoryCache();
+    await memoryCache.set('mw-loader:{}', {
+      data: { v: 1 },
+      etag: 'W/"mw"',
+      tags: ['mw-tag'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    const mw: MiddlewareDefinition = {
+      handler: async (_req, { next }) => {
+        invalidate('mw-tag');
+        return next();
+      },
+    };
+    const ctx = createRequestContext({ currentScope: 'private' });
+    const runMw = runMiddleware as unknown as (
+      req: Request,
+      def: MiddlewareDefinition,
+      context: typeof ctx,
+      downstream: () => Promise<Response>,
+      cache?: typeof memoryCache,
+    ) => Promise<Response>;
+
+    const res = await runMw(
+      new Request('https://example.com/posts'),
+      mw,
+      ctx,
+      async () => new Response('ok'),
+      memoryCache,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await memoryCache.get('mw-loader:{}')).toBeNull();
   });
 });
