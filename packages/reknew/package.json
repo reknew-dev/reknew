@@ -64,5 +64,8 @@
     "tsup": "^8.5.1",
     "typescript": "6.0.3",
     "vite": "^8.3.6"
+  },
+  "dependencies": {
+    "@vercel/nft": "^1.11.22"
   }
 }

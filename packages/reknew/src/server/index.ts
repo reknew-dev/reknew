@@ -11,6 +11,10 @@ export {
   type NodeAdapterOptions,
 } from './adapters/node';
 export {
+  emitVercelBuildOutput,
+  type VercelBuildOutputOptions,
+} from './adapters/vercel';
+export {
   createVercelPlatformAdapter,
   type VercelFunctionsModuleLike,
   type VercelPlatformAdapterOptions,
@@ -63,6 +67,7 @@ export {
   handleSsr as ssrHandler,
   type SsrHandlerOptions,
 } from './handlers/ssr-handler';
+export { nodeRequestToWebRequest, sendWebResponse } from './http-bridge';
 export { createKvCacheAdapter } from './kv-cache-adapter';
 export {
   createTag,
