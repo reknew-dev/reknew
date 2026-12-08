@@ -19,7 +19,7 @@ describe('create-reknew project scaffolding', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('generates all nine template files with reknew scripts and omits reknew.config.ts', () => {
+  it('generates all ten template files including AGENTS.md with reknew scripts and omits reknew.config.ts', () => {
     scaffoldProject(tempDir, 'my-demo');
 
     const expectedFiles = [
@@ -27,6 +27,7 @@ describe('create-reknew project scaffolding', () => {
       'tsconfig.json',
       'vite.config.ts',
       '.gitignore',
+      'AGENTS.md',
       'app/layout.tsx',
       'app/page.tsx',
       'app/not-found.tsx',
@@ -66,7 +67,13 @@ describe('create-reknew project scaffolding', () => {
     expect(tsconfig.include).toContain('.reknew/routes.d.ts');
 
     expect(readFileSync(join(tempDir, 'vite.config.ts'), 'utf8')).toContain("from 'reknew/vite'");
-    expect(readFileSync(join(tempDir, 'app/page.tsx'), 'utf8')).toContain('serverLoader');
+    const pageTsx = readFileSync(join(tempDir, 'app/page.tsx'), 'utf8');
+    expect(pageTsx).toContain('serverLoader');
+    expect(pageTsx).toContain('greetingLoader.read()');
+    const agentsMd = readFileSync(join(tempDir, 'AGENTS.md'), 'utf8');
+    expect(agentsMd).toContain('node_modules/reknew/skills/reknew/SKILL.md');
+    expect(agentsMd).toContain('node_modules/reknew/docs/llms-full.txt');
+    expect(agentsMd).toContain('useLoaderData');
     expect(readFileSync(join(tempDir, 'app/api/health/route.ts'), 'utf8')).toContain(
       'export function GET',
     );
