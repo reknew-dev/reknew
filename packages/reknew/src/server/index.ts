@@ -10,6 +10,12 @@ export {
   createNodeHandler,
   type NodeAdapterOptions,
 } from './adapters/node';
+export {
+  createVercelPlatformAdapter,
+  type VercelFunctionsModuleLike,
+  type VercelPlatformAdapterOptions,
+  type VercelRuntimeCacheLike,
+} from './adapters/vercel-platform';
 export { flushContextInvalidations } from './cache-invalidation';
 export {
   mergeReknewConfigs,

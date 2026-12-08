@@ -8,7 +8,6 @@ import {
   serverLoader,
   type VercelFunctionsModuleLike,
 } from '../../packages/reknew/src/server/index';
-import type { ServerCacheEntry } from '../../packages/reknew/src/types';
 
 const vercelArticlesTag = createTag(() => 'articles');
 
@@ -34,9 +33,9 @@ function VercelArticlesPage() {
 
 describe('createVercelPlatformAdapter', () => {
   it('wires Runtime Cache, Vercel CDN headers, and expireTag + invalidateByTag purging', async () => {
-    const cacheBacking = new Map<string, ServerCacheEntry>();
+    const cacheBacking = new Map<string, unknown>();
     const cacheGetSpy = vi.fn(async (key: string) => cacheBacking.get(key) ?? null);
-    const cacheSetSpy = vi.fn(async (key: string, entry: ServerCacheEntry) => {
+    const cacheSetSpy = vi.fn(async (key: string, entry: unknown) => {
       cacheBacking.set(key, entry);
     });
     const cacheDeleteSpy = vi.fn(async (key: string) => {
