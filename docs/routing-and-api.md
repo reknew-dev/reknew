@@ -91,6 +91,32 @@ export async function DELETE(_request: Request, { params }: ApiRouteContext) {
 - `OPTIONS` automatically returns `204 No Content` with the `Allow` header.
 - Unsupported methods return `405 Method Not Allowed` with the `Allow` header.
 - Defining both `page.tsx` and `route.ts` at the same URL path produces a compile-time error.
+- Calling `invalidate(tag)` inside API route handlers (`app/**/route.ts`) or `app/middleware.ts` automatically flushes both server cache tags/keys and `PlatformAdapter.purgeCdnTags` after execution.
+
+---
+
+## Navigation Guards (`useBlocker`) & Scroll Restoration
+
+`RouterRoot` automatically persists per-history-entry scroll coordinates in `sessionStorage` and restores them across `popstate` back/forward transitions. To guard unsaved changes during client navigation or tab closes, use `useBlocker`:
+
+```tsx
+import { useBlocker } from 'reknew';
+
+export function EditorForm({ isDirty }: { isDirty: boolean }) {
+  const blocker = useBlocker(isDirty);
+
+  if (blocker.state === 'blocked') {
+    return (
+      <div>
+        <p>Discard unsaved changes to navigate to {blocker.nextLocation}?</p>
+        <button type="button" onClick={blocker.proceed}>Leave</button>
+        <button type="button" onClick={blocker.reset}>Stay</button>
+      </div>
+    );
+  }
+  return null;
+}
+```
 
 ---
 
@@ -108,14 +134,21 @@ export const config = {
 
 export default async function middleware(
   request: Request,
-  { next, setSessionUser, set, requestId }: MiddlewareContext,
+  { next, rewrite, resolveSessionUser, setSessionUser, set, requestId }: MiddlewareContext,
 ) {
-  const user = await verifySessionCookie(request);
-  if (!user && new URL(request.url).pathname.startsWith('/dashboard')) {
-    return Response.redirect(new URL('/login', request.url), 302);
+  const pathname = new URL(request.url).pathname;
+  if (pathname === '/promo') {
+    return rewrite('/articles/special?src=promo');
   }
 
-  setSessionUser(user);
+  if (pathname.startsWith('/dashboard')) {
+    const user = await resolveSessionUser();
+    if (!user) {
+      return Response.redirect(new URL('/login', request.url), 302);
+    }
+    setSessionUser(user);
+  }
+
   set('startedAt', Date.now());
 
   const response = await next();
@@ -129,4 +162,4 @@ export default async function middleware(
 }
 ```
 
-Routes excluded from `config.matcher` bypass middleware completely, preserving zero-overhead `STATIC` cache hits.
+Routes excluded from `config.matcher` bypass middleware completely, preserving zero-overhead `STATIC` cache hits. Use `resolveSessionUser()` instead of resolving sessions eagerly so routes that do not read authentication never trigger unnecessary database or session lookups, and use `rewrite(target)` to dispatch internally without sending a `302` redirect.

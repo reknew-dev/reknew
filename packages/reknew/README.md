@@ -32,14 +32,14 @@ export default defineConfig({
 
 ```sh
 reknew dev    # Start Vite development server with SSR, RPC, and terminal telemetry
-reknew build  # Build client bundle (dist/client) and SSR server bundle (dist/server/entry.js)
+reknew build  # Build client/SSR bundles (auto-emits .vercel/output when VERCEL=1 or --adapter vercel)
 reknew start  # Start production Node.js server using built dist/ outputs
 ```
 
 ## Subpath Exports
 
-- `reknew`: React 19 runtime hooks, `<Link>`, `<Image>`, `<Form>`, `createHead`, `serverLoader`, `serverAction`, `createTag`, `invalidate`, `redirect`, `notFound`
-- `reknew/server`: Web Standards SSR/RPC/API/Image handlers, `createNodeHandler`, `createEdgeHandler`, `createRequestHandler`, `createServerMemoryCache`
+- `reknew`: React 19 runtime hooks, `<Link>`, `<Image>`, `<Form>`, `useBlocker`, `createHead`, `mergeHeadMetadata`, `serverLoader`, `serverAction`, `createTag`, `invalidate`, `redirect`, `notFound`
+- `reknew/server`: Web Standards SSR/RPC/API/Image handlers, `createNodeHandler`, `createEdgeHandler`, `createRequestHandler`, `createVercelPlatformAdapter`, `createKvCacheAdapter`, `emitVercelBuildOutput`, `buildCspHeader`, `createServerMemoryCache`
 - `reknew/vite`: Vite compiler plugin (`reknew()`)
 - `reknew/types`: TypeScript interfaces and types
 
