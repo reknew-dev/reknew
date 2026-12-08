@@ -267,4 +267,33 @@ describe('serverLoader, serverAction, and server control helpers', () => {
     expect(loaderRes).toEqual({ currentPage: 1 });
     expect(actionRes).toEqual({ savedPage: 1 });
   });
+
+  it('falls back to empty object when object-only schema loader or action is called without arguments', async () => {
+    const objectOnlySchema = {
+      parse: (raw: unknown): { page: number } => {
+        if (!raw || typeof raw !== 'object') {
+          throw new Error('expected object');
+        }
+        return { page: (raw as { page?: number }).page ?? 1 };
+      },
+      _input: undefined as unknown as { page?: number },
+    };
+
+    const objLoader = serverLoader(async (args) => ({ currentPage: args.page }), {
+      id: 'objOnlyZeroArgLoader',
+      scope: 'public',
+      schema: objectOnlySchema,
+    });
+
+    const objAction = serverAction(async (args) => ({ savedPage: args.page }), {
+      id: 'objOnlyZeroArgAction',
+      schema: objectOnlySchema,
+    });
+
+    const loaderRes = await objLoader();
+    const actionRes = await objAction();
+
+    expect(loaderRes).toEqual({ currentPage: 1 });
+    expect(actionRes).toEqual({ savedPage: 1 });
+  });
 });

@@ -492,4 +492,44 @@ describe('Private Batch POST handler (POST /_reknew/private-batch)', () => {
       process.env.NODE_ENV = prevNodeEnv;
     }
   });
+
+  it('falls back to empty object in private-batch when object-only schema receives omitted args', async () => {
+    const objSchemaLoader = serverLoader(async (args: { page: number }) => ({ page: args.page }), {
+      id: 'objSchemaPrivLoader',
+      scope: 'private',
+      schema: {
+        parse: (raw: unknown): { page: number } => {
+          if (!raw || typeof raw !== 'object') {
+            throw new Error('expected object');
+          }
+          return { page: (raw as { page?: number }).page ?? 1 };
+        },
+        _input: undefined as unknown as { page?: number },
+      },
+    });
+
+    const req = new Request('https://example.com/_reknew/private-batch', {
+      method: 'POST',
+      headers: {
+        'X-Reknew-Request': '1',
+        Origin: 'https://example.com',
+        Host: 'example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        loaders: [{ loaderId: objSchemaLoader.id }],
+      }),
+    });
+
+    const res = await handlePrivateBatch(req, {
+      loaders: { [objSchemaLoader.id]: objSchemaLoader },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      updated: Record<string, { data: { page: number } }>;
+      errors?: Record<string, { message: string }>;
+    };
+    expect(body.errors).toBeUndefined();
+    expect(body.updated['objSchemaPrivLoader:{}']?.data).toEqual({ page: 1 });
+  });
 });
