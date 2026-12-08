@@ -1,4 +1,6 @@
 import type { MiddlewareContext, MiddlewareDefinition } from '../types';
+import { flushContextInvalidations } from './cache-invalidation';
+import type { ServerMemoryCache } from './memory-cache';
 import {
   type RequestContextData,
   runWithRequestContext,
@@ -77,6 +79,7 @@ export async function runMiddleware(
   middlewareDef: MiddlewareDefinition,
   ctx: RequestContextData,
   downstream: () => Promise<Response>,
+  memoryCache?: ServerMemoryCache,
 ): Promise<Response> {
   const url = new URL(request.url);
   if (!matchesMiddlewarePattern(url.pathname, middlewareDef.config?.matcher)) {
@@ -118,6 +121,10 @@ export async function runMiddleware(
   const rawResponse = await runWithRequestContext(ctx, () =>
     middlewareDef.handler(request, middlewareContext),
   );
+
+  if (ctx.invalidatedTags.size > 0 || ctx.invalidatedKeys.size > 0) {
+    await flushContextInvalidations(ctx, memoryCache, { clearAfterFlush: true });
+  }
 
   return mergePendingContextHeaders(rawResponse, ctx);
 }

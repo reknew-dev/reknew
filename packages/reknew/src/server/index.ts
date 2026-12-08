@@ -10,6 +10,7 @@ export {
   createNodeHandler,
   type NodeAdapterOptions,
 } from './adapters/node';
+export { flushContextInvalidations } from './cache-invalidation';
 export {
   createDebugLogger,
   type DebugLoggerOptions,
