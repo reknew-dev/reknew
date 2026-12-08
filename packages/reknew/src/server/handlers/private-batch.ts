@@ -1,6 +1,7 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader } from '../loader-action';
+import { parseSchemaWithEmptyObjectFallback } from '../loader-key';
 import { readTextWithLimit } from '../read-body';
 import {
   createRequestContext,
@@ -119,7 +120,7 @@ export async function handlePrivateBatch(
       let validatedArgs = item.args;
       if (loader.options.schema) {
         try {
-          validatedArgs = loader.options.schema.parse(item.args);
+          validatedArgs = parseSchemaWithEmptyObjectFallback(loader.options.schema, item.args);
         } catch (err) {
           errors[responseKey] = {
             message: `Schema validation failed: ${err instanceof Error ? err.message : String(err)}`,

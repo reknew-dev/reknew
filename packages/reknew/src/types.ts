@@ -138,13 +138,11 @@ export type LoaderOptions<TOutput, TInput = TOutput> =
  */
 export type OptionalArgsTuple<TArgs> = [TArgs] extends [never]
   ? [args?: undefined]
-  : [TArgs] extends [void | undefined]
+  : undefined extends TArgs
     ? [args?: TArgs]
-    : undefined extends TArgs
+    : Record<string, never> extends TArgs
       ? [args?: TArgs]
-      : Record<string, never> extends TArgs
-        ? [args?: TArgs]
-        : [args: TArgs];
+      : [args: TArgs];
 
 export interface ClientLoaderMeta {
   scope: 'public' | 'private';
