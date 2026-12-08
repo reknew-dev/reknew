@@ -1,0 +1,33 @@
+# reknew
+
+> React 19 and Vite meta-framework with declarative server data separation, automatic `STATIC` / `SHELL` / `DYNAMIC` streaming SSR, and RFC 9110 Weak ETag cache negotiation.
+
+Reknew is NOT Next.js and NOT Remix:
+- Do NOT use `'use client'` or `'use server'` directives.
+- Do NOT import from `next/*` or export `loader` / `action` functions from route files.
+- Declare server data boundaries with `serverLoader()` and `serverAction()`, consume data with `loader.read()` / `loader.read(args)` (or `useLoaderData()`) inside standard React 19 components, and mutate with `useAction()` or `<Form>`.
+- File-based routing scans ONLY `<projectRoot>/app/` (`page.tsx`, `layout.tsx`, `loading.tsx`, `error.tsx`, `not-found.tsx`, `route.ts`, `middleware.ts`). `<projectRoot>/src/` is never scanned for routes.
+
+## Quick Reference for Coding Agents
+
+- [Agent Skill (Concise Rules & Canonical Patterns)](https://raw.githubusercontent.com/reknew-dev/reknew/main/skills/reknew/SKILL.md): Anti-hallucination cheat sheet, exact subpath exports, copy-paste patterns, and self-correction guide.
+- [Full Documentation Bundle](https://raw.githubusercontent.com/reknew-dev/reknew/main/docs/llms-full.txt): Single-file complete documentation bundle generated from all guides below.
+
+## Documentation
+
+- [Getting Started](https://raw.githubusercontent.com/reknew-dev/reknew/main/docs/getting-started.md): Requirements (Node 20+, React 19.2+), `pnpm create reknew`, project layout, `reknew dev/build/start`, and configuration.
+- [Core Concepts](https://raw.githubusercontent.com/reknew-dev/reknew/main/docs/core-concepts.md): `serverLoader`, `serverAction`, `loader.read()`, `useLoaderData()`, `useAction`, `<Form>` (`FormData`), `createTag`, `invalidate`, `redirect`, `notFound`, `useCache`, `useHydrated`, `<Link>`, `<Image>`, and `createHead`.
+- [Routing, API Routes & Middleware](https://raw.githubusercontent.com/reknew-dev/reknew/main/docs/routing-and-api.md): `app/` routing conventions, dynamic & catch-all segments, `useParams`, `useSearchParams`, automatic symbolic loader hoisting, optional `export const preload`, `app/**/route.ts`, and `app/middleware.ts`.
+- [Caching & Security](https://raw.githubusercontent.com/reknew-dev/reknew/main/docs/caching-and-security.md): `STATIC` / `SHELL` / `DYNAMIC` SSR modes, `shellCache`, monotonic `performance.now()` TTL, Weak ETag `304`, signed `rev` tokens, `PublicLoaderSecurityError`, CSP nonces, and multi-tab `userScope` sync.
+- [Deployment](https://raw.githubusercontent.com/reknew-dev/reknew/main/docs/deployment.md): Auto-detected `stateful` vs `serverless` modes, `REKNEW_MODE` / `REKNEW_SECRET`, Node.js/Docker (`reknew start` / `createNodeHandler`), Edge runtimes (`createEdgeHandler`), `ServerCacheStoreAdapter`, and `/_reknew/image`.
+
+## Local Bundled Docs (Offline / Version-Matched)
+
+When working inside an installed Reknew application, prefer the version-matched docs bundled in `node_modules/reknew/`:
+- `node_modules/reknew/skills/reknew/SKILL.md`
+- `node_modules/reknew/docs/llms-full.txt`
+- `node_modules/reknew/docs/getting-started.md`
+- `node_modules/reknew/docs/core-concepts.md`
+- `node_modules/reknew/docs/routing-and-api.md`
+- `node_modules/reknew/docs/caching-and-security.md`
+- `node_modules/reknew/docs/deployment.md`
