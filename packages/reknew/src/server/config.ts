@@ -1,4 +1,11 @@
-import type { DebugLogEvent, ReknewConfig, ReknewDebugOptions, SsrShellCacheMode } from '../types';
+import type {
+  CspDirectives,
+  DebugLogEvent,
+  DocumentShellConfig,
+  ReknewConfig,
+  ReknewDebugOptions,
+  SsrShellCacheMode,
+} from '../types';
 import type { ReknewServerOptions } from './adapters/edge';
 import type { ActionHandlerOptions } from './handlers/action-handler';
 import { createServerMemoryCache, type ServerMemoryCache } from './memory-cache';
@@ -17,6 +24,7 @@ export interface ResolvedServerRuntimeConfig {
   cacheQueryAllowlist: string[] | undefined;
   cacheQueryIgnore: string[] | undefined;
   staleWhileRevalidateMs: number | undefined;
+  document: DocumentShellConfig | undefined;
   images: ReknewServerOptions['images'] | undefined;
   debug: boolean | ReknewDebugOptions | undefined;
   trustProxy: boolean | undefined;
@@ -24,6 +32,7 @@ export interface ResolvedServerRuntimeConfig {
   lang: string | undefined;
   rootId: string | undefined;
   cspTemplate: string | undefined;
+  cspDirectives: CspDirectives | undefined;
   getCookies: ((req: Request) => Record<string, string>) | undefined;
   getHeaders: ((req: Request) => Headers) | undefined;
   getSessionUser: ((req: Request) => Promise<unknown> | unknown) | undefined;
@@ -90,6 +99,7 @@ export function resolveServerRuntimeConfig(
     cacheQueryAllowlist: input.cacheQueryAllowlist ?? input.ssr?.cacheQueryAllowlist,
     cacheQueryIgnore: input.cacheQueryIgnore ?? input.ssr?.cacheQueryIgnore,
     staleWhileRevalidateMs: input.staleWhileRevalidateMs ?? input.ssr?.staleWhileRevalidateMs,
+    document: input.document ?? input.ssr?.document,
     images: input.images,
     debug: input.debug,
     trustProxy: input.trustProxy ?? input.server?.trustProxy,
@@ -97,6 +107,7 @@ export function resolveServerRuntimeConfig(
     lang: input.lang ?? input.server?.lang,
     rootId: input.rootId ?? input.server?.rootId,
     cspTemplate: input.cspTemplate ?? input.server?.cspTemplate,
+    cspDirectives: input.cspDirectives ?? input.security?.csp,
     getCookies: input.getCookies ?? input.server?.getCookies,
     getHeaders: input.getHeaders ?? input.server?.getHeaders,
     getSessionUser: input.getSessionUser ?? input.server?.getSessionUser,

@@ -29,6 +29,7 @@ export {
 } from './handlers/action-handler';
 export { type ApiHandlerOptions, handleApiRoute } from './handlers/api-handler';
 export {
+  buildCspHeader,
   type ClosingHtmlOptions,
   createCspHeader,
   type EarlyHeadOptions,
