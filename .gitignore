@@ -37,3 +37,5 @@ GEMINI.md
 test-results/
 playwright-report/
 tests/playwright/.tmp-prod-*
+packages/reknew/docs
+packages/reknew/skills

@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,8 +45,8 @@ describe('reknew package contract', () => {
     });
   });
 
-  it('publishes only dist, README and LICENSE', () => {
-    expect(packageJson.files).toEqual(['dist', 'README.md', 'LICENSE']);
+  it('publishes dist, docs, skills, README and LICENSE', () => {
+    expect(packageJson.files).toEqual(['dist', 'docs', 'skills', 'README.md', 'LICENSE']);
   });
 
   it('declares React 19.2+ and optional Vite peerDependencies', () => {
@@ -350,5 +350,30 @@ export function checkBareParams(): string | undefined {
     const distDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../packages/reknew/dist');
     const mapFiles = readdirSync(distDir).filter((file) => file.endsWith('.map'));
     expect(mapFiles).toEqual([]);
+  });
+
+  it('bundles llms.txt, llms-full.txt, guide docs, and SKILL.md inside packages/reknew', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const pkgRoot = resolve(repoRoot, 'packages/reknew');
+    const bundledLlmsTxt = resolve(pkgRoot, 'docs/llms.txt');
+    const bundledLlmsFull = resolve(pkgRoot, 'docs/llms-full.txt');
+    const bundledSkill = resolve(pkgRoot, 'skills/reknew/SKILL.md');
+    const rootLlmsFull = resolve(repoRoot, 'docs/llms-full.txt');
+
+    expect(existsSync(bundledLlmsTxt)).toBe(true);
+    expect(existsSync(bundledLlmsFull)).toBe(true);
+    expect(existsSync(bundledSkill)).toBe(true);
+    expect(existsSync(rootLlmsFull)).toBe(true);
+
+    const bundledBytes = readFileSync(bundledLlmsFull);
+    const rootBytes = readFileSync(rootLlmsFull);
+    expect(bundledBytes.equals(rootBytes)).toBe(true);
+
+    const fullText = rootBytes.toString('utf8');
+    expect(fullText).toContain('# Getting Started');
+    expect(fullText).toContain('# Core Concepts');
+    expect(fullText).toContain('# Routing, API Routes & Middleware');
+    expect(fullText).toContain('# Caching & Security');
+    expect(fullText).toContain('# Deployment');
   });
 });
