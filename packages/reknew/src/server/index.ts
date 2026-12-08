@@ -57,6 +57,7 @@ export {
   handleSsr as ssrHandler,
   type SsrHandlerOptions,
 } from './handlers/ssr-handler';
+export { createKvCacheAdapter } from './kv-cache-adapter';
 export {
   createTag,
   getAllServerActions,

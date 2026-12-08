@@ -55,6 +55,20 @@ export interface ServerCacheStoreAdapter {
   invalidateTags(tags: string[]): Promise<void>;
 }
 
+/** Minimal key-value storage backend required by createKvCacheAdapter. */
+export interface KvCacheBackend {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, ttlSeconds?: number): Promise<void>;
+  del(key: string): Promise<void>;
+  incr(key: string): Promise<number>;
+  mget?(keys: string[]): Promise<Array<string | null>>;
+}
+
+/** Options for createKvCacheAdapter. */
+export interface KvCacheAdapterOptions {
+  keyPrefix?: string;
+}
+
 /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
 export type SsrShellCacheMode = 'all' | 'static-only' | 'off';
 
