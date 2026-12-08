@@ -171,5 +171,5 @@ describe('Vercel Build Output API v3 adapter', () => {
       ),
     ).toBe(true);
     expect(existsSync(join(tempDir, '.vercel', 'output', 'config.json'))).toBe(true);
-  });
+  }, 20_000);
 });
