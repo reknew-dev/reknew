@@ -3,7 +3,9 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -132,10 +134,13 @@ describe('Vercel Build Output API v3 adapter', () => {
 
   it('auto-detects VERCEL=1 during reknew build and emits .vercel/output', async () => {
     process.env.VERCEL = '1';
-    symlinkSync(
-      resolve(REPO_ROOT, 'examples/basic-blog/node_modules'),
-      join(tempDir, 'node_modules'),
-    );
+    const exampleNodeModules = resolve(REPO_ROOT, 'examples/basic-blog/node_modules');
+    const tempNodeModules = join(tempDir, 'node_modules');
+    mkdirSync(tempNodeModules, { recursive: true });
+    for (const entry of readdirSync(exampleNodeModules)) {
+      const entryPath = join(exampleNodeModules, entry);
+      symlinkSync(realpathSync(entryPath), join(tempNodeModules, entry));
+    }
     writeFileSync(
       join(tempDir, 'package.json'),
       JSON.stringify({ name: 'vercel-auto-test', private: true, type: 'module' }),

@@ -20,7 +20,7 @@ export default defineConfig([
     treeshake: true,
     splitting: false,
     removeNodeProtocol: false,
-    external: ['reknew', 'react', 'react-dom', 'vite'],
+    external: ['reknew', 'react', 'react-dom', 'vite', '@vercel/nft'],
   },
   {
     entry: {
@@ -37,6 +37,14 @@ export default defineConfig([
     banner: {
       js: '#!/usr/bin/env node',
     },
-    external: ['reknew', 'reknew/server', 'reknew/vite', 'react', 'react-dom', 'vite'],
+    external: [
+      'reknew',
+      'reknew/server',
+      'reknew/vite',
+      'react',
+      'react-dom',
+      'vite',
+      '@vercel/nft',
+    ],
   },
 ]);

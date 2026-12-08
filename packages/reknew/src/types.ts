@@ -82,6 +82,8 @@ export interface ReknewConfig {
   };
   /** Platform integration hooks for distributed cache storage, CDN headers, tag purging, and waitUntil. */
   platform?: PlatformAdapter;
+  /** Vercel Build Output API v3 deployment configuration. */
+  vercel?: VercelAdapterConfig;
   security: {
     secrets: [string, ...string[]];
     serverOnlyPackages?: string[];
@@ -172,6 +174,15 @@ export interface NavigationBlocker {
   readonly nextLocation: string | undefined;
   proceed: () => void;
   reset: () => void;
+}
+
+/** Configuration options for Vercel Build Output API v3 deployment output. */
+export interface VercelAdapterConfig {
+  runtime?: 'nodejs20.x' | 'nodejs22.x';
+  regions?: string[];
+  maxDuration?: number;
+  memory?: number;
+  nativeCache?: boolean;
 }
 
 export type PublicLoaderOptions<TOutput, TInput = TOutput> = {
