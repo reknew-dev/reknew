@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import * as headRuntime from '../../packages/reknew/src/runtime/react/head';
-import { createHead, renderHeadElements } from '../../packages/reknew/src/runtime/react/head';
+import {
+  createHead,
+  mergeHeadMetadata,
+  renderHeadElements,
+} from '../../packages/reknew/src/runtime/react/head';
 import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 
@@ -287,14 +290,7 @@ describe('createHead and renderHeadElements', () => {
   });
 
   it('merges multi-layer HeadMetadata with titleTemplate, links deduplication, and multi-entry same-layer og:image', () => {
-    const mergeFn = (
-      headRuntime as unknown as {
-        mergeHeadMetadata?: (layers: ReadonlyArray<unknown>) => Record<string, unknown>;
-      }
-    ).mergeHeadMetadata;
-    expect(mergeFn).toBeTypeOf('function');
-
-    const merged = mergeFn?.([
+    const merged = mergeHeadMetadata([
       {
         title: 'Site Home',
         titleTemplate: '%s | Chobozipsa',
@@ -322,30 +318,25 @@ describe('createHead and renderHeadElements', () => {
       },
     ]);
 
-    expect(merged?.title).toBe('About | Chobozipsa');
-    expect(merged?.meta).toEqual([
+    expect(merged.title).toBe('About | Chobozipsa');
+    expect(merged.meta).toEqual([
       { name: 'description', content: 'About page' },
       { property: 'og:image', content: 'https://example.com/a.png' },
       { property: 'og:image', content: 'https://example.com/b.png' },
     ]);
-    expect(merged?.links).toEqual([
+    expect(merged.links).toEqual([
       { rel: 'manifest', href: '/site.webmanifest' },
       { rel: 'icon', href: '/favicon.ico' },
       { rel: 'preconnect', href: 'https://cdn.example.com' },
       { rel: 'canonical', href: 'https://example.com/about' },
     ]);
-    expect(merged?.scripts).toEqual([
+    expect(merged.scripts).toEqual([
       { id: 'org-ld', type: 'application/ld+json', json: { '@type': 'WebPage' } },
     ]);
   });
 
   it('renders JSON-LD safely and injects nonce into external and inline scripts while blocking javascript src', () => {
-    const html = (
-      renderHeadElements as unknown as (
-        meta: Record<string, unknown>,
-        opts?: { nonce?: string },
-      ) => string
-    )(
+    const html = renderHeadElements(
       {
         title: 'Scripts Test',
         scripts: [
