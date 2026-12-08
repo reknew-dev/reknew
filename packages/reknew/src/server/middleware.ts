@@ -78,7 +78,7 @@ export async function runMiddleware(
   request: Request,
   middlewareDef: MiddlewareDefinition,
   ctx: RequestContextData,
-  downstream: () => Promise<Response>,
+  downstream: (rewrittenRequest?: Request) => Promise<Response>,
   memoryCache?: ServerMemoryCache,
   platform?: PlatformAdapter,
 ): Promise<Response> {
@@ -94,6 +94,16 @@ export async function runMiddleware(
         nextPromise = downstream();
       }
       return nextPromise;
+    },
+    rewrite: (target: string | URL) => {
+      const rewrittenUrl = new URL(target, request.url);
+      const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+      const rewrittenReq = new Request(rewrittenUrl.href, {
+        method: request.method,
+        headers: new Headers(request.headers),
+        ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+      } as RequestInit);
+      return downstream(rewrittenReq);
     },
     requestId: ctx.requestId,
     getCookies: () => ctx.getCookies(),

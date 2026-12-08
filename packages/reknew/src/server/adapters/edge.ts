@@ -362,7 +362,7 @@ export function createRequestHandler(
             request,
             mwDef,
             mwCtx,
-            () => dispatchInner(request, activeManifest),
+            (rewrittenReq) => dispatchInner(rewrittenReq ?? request, activeManifest),
             effectiveMemoryCache,
             resolved.platform,
           );
