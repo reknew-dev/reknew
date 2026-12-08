@@ -133,6 +133,15 @@ export default function PostPage({ params }: { params: { postId: string } }) {
 - [Caching & Security](./docs/caching-and-security.md)
 - [Deployment](./docs/deployment.md)
 
+## AI Coding Agents
+
+`reknew` ships version-matched AI documentation and an [Agent Skills](https://agentskills.io) definition directly inside the package:
+
+- **Bundled local docs:** `node_modules/reknew/skills/reknew/SKILL.md` and `node_modules/reknew/docs/llms-full.txt`
+- **LLM index:** [`llms.txt`](./llms.txt)
+- **Agent Skill:** [`skills/reknew/SKILL.md`](./skills/reknew/SKILL.md) (installable via `npx skills add reknew-dev/reknew`)
+- Projects created with `pnpm create reknew` automatically include a lightweight `AGENTS.md` pointing coding agents to the bundled docs.
+
 ---
 
 ## Benchmarks & Development
