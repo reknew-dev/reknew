@@ -166,6 +166,14 @@ export interface PlatformAdapter {
   waitUntil?: (promise: Promise<unknown>) => void;
 }
 
+/** State and controls returned by useBlocker() to guard unsaved navigation transitions. */
+export interface NavigationBlocker {
+  readonly state: 'unblocked' | 'blocked';
+  readonly nextLocation: string | undefined;
+  proceed: () => void;
+  reset: () => void;
+}
+
 export type PublicLoaderOptions<TOutput, TInput = TOutput> = {
   scope: 'public';
   schema?: Schema<TOutput, TInput>;

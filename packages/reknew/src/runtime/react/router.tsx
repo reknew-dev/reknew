@@ -26,6 +26,7 @@ import type {
   DebugLoaderLogEntry,
   DebugLoaderStatus,
   HeadMetadata,
+  NavigationBlocker,
   ReknewRouteMap,
   RouteManifest,
   RoutePreloadFunction,
@@ -88,9 +89,10 @@ export interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>,
 export interface RouterContextValue {
   pathname: string;
   searchParams: URLSearchParams;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
+  navigate: (to: string, options?: { replace?: boolean; bypassBlocker?: boolean }) => void;
   isNavigating: boolean;
   manifest?: RouteManifest;
+  registerBlocker?: (fn: (nextTo: string) => boolean) => () => void;
 }
 
 export const RouterContext = createContext<RouterContextValue | null>(null);
@@ -611,8 +613,16 @@ export function RouterRoot({
   const pendingHashRef = useRef<string | null>(null);
   const currentNavIdRef = useRef<string | null>(null);
   const pendingScrollRestoreRef = useRef<{ x: number; y: number } | null>(null);
+  const blockersRef = useRef<Set<(nextTo: string) => boolean>>(new Set());
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+
+  const registerBlocker = useCallback((fn: (nextTo: string) => boolean) => {
+    blockersRef.current.add(fn);
+    return () => {
+      blockersRef.current.delete(fn);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof document !== 'undefined' && initialTitleRef.current === null) {
@@ -838,10 +848,45 @@ export function RouterRoot({
   }, [cacheContext, manifest, syncHoistedKeysForRoute]);
 
   const navigate = useCallback(
-    (to: string, options?: { replace?: boolean }) => {
+    (to: string, options?: { replace?: boolean; bypassBlocker?: boolean }) => {
       if (typeof window === 'undefined') return;
       if (!isSafeUrlScheme(to)) {
         return;
+      }
+
+      const currentQueryStr = searchParams.toString();
+      const currentRouteBase = `${pathname}${currentQueryStr ? `?${currentQueryStr}` : ''}`;
+      let parsed: { url: URL; isExternal: boolean; isNonHttp: boolean };
+      try {
+        parsed = parseNavigationUrl(to, currentRouteBase);
+      } catch {
+        if (options?.bypassBlocker !== true && blockersRef.current.size > 0) {
+          for (const fn of blockersRef.current) {
+            if (fn(to)) {
+              return;
+            }
+          }
+        }
+        if (isReloadRequired()) {
+          window.location.href = to;
+          return;
+        }
+        window.location.assign(to);
+        return;
+      }
+
+      const isSameRoute =
+        !parsed.isNonHttp &&
+        !parsed.isExternal &&
+        parsed.url.pathname === pathname &&
+        parsed.url.searchParams.toString() === currentQueryStr;
+
+      if (!isSameRoute && options?.bypassBlocker !== true && blockersRef.current.size > 0) {
+        for (const fn of blockersRef.current) {
+          if (fn(to)) {
+            return;
+          }
+        }
       }
 
       if (isReloadRequired()) {
@@ -852,16 +897,6 @@ export function RouterRoot({
       if (typeof window !== 'undefined' && window.__REKNEW_SHELL__) {
         window.__REKNEW_SHELL__ = false;
         cacheContext?.cache?.setSuspendOnMissing(false, { flushPending: true });
-      }
-
-      const currentQueryStr = searchParams.toString();
-      const currentRouteBase = `${pathname}${currentQueryStr ? `?${currentQueryStr}` : ''}`;
-      let parsed: { url: URL; isExternal: boolean; isNonHttp: boolean };
-      try {
-        parsed = parseNavigationUrl(to, currentRouteBase);
-      } catch {
-        window.location.assign(to);
-        return;
       }
 
       if (parsed.isNonHttp || parsed.isExternal) {
@@ -877,9 +912,6 @@ export function RouterRoot({
       }
 
       const internalTarget = `${parsed.url.pathname}${parsed.url.search}${parsed.url.hash}`;
-
-      const isSameRoute =
-        parsed.url.pathname === pathname && parsed.url.searchParams.toString() === currentQueryStr;
 
       cacheContext?.cache.clearInitialRevalidateSkips();
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -1167,8 +1199,9 @@ export function RouterRoot({
       navigate,
       isNavigating,
       manifest,
+      registerBlocker,
     }),
-    [pathname, searchParams, navigate, isNavigating, manifest],
+    [pathname, searchParams, navigate, isNavigating, manifest, registerBlocker],
   );
 
   return (
@@ -1632,4 +1665,74 @@ export function Link({
       {children}
     </a>
   );
+}
+
+export type { NavigationBlocker };
+
+/**
+ * Intercepts CSR route transitions and browser tab unloads while `shouldBlock` evaluates truthy.
+ */
+export function useBlocker(
+  shouldBlock: boolean | ((nextTo: string) => boolean),
+): NavigationBlocker {
+  const { navigate, registerBlocker } = useRouter();
+  const [blockedLocation, setBlockedLocation] = useState<string | undefined>(undefined);
+  const shouldBlockRef = useRef(shouldBlock);
+  shouldBlockRef.current = shouldBlock;
+
+  useEffect(() => {
+    if (!registerBlocker) {
+      return;
+    }
+    return registerBlocker((nextTo: string) => {
+      const active =
+        typeof shouldBlockRef.current === 'function'
+          ? shouldBlockRef.current(nextTo)
+          : shouldBlockRef.current;
+      if (active) {
+        setBlockedLocation(nextTo);
+        return true;
+      }
+      return false;
+    });
+  }, [registerBlocker]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !shouldBlock) {
+      return;
+    }
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const active =
+        typeof shouldBlockRef.current === 'function'
+          ? shouldBlockRef.current('')
+          : shouldBlockRef.current;
+      if (active) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [shouldBlock]);
+
+  const reset = useCallback(() => {
+    setBlockedLocation(undefined);
+  }, []);
+
+  const proceed = useCallback(() => {
+    const target = blockedLocation;
+    setBlockedLocation(undefined);
+    if (target !== undefined) {
+      navigate(target, { bypassBlocker: true });
+    }
+  }, [blockedLocation, navigate]);
+
+  return {
+    state: blockedLocation !== undefined ? 'blocked' : 'unblocked',
+    nextLocation: blockedLocation,
+    proceed,
+    reset,
+  };
 }
