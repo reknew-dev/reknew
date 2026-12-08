@@ -111,6 +111,114 @@ function resolveStaticSwrSeconds(
   return Math.max(0, Math.floor(effectiveSwrMs / 1000));
 }
 
+function renderMatchedRouteNotFound(
+  request: Request,
+  options: SsrHandlerOptions,
+  matchedRoute: NonNullable<ReturnType<RouteManifest['match']>>,
+  requestContext?: ReturnType<typeof createRequestContext>,
+): Promise<Response> {
+  const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
+  const resolvedNotFoundHead = matchedRoute.notFound
+    ? (matchedRoute.notFoundHead ?? options.manifest.notFoundHead)
+    : options.manifest.notFoundHead;
+  const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+  return renderNotFoundHtmlResponse(
+    request,
+    options,
+    notFoundComp,
+    layouts,
+    requestContext,
+    matchedRoute.params,
+    resolvedNotFoundHead,
+  );
+}
+
+function isRouteBoundaryErrorInfo(errorInfo?: { componentStack?: string | null }): boolean {
+  const stack = errorInfo?.componentStack;
+  if (!stack) {
+    return false;
+  }
+  const lines = stack
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const firstSuspenseIdx = lines.findIndex((line) => line.startsWith('at Suspense'));
+  if (firstSuspenseIdx === -1) {
+    return true;
+  }
+  const parentAfterSuspense = lines[firstSuspenseIdx + 1] ?? '';
+  return parentAfterSuspense.startsWith('at RouteErrorBoundary');
+}
+
+async function renderRouteErrorHtmlResponse(
+  request: Request,
+  options: SsrHandlerOptions,
+  // biome-ignore lint/suspicious/noExplicitAny: dynamic error component
+  ErrorComp: React.ComponentType<any> | undefined,
+  error: unknown,
+  requestContext: ReturnType<typeof createRequestContext>,
+  nonce: string,
+  csp: string,
+): Promise<Response> {
+  const errorHeaders = new Headers({
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'private, no-store, no-cache',
+    'Content-Security-Policy': csp,
+  });
+  mergeContextResponseHeaders(errorHeaders, requestContext);
+  if (request.method === 'HEAD') {
+    return new Response(null, { status: 500, headers: errorHeaders });
+  }
+  try {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    const errorElement = ErrorComp
+      ? React.createElement(ErrorComp, { error, reset: () => {} })
+      : React.createElement('div', null, `Error: ${errorMessage}`);
+    const errorTree = React.createElement(
+      DataCacheProvider,
+      { cache: createDataCache({ disableGc: true }) },
+      errorElement,
+    );
+    const errorStream = await renderToReadableStream(errorTree, {
+      bootstrapModules: options.bootstrapModules,
+      nonce,
+    });
+    await errorStream.allReady;
+    const reader = errorStream.getReader();
+    const decoder = new TextDecoder();
+    let reactHtml = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value) {
+        reactHtml += decoder.decode(value, { stream: true });
+      }
+    }
+    reactHtml += decoder.decode();
+    const errorEarlyHead = generateEarlyHeadHtml({
+      nonce,
+      headHtml: '<meta name="robots" content="noindex"/>',
+      stylesheets: options.stylesheets,
+      lang: options.lang,
+      rootId: options.rootId,
+    });
+    return new Response(`${errorEarlyHead}${reactHtml}</div>\n</body>\n</html>`, {
+      status: 500,
+      headers: errorHeaders,
+    });
+  } catch {
+    return new Response('Internal Server Error', {
+      status: 500,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'private, no-store, no-cache',
+      },
+    });
+  }
+}
+
 /**
  * Handles streaming SSR request with early head flush and data cache injection.
  */
@@ -332,17 +440,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             if (isNotFoundEnvelope(entry)) {
-              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-              const layouts =
-                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(
-                request,
-                options,
-                notFoundComp,
-                layouts,
-                undefined,
-                matchedRoute.params,
-              );
+              return renderMatchedRouteNotFound(request, options, matchedRoute);
             }
 
             headLoaderData = entry.data;
@@ -386,17 +484,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             });
           }
           if (isNotFoundEnvelope(err)) {
-            const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-            const layouts =
-              matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-            return renderNotFoundHtmlResponse(
-              request,
-              options,
-              notFoundComp,
-              layouts,
-              undefined,
-              matchedRoute.params,
-            );
+            return renderMatchedRouteNotFound(request, options, matchedRoute);
           }
           throw err;
         }
@@ -438,17 +526,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         }
 
         if (isNotFoundEnvelope(item.entry)) {
-          const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-          const layouts =
-            matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-          return renderNotFoundHtmlResponse(
-            request,
-            options,
-            notFoundComp,
-            layouts,
-            undefined,
-            matchedRoute.params,
-          );
+          return renderMatchedRouteNotFound(request, options, matchedRoute);
         }
       }
 
@@ -975,17 +1053,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             if (isNotFoundEnvelope(entry)) {
-              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-              const layouts =
-                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(
-                request,
-                options,
-                notFoundComp,
-                layouts,
-                undefined,
-                matchedRoute.params,
-              );
+              return renderMatchedRouteNotFound(request, options, matchedRoute);
             }
 
             headLoaderData = entry.data;
@@ -1028,17 +1096,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             }
 
             if (isNotFoundEnvelope(result)) {
-              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-              const layouts =
-                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(
-                request,
-                options,
-                notFoundComp,
-                layouts,
-                requestContext,
-                matchedRoute.params,
-              );
+              return renderMatchedRouteNotFound(request, options, matchedRoute, requestContext);
             }
 
             const normalizedHeadData = normalizeLoaderData(result);
@@ -1164,17 +1222,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               });
             }
             if (isNotFoundEnvelope(task.entry)) {
-              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-              const layouts =
-                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(
-                request,
-                options,
-                notFoundComp,
-                layouts,
-                undefined,
-                matchedRoute.params,
-              );
+              return renderMatchedRouteNotFound(request, options, matchedRoute);
             }
           } else if (task.scope === 'private') {
             if (isRedirectEnvelope(task.result)) {
@@ -1186,17 +1234,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               });
             }
             if (isNotFoundEnvelope(task.result)) {
-              const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-              const layouts =
-                matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-              return renderNotFoundHtmlResponse(
-                request,
-                options,
-                notFoundComp,
-                layouts,
-                requestContext,
-                matchedRoute.params,
-              );
+              return renderMatchedRouteNotFound(request, options, matchedRoute, requestContext);
             }
           }
         }
@@ -1393,24 +1431,34 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         },
       });
 
+      let streamCancelled = false;
+      let hadRenderError = false;
+      let hadRouteBoundaryError = false;
+      let ssrFatalBoundaryError: unknown = null;
+      let hasFatalBoundaryError = false;
       const appTree = React.createElement(
         DataCacheProvider,
         { initialData: initialCache, cache: serverCache },
         React.createElement(RouterRoot, {
           manifest: options.manifest,
           initialPath: `${url.pathname}${routerInitialSearch}`,
+          onRouteError: (error) => {
+            if (!hasFatalBoundaryError) {
+              hasFatalBoundaryError = true;
+              hadRouteBoundaryError = true;
+              ssrFatalBoundaryError = error;
+            }
+          },
         }),
       );
 
-      let streamCancelled = false;
-      let hadRenderError = false;
       let ssrControlError: RedirectEnvelope | NotFoundEnvelope | null = null;
       const renderAbortController = new AbortController();
       const reactStream = await renderToReadableStream(appTree, {
         bootstrapModules: options.bootstrapModules,
         nonce,
         signal: renderAbortController.signal,
-        onError(error) {
+        onError(error, errorInfo) {
           if (streamCancelled) {
             return;
           }
@@ -1421,6 +1469,11 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             return;
           }
           hadRenderError = true;
+          if (!hasFatalBoundaryError && isRouteBoundaryErrorInfo(errorInfo)) {
+            hasFatalBoundaryError = true;
+            hadRouteBoundaryError = true;
+            ssrFatalBoundaryError = error;
+          }
           console.error(error);
         },
       });
@@ -1436,16 +1489,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             headers: redirectHeaders,
           });
         }
-        const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-        const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-        return renderNotFoundHtmlResponse(
-          request,
-          options,
-          notFoundComp,
-          layouts,
-          requestContext,
-          matchedRoute.params,
-        );
+        return renderMatchedRouteNotFound(request, options, matchedRoute, requestContext);
       };
 
       if (ssrControlError) {
@@ -1453,6 +1497,21 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         renderAbortController.abort();
         await reactStream.cancel().catch(() => {});
         return respondForSsrControlError(ssrControlError);
+      }
+
+      if (hasFatalBoundaryError) {
+        streamCancelled = true;
+        renderAbortController.abort();
+        await reactStream.cancel().catch(() => {});
+        return renderRouteErrorHtmlResponse(
+          request,
+          options,
+          matchedRoute.error ?? options.manifest.error,
+          ssrFatalBoundaryError,
+          requestContext,
+          nonce,
+          csp,
+        );
       }
 
       const earlyHeadHtml = generateEarlyHeadHtml({
@@ -1503,7 +1562,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         headers.set('Content-Type', 'text/html; charset=utf-8');
         headers.set('Content-Security-Policy', csp);
 
-        if (effectiveIsPurePublic && !hadRenderError) {
+        if (effectiveIsPurePublic && !hadRenderError && !hadRouteBoundaryError) {
           const etag = generateWeakEtag(
             fullHtml.replaceAll(`nonce="${nonce}"`, 'nonce="__REKNEW_NONCE__etag__"'),
           );
@@ -1555,7 +1614,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         }
 
         if (request.method === 'HEAD') {
-          return new Response(null, { status: 200, headers });
+          return new Response(null, { status: hadRouteBoundaryError ? 500 : 200, headers });
         }
 
         if (requestContext.getExecutedLoaders) {
@@ -1591,7 +1650,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         });
 
         return new Response(fullHtml, {
-          status: 200,
+          status: hadRouteBoundaryError ? 500 : 200,
           headers,
         });
       }
@@ -1619,7 +1678,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           loaders: debugLoaders.length > 0 ? debugLoaders : undefined,
         });
         return new Response(null, {
-          status: 200,
+          status: hadRouteBoundaryError ? 500 : 200,
           headers,
         });
       }
@@ -1736,7 +1795,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       requestContext.markHeadersSent?.();
       return new Response(combinedStream, {
-        status: 200,
+        status: hadRouteBoundaryError ? 500 : 200,
         headers,
       });
     } catch (error: unknown) {
@@ -1750,15 +1809,19 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       }
 
       if (isNotFoundEnvelope(error)) {
-        const notFoundComp = matchedRoute.notFound ?? options.manifest.notFound;
-        const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
-        return renderNotFoundHtmlResponse(
+        return renderMatchedRouteNotFound(request, options, matchedRoute, requestContext);
+      }
+
+      const ErrorComp = matchedRoute.error ?? options.manifest.error;
+      if (ErrorComp) {
+        return renderRouteErrorHtmlResponse(
           request,
           options,
-          notFoundComp,
-          layouts,
+          ErrorComp,
+          error,
           requestContext,
-          matchedRoute.params,
+          nonce,
+          csp,
         );
       }
 
