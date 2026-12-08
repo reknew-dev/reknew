@@ -22,6 +22,7 @@ import {
   matchesMiddlewarePattern,
   runMiddleware,
 } from '../server';
+import { parseCookieHeader } from '../server/cookies';
 import { createLocalImageAssetLoader } from '../server/local-image-asset';
 import { deriveUserScope } from '../server/user-scope';
 import type {
@@ -143,30 +144,6 @@ async function loadReknewConfigFile(
 
 function isUnderDir(targetPath: string, dirPath: string): boolean {
   return targetPath === dirPath || targetPath.startsWith(`${dirPath}${sep}`);
-}
-
-function parseCookieHeader(cookieHeader: string | null): Record<string, string> {
-  const cookies: Record<string, string> = Object.create(null);
-  if (!cookieHeader) {
-    return cookies;
-  }
-  for (const part of cookieHeader.split(';')) {
-    const eqIndex = part.indexOf('=');
-    if (eqIndex <= 0) {
-      continue;
-    }
-    const name = part.slice(0, eqIndex).trim();
-    const rawValue = part.slice(eqIndex + 1).trim();
-    if (!name || Object.hasOwn(cookies, name)) {
-      continue;
-    }
-    try {
-      cookies[name] = decodeURIComponent(rawValue);
-    } catch {
-      cookies[name] = rawValue;
-    }
-  }
-  return cookies;
 }
 
 function normalizeRequestUrlPath(rawUrl: string | undefined): string {

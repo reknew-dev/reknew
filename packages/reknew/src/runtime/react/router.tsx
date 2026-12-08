@@ -18,16 +18,14 @@ import React, {
   useState,
 } from 'react';
 import { preload } from 'react-dom';
+import { isErrorEnvelope, isNotFoundEnvelope, isRedirectEnvelope } from '../../shared/envelopes';
 import type {
   AnyServerLoader,
   AppRoutePath,
   DataCache,
   DebugLoaderLogEntry,
   DebugLoaderStatus,
-  ErrorEnvelope,
   HeadMetadata,
-  NotFoundEnvelope,
-  RedirectEnvelope,
   ReknewRouteMap,
   RouteManifest,
   RoutePreloadFunction,
@@ -242,31 +240,6 @@ export function useSearchParams<TOutput extends Record<string, unknown>, TInput 
   );
 
   return [parsedValue, setSearchParams];
-}
-
-function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'redirect' &&
-    typeof (value as Record<string, unknown>).location === 'string'
-  );
-}
-
-function isNotFoundEnvelope(value: unknown): value is NotFoundEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'notFound'
-  );
-}
-
-function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'error'
-  );
 }
 
 export { resolveLoaderArgs };

@@ -1,4 +1,5 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
+import { isControlEnvelope } from '../../shared/envelopes';
 import type { ServerCacheEntry } from '../../types';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader, type ServerLoader } from '../loader-action';
@@ -14,14 +15,6 @@ import { verifyRevisionToken } from '../revision-token';
 export type AnyServerLoader = ServerLoader<any, any>;
 
 const CONTROL_ENVELOPE_SENTINEL = Symbol('reknewControlEnvelope');
-
-function isControlEnvelope(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const envelopeType = (value as Record<string, unknown>).$type;
-  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
-}
 
 function resolveCachedEntryState(cached: ServerCacheEntry): {
   data: unknown;
