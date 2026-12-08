@@ -1353,6 +1353,44 @@ describe('handleSsr streaming SSR handler', () => {
     const defaultHtml = await defaultRes.text();
     expect(defaultHtml).toContain('<meta name="robots" content="noindex"/>');
   });
+
+  it('merges hierarchical layout-to-page heads[] metadata in SSR HTML head', async () => {
+    const layoutHead = createHead(() => ({
+      titleTemplate: '%s | Site',
+      links: [{ rel: 'manifest', href: '/manifest.json' }],
+    }));
+    const pageHead = createHead(() => ({
+      title: 'Article',
+      scripts: [{ type: 'application/ld+json', json: { '@type': 'Article' } }],
+    }));
+
+    const mergedManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/article-head') {
+          return {
+            id: 'article-head',
+            pattern: '/article-head',
+            params: {},
+            component: TestNeverRenderedPage,
+            head: pageHead,
+            heads: [layoutHead, pageHead],
+          } as unknown as NonNullable<ReturnType<RouteManifest['match']>>;
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/article-head'), {
+      manifest: mergedManifest,
+      shellCache: 'off',
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('<title>Article | Site</title>');
+    expect(html).toContain('<link rel="manifest" href="/manifest.json"/>');
+    expect(html).toContain('<script type="application/ld+json">{"@type":"Article"}</script>');
+  });
 });
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
