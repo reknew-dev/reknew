@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,8 +45,8 @@ describe('reknew package contract', () => {
     });
   });
 
-  it('publishes only dist, README and LICENSE', () => {
-    expect(packageJson.files).toEqual(['dist', 'README.md', 'LICENSE']);
+  it('publishes dist, docs, skills, README and LICENSE', () => {
+    expect(packageJson.files).toEqual(['dist', 'docs', 'skills', 'README.md', 'LICENSE']);
   });
 
   it('declares React 19.2+ and optional Vite peerDependencies', () => {
@@ -192,7 +192,13 @@ declare module 'reknew/types' {
       writeFileSync(
         entryFile,
         `/// <reference types="vite/client" />
-import type { CacheClient, ReknewConfig, RouteManifest, Schema } from 'reknew/types';
+import type {
+  CacheClient,
+  OptionalArgsTuple,
+  ReknewConfig,
+  RouteManifest,
+  Schema,
+} from 'reknew/types';
 import type { TransformResult } from 'reknew/vite';
 import { serverLoader, type SsrHandlerOptions } from 'reknew/server';
 import { type AppRoutePath, type DataCacheProvider, useParams } from 'reknew';
@@ -207,8 +213,31 @@ const pagedLoader = serverLoader(async (args) => ({ page: args.page }), {
   scope: 'public',
   schema: defaultedPageSchema,
 });
+const emptyObjSchema: Schema<Record<string, never>> = {
+  parse: () => ({}),
+};
+const emptyObjLoader = serverLoader(async () => ({ items: 1 }), {
+  id: 'contractEmptyObjLoader',
+  scope: 'public',
+  schema: emptyObjSchema,
+});
+const voidLoader = serverLoader(async () => 'ready', {
+  id: 'contractVoidLoader',
+  scope: 'public',
+});
+const requiredLoader = serverLoader(async (args: { postId: string }) => args.postId, {
+  id: 'contractRequiredLoader',
+  scope: 'public',
+});
 function readDefaultedPage(): number {
-  return pagedLoader.read({}).page;
+  const zeroArgEmpty = emptyObjLoader.read();
+  const zeroArgVoid = voidLoader.read();
+  // @ts-expect-error required postId must not allow zero-arg read
+  const invalidZeroArg = requiredLoader.read();
+  return pagedLoader.read().page + zeroArgEmpty.items + zeroArgVoid.length + invalidZeroArg.length;
+}
+async function invokeZeroArgServer(): Promise<number> {
+  return (await pagedLoader()).page;
 }
 
 const cfg: ReknewConfig = { mode: 'stateful', security: { secrets: ['test-secret'] } };
@@ -224,12 +253,13 @@ function checkParams(): string {
 export type {
   CacheClient,
   DataCacheProvider,
+  OptionalArgsTuple,
   ReknewConfig,
   RouteManifest,
   TransformResult,
   SsrHandlerOptions,
 };
-export type { cfg, checkParams, metaEnvCheck, readDefaultedPage, routePath };
+export type { cfg, checkParams, invokeZeroArgServer, metaEnvCheck, readDefaultedPage, routePath };
 `,
         'utf8',
       );
@@ -320,5 +350,30 @@ export function checkBareParams(): string | undefined {
     const distDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../packages/reknew/dist');
     const mapFiles = readdirSync(distDir).filter((file) => file.endsWith('.map'));
     expect(mapFiles).toEqual([]);
+  });
+
+  it('bundles llms.txt, llms-full.txt, guide docs, and SKILL.md inside packages/reknew', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+    const pkgRoot = resolve(repoRoot, 'packages/reknew');
+    const bundledLlmsTxt = resolve(pkgRoot, 'docs/llms.txt');
+    const bundledLlmsFull = resolve(pkgRoot, 'docs/llms-full.txt');
+    const bundledSkill = resolve(pkgRoot, 'skills/reknew/SKILL.md');
+    const rootLlmsFull = resolve(repoRoot, 'docs/llms-full.txt');
+
+    expect(existsSync(bundledLlmsTxt)).toBe(true);
+    expect(existsSync(bundledLlmsFull)).toBe(true);
+    expect(existsSync(bundledSkill)).toBe(true);
+    expect(existsSync(rootLlmsFull)).toBe(true);
+
+    const bundledBytes = readFileSync(bundledLlmsFull);
+    const rootBytes = readFileSync(rootLlmsFull);
+    expect(bundledBytes.equals(rootBytes)).toBe(true);
+
+    const fullText = rootBytes.toString('utf8');
+    expect(fullText).toContain('# Getting Started');
+    expect(fullText).toContain('# Core Concepts');
+    expect(fullText).toContain('# Routing, API Routes & Middleware');
+    expect(fullText).toContain('# Caching & Security');
+    expect(fullText).toContain('# Deployment');
   });
 });

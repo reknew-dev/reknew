@@ -7,7 +7,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from 'react';
-import type { ClientLoaderMeta, LoaderClientProxy } from '../../types';
+import type { ClientLoaderMeta, LoaderClientProxy, OptionalArgsTuple } from '../../types';
 import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
 
@@ -28,9 +28,9 @@ export function __createLoaderProxy<TArgs, TData>(
   const proxy: LoaderClientProxy<TArgs, TData> = {
     id,
     options,
-    read(args: TArgs): TData {
+    read(...args: OptionalArgsTuple<TArgs>): TData {
       // biome-ignore lint/correctness/useHookAtTopLevel: read() is an internal proxy method invoked inside render
-      return useLoaderData(proxy, args);
+      return useLoaderData(proxy, ...args);
     },
   };
   return proxy;
@@ -38,8 +38,9 @@ export function __createLoaderProxy<TArgs, TData>(
 
 export function useLoaderData<TArgs, TData>(
   loader: LoaderClientProxy<TArgs, TData>,
-  args: TArgs,
+  ...callArgs: OptionalArgsTuple<TArgs>
 ): TData {
+  const args = callArgs[0] as TArgs;
   const cache = useCache();
   const context = useContext(DataCacheContext);
   const cacheKey = cache.getMemoizedKey(loader.id, args);

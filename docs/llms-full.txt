@@ -1,0 +1,519 @@
+# reknew — Complete Documentation
+
+# Getting Started
+
+`reknew` requires **Node.js 20 or later** and **React 19.2+**.
+
+## Create a New Project
+
+```sh
+pnpm create reknew my-app
+cd my-app
+pnpm install
+pnpm dev
+```
+
+Open `http://localhost:5173` to see your app running with streaming SSR, hot reload, and terminal debug telemetry.
+
+## Project Structure
+
+```text
+my-app/
+├── app/                      # File-based router (exclusively scanned by Reknew)
+│   ├── api/
+│   │   └── health/
+│   │       └── route.ts      # Web Standards HTTP API route
+│   ├── layout.tsx            # Root layout shared across routes
+│   ├── page.tsx              # Home route ("/")
+│   ├── not-found.tsx         # 404 Not Found boundary
+│   └── error.tsx             # Error boundary with reset()
+├── src/                      # Optional free-form directory (never scanned as routes)
+├── vite.config.ts            # plugins: [reknew()]
+├── tsconfig.json
+└── package.json
+```
+
+Only the root `app/` directory is scanned for routes. You can organize your components, domain models, and utilities inside `src/` however you prefer—without colliding with route conventions.
+
+## CLI Scripts
+
+Your scaffolded `package.json` includes three commands:
+
+| Command | Description |
+| :--- | :--- |
+| `reknew dev` | Starts the Vite development server with SSR, RPC, API routes, middleware, and terminal telemetry. Supports `--port` and `--host`. |
+| `reknew build` | Builds the client bundle (`dist/client` + `.vite/manifest.json`) and production SSR server bundle (`dist/server/entry.js`). |
+| `reknew start` | Starts the Node.js 20+ production server serving static assets, SSR, RPC, API routes, and middleware. Reads `PORT` and `HOST` environment variables. |
+
+## Configuration
+
+Most projects only need `vite.config.ts`:
+
+```ts
+import reknew from 'reknew/vite';
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  plugins: [reknew()],
+});
+```
+
+Set `REKNEW_SECRET` in production for HMAC-signed `userScope` derivation and revision tokens (`rev`). Runtime deployment mode (`stateful` vs `serverless`) is detected automatically and can be overridden with `REKNEW_MODE`.
+
+For authentication, prefer populating the session in `app/middleware.ts` via `setSessionUser(user)`. When you need custom runtime objects such as an external Redis/KV `storeAdapter` or `server.trustProxy` / `server.getSessionUser` hooks for `reknew start`, create an optional `reknew.config.ts` at the project root.
+
+---
+
+# Core Concepts
+
+`reknew` separates **server data functions** from **React UI components** instead of splitting your component tree with `'use client'` and `'use server'` directives.
+
+---
+
+## 1. `serverLoader`
+
+Declare server-side data queries with `serverLoader(handler, options)`. At build time, `reknew` strips the handler body and server-only imports from client bundles, leaving a lightweight client proxy.
+
+```ts
+import { createTag, serverLoader } from 'reknew';
+import { z } from 'zod';
+import { db } from './db.server';
+
+export const ArticleTag = createTag((id: string) => `article:${id}`);
+
+export const articleLoader = serverLoader(
+  async ({ postId }) => {
+    return await db.post.findUniqueOrThrow({ where: { id: postId } });
+  },
+  {
+    scope: 'public',
+    schema: z.object({ postId: z.string() }),
+    cacheTag: ({ postId }) => [ArticleTag(postId)],
+    serverStaleTime: 300_000,
+    staleTime: 30_000,
+    gcTime: 300_000,
+    revalidateOnFocus: true,
+  },
+);
+```
+
+### Options
+
+- **`scope`**: `'public'` (shared CDN & server memory cache, no cookies/headers/session access allowed) or `'private'` (default, per-user, batched via `POST /_reknew/private-batch`).
+- **`schema`**: Runtime validator (compatible with Zod and custom `{ parse(data): TOutput }` schemas, including separate input/output types for `.default()`).
+- **`cacheTag`**: Returns typed `CacheTag[]` created via `createTag(...)` for surgical server and client invalidation.
+- **`serverStaleTime`**: Server memory and CDN `s-maxage` TTL in milliseconds (`public` loaders only, default `300_000`).
+- **`staleTime`**: Client `DataCache` freshness duration in milliseconds using `performance.now()` (default `0`).
+- **`gcTime`**: Time in milliseconds to retain inactive entries after all subscribers unmount (default `300_000`).
+- **`revalidateOnFocus`**: Revalidates stale active loaders when the browser tab becomes visible (default `true`, 300ms debounce).
+
+### Reading Data in Components
+
+Call `loader.read(args)` directly inside any React component or custom hook. When a loader takes no required arguments (zero-arg handler, empty object schema, or a schema whose fields all have defaults), you can omit the argument and call `loader.read()`:
+
+```tsx
+export function ArticleView({ postId }: { postId: string }) {
+  const article = articleLoader.read({ postId });
+  const posts = postsLoader.read();
+  return (
+    <div>
+      <h1>{article.title}</h1>
+      <p>Total articles: {posts.length}</p>
+    </div>
+  );
+}
+```
+
+During SSR, `loader.read()` reads synchronously from the request-scoped `DataCache`. On the client, it subscribes via `useSyncExternalStore` and suspends with React 19's `React.use(promise)` on cache misses.
+
+> **Rules of Hooks:** `loader.read()` invokes React hooks internally (`useLoaderData`). Always call it at the top level of a React component or custom hook—never inside conditionals, loops, or event handlers (use `useCache().fetch()` in event handlers). If you use strict hook linters or React Compiler that require a `use*` prefix, call `useLoaderData(articleLoader, { postId })` or `useLoaderData(postsLoader)` directly—it has identical runtime behavior and compiler hoisting support.
+
+---
+
+## 2. `serverAction`, `useAction`, and `<Form>`
+
+Declare server mutations with `serverAction(handler, options)`:
+
+```ts
+import { invalidate, serverAction } from 'reknew';
+import { z } from 'zod';
+import { db } from './db.server';
+import { ArticleTag } from './article.server';
+
+export const likeArticleAction = serverAction(
+  async ({ postId }) => {
+    await db.post.incrementLikes(postId);
+    invalidate(ArticleTag(postId));
+    return { ok: true };
+  },
+  { schema: z.object({ postId: z.string() }) },
+);
+```
+
+Execute actions from React components with `useAction`:
+
+```tsx
+const { execute, isPending, data, error, reset } = useAction(likeArticleAction, {
+  optimistic: ({ postId }, cache) => {
+    cache.setData(articleLoader, { postId }, (prev) =>
+      prev ? { ...prev, likeCount: prev.likeCount + 1 } : prev,
+    );
+  },
+});
+```
+
+### Single-Flight Mutations & Key-Scoped Optimistic Overlays
+
+When `invalidate(...)` is called inside a `serverAction`, the server immediately invalidates server caches and re-executes matching active loaders in the same HTTP round trip (`POST /_reknew/action/:actionId`). Key-scoped optimistic overlays prevent concurrent `GET` responses from clobbering optimistic UI before the action settles, and automatically roll back on failure.
+
+### `FormData` & File Uploads
+
+`serverAction` and `useAction` natively support `FormData` (`multipart/form-data`). You can submit `FormData` directly with `execute(formData)` or use `<Form>`:
+
+```tsx
+import { Form } from 'reknew';
+import { uploadAvatarAction } from './avatar.server';
+
+export function AvatarForm() {
+  return (
+    <Form action={uploadAvatarAction} encType="multipart/form-data">
+      <input type="file" name="avatar" />
+      <button type="submit">Upload</button>
+    </Form>
+  );
+}
+```
+
+---
+
+## 3. Control Envelopes (`redirect`, `notFound`)
+
+Return or throw `redirect(location, status)` or `notFound()` from any loader or `createHead`:
+
+- During **SSR**, `reknew` responds with HTTP `302` (or custom status) or renders your `not-found.tsx` component with HTTP `404`.
+- During **CSR**, `RouterRoot` intercepts the envelope to perform a client redirect or render `not-found.tsx` without caching the envelope permanently.
+
+---
+
+## 4. `useCache` and `useHydrated`
+
+- **`useCache()`**: Low-level access to the client `DataCache` (`getEntry`, `getData`, `setData`, `fetch`, `prefetch`, `invalidate`, `subscribe`).
+- **`useHydrated()`**: Returns `false` during SSR and initial client hydration, then `true` after mount—useful for guarding pre-hydration interactions (`disabled={!isHydrated}`).
+
+---
+
+## 5. `<Link>`, `<Image>`, and `createHead`
+
+- **`<Link to="..." prefetch="public | all | intent | none">`**: Default `'public'` prefetches route `.js` chunks and `public` loaders on viewport intersection (shared `IntersectionObserver`, max concurrency 2, respects `navigator.connection.saveData`), and prefetches `private` loaders and `preloadImages` on hover/touch.
+- **`<Image>`**: Generates `1x, 2x` descriptors when `sizes` is omitted and responsive `w` descriptors when `sizes` is provided. `priority` calls React 19's `preload()` for `<head>` hoisting. Supports `/_reknew/image` built-in optimization or any custom `loader`.
+- **`createHead`**: Declarative `<title>`, `<meta>`, `<link>`, and `preloadImages` synchronized across both SSR and CSR navigation.
+
+---
+
+# Routing, API Routes & Middleware
+
+## File-Based Routing (`app/` Only)
+
+`reknew` scans exclusively `<projectRoot>/app/` for route files. Everything under `src/` is ignored by the router.
+
+| File | Purpose |
+| :--- | :--- |
+| `page.tsx` | Leaf route UI component |
+| `layout.tsx` | Persistent nested layout shared across sibling routes |
+| `loading.tsx` | Optional route-level `<Suspense>` fallback |
+| `error.tsx` | Route error boundary (`{ error, reset }`) |
+| `not-found.tsx` | Route or root 404 boundary |
+| `route.ts` | Non-HTML Web Standards HTTP API route |
+| `middleware.ts` | Server-only HTTP middleware (`app/middleware.ts`) |
+
+### Dynamic Segments & Route Groups
+
+- Dynamic segment: `app/posts/[postId]/page.tsx` → `/posts/:postId`
+- Catch-all: `app/docs/[...slug]/page.tsx` → `/docs/*slug`
+- Optional catch-all: `app/docs/[[...slug]]/page.tsx` → `/docs` and `/docs/*slug`
+- Route groups (omitted from URL): `app/(marketing)/about/page.tsx` → `/about`
+
+The Vite plugin automatically generates `.reknew/routes.d.ts`, giving strict autocomplete for `<Link to="...">` and typed `useParams<'/posts/:postId'>()`.
+
+---
+
+## `useParams` and `useSearchParams`
+
+```tsx
+import { useParams, useSearchParams } from 'reknew';
+import { z } from 'zod';
+
+const searchSchema = z.object({
+  q: z.string().default(''),
+  page: z.coerce.number().default(1),
+});
+
+export default function SearchPage() {
+  const { category } = useParams<'/categories/:category'>();
+  const [query, setQuery] = useSearchParams(searchSchema);
+
+  return (
+    <button onClick={() => setQuery({ page: query.page + 1 })}>
+      Next Page in {category} (current: {query.page})
+    </button>
+  );
+}
+```
+
+---
+
+## Automatic Loader Hoisting & Optional `preload`
+
+At build time, `reknew` statically traces `loader.read()` calls from `page.tsx` and `layout.tsx`—including through child component JSX props and custom hooks up to 3 levels deep—to hoist and parallelize loader execution before rendering.
+
+In development, any loader that could not be statically hoisted is annotated with `[waterfall: unhoisted]` in the terminal telemetry log. For highly dynamic arguments that cannot be analyzed statically, export an optional `preload` function from `page.tsx`:
+
+```ts
+import type { RoutePreloadFunction } from 'reknew/types';
+import { customLoader } from '../src/model/custom.server';
+
+export const preload: RoutePreloadFunction = ({ params, searchParams }) => [
+  { loader: customLoader, args: { key: `${params.id}:${searchParams.get('tab') ?? 'main'}` } },
+];
+```
+
+---
+
+## API Routes (`app/**/route.ts`)
+
+Export any Web Standards HTTP method handler (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`):
+
+```ts
+// app/api/posts/[id]/route.ts
+import type { ApiRouteContext } from 'reknew/types';
+
+export async function GET(_request: Request, { params, searchParams }: ApiRouteContext) {
+  return Response.json({
+    id: params.id,
+    includeComments: searchParams.get('comments') === '1',
+  });
+}
+
+export async function DELETE(_request: Request, { params }: ApiRouteContext) {
+  return new Response(null, { status: 204 });
+}
+```
+
+- `HEAD` automatically falls back to `GET` with an empty body when `HEAD` is not exported.
+- `OPTIONS` automatically returns `204 No Content` with the `Allow` header.
+- Unsupported methods return `405 Method Not Allowed` with the `Allow` header.
+- Defining both `page.tsx` and `route.ts` at the same URL path produces a compile-time error.
+
+---
+
+## Request Middleware (`app/middleware.ts`)
+
+Create `app/middleware.ts` to intercept requests before SSR, API routes, and RPC endpoints. Because middleware runs in the same Web Standards runtime as your loaders, it can directly populate `RequestContext` without smuggling strings through headers:
+
+```ts
+// app/middleware.ts
+import type { MiddlewareContext } from 'reknew/types';
+
+export const config = {
+  matcher: ['/dashboard/:path*', '/api/:path*'],
+};
+
+export default async function middleware(
+  request: Request,
+  { next, setSessionUser, set, requestId }: MiddlewareContext,
+) {
+  const user = await verifySessionCookie(request);
+  if (!user && new URL(request.url).pathname.startsWith('/dashboard')) {
+    return Response.redirect(new URL('/login', request.url), 302);
+  }
+
+  setSessionUser(user);
+  set('startedAt', Date.now());
+
+  const response = await next();
+  const headers = new Headers(response.headers);
+  headers.set('X-Request-Id', requestId);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+```
+
+Routes excluded from `config.matcher` bypass middleware completely, preserving zero-overhead `STATIC` cache hits.
+
+---
+
+# Caching & Security
+
+## 1. Automatic SSR Modes (`STATIC` / `SHELL` / `DYNAMIC`)
+
+`reknew` selects the optimal SSR strategy automatically from the `scope` of loaders on each route:
+
+| Mode | Condition | Behavior |
+| :--- | :--- | :--- |
+| **`STATIC`** | All loaders are `scope: 'public'` (or route has no loaders) | Caches full HTML under `shell:<path>` with per-request CSP nonce substitution, `ETag`, `Cache-Control: public, max-age=0, s-maxage=...`, and `Cache-Tag`. |
+| **`SHELL`** | Route combines `scope: 'public'` loaders and `<Suspense>`-wrapped `scope: 'private'` loaders | Serves the cached public HTML shell immediately (`X-Reknew-Shell: 1`) and streams per-user private data via `window.__REKNEW_PUSH__` in the same HTTP response. |
+| **`DYNAMIC`** | Pure `scope: 'private'` route (or `shellCache: 'off'` / route-boundary suspension fallback) | Streams fresh personalized HTML per request with `Cache-Control: private, no-store, no-cache, no-transform`. |
+
+Configure SSR shell caching globally with `ssr.shellCache`:
+- `'all'` *(default)*: Enables `STATIC`, `SHELL`, and per-loader SSR caching.
+- `'static-only'`: Keeps `STATIC` and per-loader caching enabled; mixed routes render as `DYNAMIC`.
+- `'off'`: Disables SSR shell and per-loader caching.
+
+---
+
+## 2. Client `DataCache`, Monotonic TTL & Weak ETag `304`
+
+- **Clock-Skew Immunity:** Entry expiration (`staleAt`) is computed strictly with `performance.now() + effectiveTtl`. For `public` loaders, `effectiveTtl = Math.min(staleTime, serverRemainingTtlMs)`.
+- **Weak ETag `304` Touch:** When `staleTime` expires, `reknew` sends `If-None-Match` (for `public` GET) or per-item `etag` (for `private-batch` POST). On `304 Not Modified`, `DataCache` extends `staleAt` without re-parsing payloads or re-rendering unchanged components.
+- **Active Pinning + Inactive LRU:** Entries with mounted subscribers (`subscribers.size > 0`) are never evicted. Unsubscribed entries expire after `gcTime` (default 5 minutes) and are bounded by an LRU cap of 50 inactive entries.
+
+---
+
+## 3. Signed Revision Tokens (`rev`)
+
+After a `serverAction` invalidates tags, async CDN purges may take 1–2 seconds to propagate globally. When `security.secrets` (or `REKNEW_SECRET`) is configured, `handleAction` issues a 15-second HMAC-SHA256 signed `rev` token bound to the invalidated tags and `userScope`.
+
+Subsequent `public` loader requests matching those tags attach `&rev=<token>` to bypass stale CDN caches and refresh origin state. Expired or invalid tokens fall back gracefully to the normal cache path without returning an error.
+
+---
+
+## 4. Security Boundaries
+
+- **Compile-Time Client Boundary Guard:** Importing `*.server.*`, Node.js built-ins (`node:fs`, `node:crypto`, etc.), `reknew/server`, `reknew/vite`, `virtual:reknew/server-manifest`, or packages listed in `security.serverOnlyPackages` into client code fails the build immediately.
+- **Runtime `PublicLoaderSecurityError`:** Inside a `scope: 'public'` loader, calling `ctx.getCookies()`, `ctx.getHeaders()`, `ctx.getSessionUser()`, `ctx.setCookie()`, `ctx.setResponseHeader()`, calling a `scope: 'private'` loader, or sending sensitive credentials (`Authorization`, `Cookie`, `X-Api-Key`, etc.) via `ctx.fetch()` throws `PublicLoaderSecurityError` to prevent private data leakage into shared caches.
+- **Per-Request CSP Nonces & XSS Escaping:** Every SSR response generates a cryptographic 16-byte nonce applied to `Content-Security-Policy` and all inline `<script>` tags. All serialized JSON passes through `safeJsonSerialize` to escape `<`, `>`, `&`, `\u2028`, and `\u2029`.
+- **Multi-Tab Auth Isolation (`userScope`):** When `userScope` changes (e.g., login or logout), all `private` entries are purged immediately and synchronized across open tabs via `BroadcastChannel('__reknew_auth__')` (with `localStorage` fallback).
+- **CSRF, Body Limits & Version Skew:** All `POST` RPC endpoints verify `Origin`/`Host` and `X-Reknew-Request: 1`, enforce incremental streaming body byte limits (`64KB` for `private-batch`, configurable `maxBodyBytes` default `1MB` for actions), and return `X-Reload-Required: true` on `buildId` mismatch so the next navigation performs a clean hard reload.
+
+---
+
+# Deployment
+
+`reknew` automatically detects your deployment environment and adjusts caching behavior accordingly:
+
+- **`stateful`** (Node.js, Docker, VMs): Enables the built-in byte-bounded LRU `ServerMemoryCache` with stampede coalescing (`inFlightMap`).
+- **`serverless`** (Vercel, AWS Lambda, Netlify, Cloudflare Workers, Deno Deploy): Disables local in-memory caching by default to prevent stale reads across ephemeral instances, delegating caching to CDN headers (`s-maxage`, `Cache-Tag`) or an external `ServerCacheStoreAdapter`.
+
+Override auto-detection at any time with `REKNEW_MODE=stateful` or `REKNEW_MODE=serverless`.
+
+---
+
+## 1. Node.js 20+ & Docker (`reknew build && reknew start`)
+
+Build and start directly with the built-in CLI:
+
+```sh
+pnpm build
+REKNEW_SECRET="replace-with-a-32-char-random-secret" PORT=3000 pnpm start
+```
+
+### Example `Dockerfile`
+
+```dockerfile
+FROM node:22-alpine AS builder
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY . .
+RUN pnpm build
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+COPY --from=builder /app/package.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/dist ./dist
+EXPOSE 3000
+CMD ["npx", "reknew", "start"]
+```
+
+### Custom Node.js HTTP Server
+
+If you need to mount Reknew inside an existing Node.js server:
+
+```ts
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createNodeHandler } from 'reknew/server';
+import serverEntry from './dist/server/entry.js';
+
+const viteManifest = JSON.parse(
+  readFileSync('./dist/client/.vite/manifest.json', 'utf8'),
+);
+
+const handler = createNodeHandler({
+  manifest: serverEntry.manifest,
+  loaders: serverEntry.getLoaders(),
+  actions: serverEntry.getActions(),
+  viteManifest,
+  clientDistDir: './dist/client',
+  trustProxy: true,
+  secrets: [process.env.REKNEW_SECRET!],
+});
+
+createServer((req, res) => {
+  void handler(req, res);
+}).listen(3000);
+```
+
+---
+
+## 2. Edge Runtimes (Cloudflare Workers, Bun, Deno)
+
+Use `createEdgeHandler` from `reknew/server` (pure Web Standards `fetch(request)` export):
+
+```ts
+import { createEdgeHandler } from 'reknew/server';
+import viteManifest from './dist/client/.vite/manifest.json' with { type: 'json' };
+import serverEntry from './dist/server/entry.js';
+
+export default createEdgeHandler({
+  manifest: serverEntry.manifest,
+  loaders: serverEntry.getLoaders(),
+  actions: serverEntry.getActions(),
+  viteManifest,
+  mode: 'serverless',
+  secrets: [process.env.REKNEW_SECRET!],
+});
+```
+
+> **Note for Cloudflare Workers:** Enable the `nodejs_compat` compatibility flag in `wrangler.toml` so `node:async_hooks` (`AsyncLocalStorage`) is available.
+
+---
+
+## 3. External Shared Cache (`ServerCacheStoreAdapter`)
+
+In multi-instance or serverless deployments, plug in Redis, Upstash, or Cloudflare KV by implementing `ServerCacheStoreAdapter` in `reknew.config.ts`:
+
+```ts
+import type { ReknewConfig, ServerCacheStoreAdapter } from 'reknew/types';
+
+const redisAdapter: ServerCacheStoreAdapter = {
+  async get(key) {
+    return null;
+  },
+  async set(key, entry) {},
+  async delete(key) {},
+  async deleteByPrefix(prefix) {},
+  async invalidateTags(tags) {},
+};
+
+export default {
+  mode: 'serverless',
+  cache: { storeAdapter: redisAdapter },
+  security: { secrets: [process.env.REKNEW_SECRET!] },
+} satisfies ReknewConfig;
+```
+
+---
+
+## 4. Built-In Image Optimization (`/_reknew/image`)
+
+- **Node.js (`stateful` & Node `serverless`):** Install optional `sharp` (`pnpm add sharp`) to enable automatic AVIF/WebP conversion and resizing at `/_reknew/image`.
+- **Remote Images:** Allowlist trusted hosts via `images.remoteDomains` to prevent SSRF.
+- **Edge Runtimes / External CDNs:** Without `sharp`, `/_reknew/image` safely falls back to original image bytes (with `image/*` MIME validation and sandbox CSP), or configure a custom `loader` via `configureImages({ loader })` in a shared module executed on both server and client (for example, at the top of `app/layout.tsx`, since function loaders in `reknew.config.ts` are not serialized to client bundles).

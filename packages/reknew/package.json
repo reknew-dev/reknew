@@ -36,11 +36,13 @@
   },
   "files": [
     "dist",
+    "docs",
+    "skills",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\" && tsup"
+    "build": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\" && tsup && node ../../scripts/sync-agent-docs.mjs"
   },
   "peerDependencies": {
     "react": "^19.2.0",
