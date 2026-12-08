@@ -994,7 +994,7 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
       scope: 'public',
       serverStaleTime: 300_000,
       serverSwrTime: 120_000,
-    } as never);
+    });
 
     const res = await handlePublicLoader(
       new Request('https://example.com/_reknew/loader/swrPublicLoader'),

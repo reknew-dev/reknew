@@ -1045,7 +1045,7 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
       manifest: swrManifest,
       serverMemoryCache: swrCache,
       staleWhileRevalidateMs: 0,
-    } as never);
+    });
     expect(zeroSwrRes.status).toBe(200);
     expect(zeroSwrRes.headers.get('cache-control')).not.toContain('stale-while-revalidate');
   });
@@ -1056,7 +1056,7 @@ const highSwrConfiguredLoader = serverLoader(async () => ({ ok: true }), {
   scope: 'public',
   serverStaleTime: 60_000,
   serverSwrTime: 3600_000,
-} as never);
+});
 
 function HighSwrConfiguredPage() {
   const d = highSwrConfiguredLoader.read();

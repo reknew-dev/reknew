@@ -77,6 +77,7 @@ export interface ReknewPluginOptions {
     cacheQueryIgnore?: string[];
     /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
     shellCache?: SsrShellCacheMode;
+    staleWhileRevalidateMs?: number;
   };
   dev?: {
     getSessionUser?: (req: Request) => Promise<unknown> | unknown;
@@ -855,6 +856,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           cacheQueryAllowlist: resolvedSsr?.cacheQueryAllowlist,
           cacheQueryIgnore: resolvedSsr?.cacheQueryIgnore,
           shellCache: resolvedSsr?.shellCache,
+          staleWhileRevalidateMs: resolvedSsr?.staleWhileRevalidateMs,
           getCookies: effectiveGetCookies,
           getHeaders: effectiveGetHeaders,
           getSessionUser: effectiveGetSessionUser,

@@ -84,6 +84,8 @@ export interface ReknewServerOptions {
   cacheQueryAllowlist?: string[];
   /** Optional list of query parameter keys excluded from SSR shell cache keys. */
   cacheQueryIgnore?: string[];
+  /** Default CDN stale-while-revalidate window in milliseconds for STATIC SSR HTML. */
+  staleWhileRevalidateMs?: number;
   /** Enforces same-origin checks on RPC/loader endpoints. */
   preventCrossSite?: boolean;
   /** Requires `X-Reknew-Request: 1` header on RPC endpoints. */
@@ -319,6 +321,7 @@ export function createRequestHandler(
       shellTimeoutMs: resolved.shellTimeoutMs,
       cacheQueryAllowlist: resolved.cacheQueryAllowlist,
       cacheQueryIgnore: resolved.cacheQueryIgnore,
+      staleWhileRevalidateMs: resolved.staleWhileRevalidateMs,
       debug: resolved.debug,
       onLog: resolved.onLog,
     });

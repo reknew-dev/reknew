@@ -42,6 +42,7 @@ import {
   buildCanonicalSearchSuffix,
   createNonceSentinel,
   filterPublicCacheTags,
+  formatPublicCacheControl,
   hydrateCachedHtmlTemplate,
   injectCacheScriptIntoEarlyHead,
   PERSONALIZED_HTML_CACHE_CONTROL,
@@ -80,8 +81,34 @@ export interface SsrHandlerOptions {
   cacheQueryAllowlist?: string[];
   /** Optional list of query parameter keys excluded from SSR HTML/shell cache keys (e.g. tracking params). */
   cacheQueryIgnore?: string[];
+  /** Default CDN stale-while-revalidate window in milliseconds for STATIC SSR HTML. Default: 60000. */
+  staleWhileRevalidateMs?: number;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
+}
+
+function resolveStaticSwrSeconds(
+  matchedRoute: NonNullable<ReturnType<RouteManifest['match']>>,
+  defaultSwrMs?: number,
+): number {
+  const swrTimes: number[] = [];
+  for (const loader of matchedRoute.loaders ?? []) {
+    const scope = loader.options?.scope ?? loader.scope;
+    const swr = (loader.options as { serverSwrTime?: number } | undefined)?.serverSwrTime;
+    if (scope !== 'private' && typeof swr === 'number') {
+      swrTimes.push(swr);
+    }
+  }
+  if (matchedRoute.head?.loader) {
+    const headScope = matchedRoute.head.loader.options?.scope ?? matchedRoute.head.loader.scope;
+    const headSwr = (matchedRoute.head.loader.options as { serverSwrTime?: number } | undefined)
+      ?.serverSwrTime;
+    if (headScope !== 'private' && typeof headSwr === 'number') {
+      swrTimes.push(headSwr);
+    }
+  }
+  const effectiveSwrMs = swrTimes.length > 0 ? Math.min(...swrTimes) : (defaultSwrMs ?? 60_000);
+  return Math.max(0, Math.floor(effectiveSwrMs / 1000));
 }
 
 /**
@@ -118,6 +145,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       : url.searchParams;
   const matchedRoute = buildEffectiveMatchedRoute(rawMatchedRoute, effectiveSearchParams);
   const isPurePublic = isPurePublicRoute(matchedRoute);
+  const staticSwrSeconds = resolveStaticSwrSeconds(matchedRoute, options.staleWhileRevalidateMs);
   const cacheKey = `shell:${url.pathname}${searchSuffix}`;
 
   if (isPurePublic && isGetOrHead && options.serverMemoryCache && shellCacheMode !== 'off') {
@@ -173,10 +201,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
         const headers = new Headers();
         headers.set('ETag', cached.etag);
-        headers.set(
-          'Cache-Control',
-          `public, max-age=0, s-maxage=${ttlSeconds}, stale-while-revalidate=60`,
-        );
+        headers.set('Cache-Control', formatPublicCacheControl(ttlSeconds, staticSwrSeconds));
         const publicCachedTags = filterPublicCacheTags(cached.tags);
         if (publicCachedTags.length > 0) {
           headers.set('Cache-Tag', publicCachedTags.join(', '));
@@ -192,10 +217,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       headers.set('Content-Type', 'text/html; charset=utf-8');
       headers.set('Content-Security-Policy', reqCsp);
       headers.set('ETag', cached.etag);
-      headers.set(
-        'Cache-Control',
-        `public, max-age=0, s-maxage=${ttlSeconds}, stale-while-revalidate=60`,
-      );
+      headers.set('Cache-Control', formatPublicCacheControl(ttlSeconds, staticSwrSeconds));
       const publicCachedTags = filterPublicCacheTags(cached.tags);
       if (publicCachedTags.length > 0) {
         headers.set('Cache-Tag', publicCachedTags.join(', '));
@@ -1504,7 +1526,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           headers.set('ETag', etag);
           headers.set(
             'Cache-Control',
-            `public, max-age=0, s-maxage=${Math.max(0, Math.round(minServerStaleTime / 1000))}, stale-while-revalidate=60`,
+            formatPublicCacheControl(
+              Math.max(0, Math.round(minServerStaleTime / 1000)),
+              staticSwrSeconds,
+            ),
           );
           const publicCombinedTags = filterPublicCacheTags(combinedTags);
           if (publicCombinedTags.length > 0) {

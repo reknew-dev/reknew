@@ -16,6 +16,7 @@ export interface ResolvedServerRuntimeConfig {
   shellTimeoutMs: number | undefined;
   cacheQueryAllowlist: string[] | undefined;
   cacheQueryIgnore: string[] | undefined;
+  staleWhileRevalidateMs: number | undefined;
   images: ReknewServerOptions['images'] | undefined;
   debug: boolean | ReknewDebugOptions | undefined;
   trustProxy: boolean | undefined;
@@ -88,6 +89,7 @@ export function resolveServerRuntimeConfig(
     shellTimeoutMs: input.shellTimeoutMs ?? input.ssr?.shellTimeoutMs,
     cacheQueryAllowlist: input.cacheQueryAllowlist ?? input.ssr?.cacheQueryAllowlist,
     cacheQueryIgnore: input.cacheQueryIgnore ?? input.ssr?.cacheQueryIgnore,
+    staleWhileRevalidateMs: input.staleWhileRevalidateMs ?? input.ssr?.staleWhileRevalidateMs,
     images: input.images,
     debug: input.debug,
     trustProxy: input.trustProxy ?? input.server?.trustProxy,
