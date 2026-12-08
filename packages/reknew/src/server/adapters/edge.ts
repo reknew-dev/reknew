@@ -1,5 +1,7 @@
 import type {
+  CspDirectives,
   DebugLogEvent,
+  DocumentShellConfig,
   ReknewConfig,
   ReknewDebugOptions,
   RouteManifest,
@@ -64,6 +66,10 @@ export interface ReknewServerOptions {
   rootId?: string;
   /** Custom Content-Security-Policy header template containing `{nonce}` placeholder. */
   cspTemplate?: string;
+  /** Declarative Content-Security-Policy directives merged onto Reknew defaults. */
+  cspDirectives?: CspDirectives;
+  /** Custom attributes applied to <html> and <body> elements during SSR. */
+  document?: DocumentShellConfig;
   /** Custom cookie extractor for incoming requests. */
   getCookies?: (req: Request) => Record<string, string>;
   /** Custom headers extractor for incoming requests. */
@@ -311,6 +317,8 @@ export function createRequestHandler(
       lang: resolved.lang,
       rootId: resolved.rootId,
       cspTemplate: resolved.cspTemplate,
+      cspDirectives: resolved.cspDirectives,
+      document: resolved.document,
       getCookies,
       getHeaders,
       getSessionUser: resolved.getSessionUser,

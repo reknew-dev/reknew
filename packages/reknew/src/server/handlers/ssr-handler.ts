@@ -11,9 +11,11 @@ import { getRouteHeads, mergeHeadMetadata, renderHeadElements } from '../../runt
 import { isNotFoundEnvelope, isRedirectEnvelope } from '../../shared/envelopes';
 import type {
   AnyServerLoader,
+  CspDirectives,
   DebugLoaderLogEntry,
   DebugLogEvent,
   DebugSsrLogEvent,
+  DocumentShellConfig,
   HeadMetadata,
   NotFoundEnvelope,
   RedirectEnvelope,
@@ -34,7 +36,7 @@ import {
 } from '../request-context';
 import { deriveUserScope } from '../user-scope';
 import {
-  createCspHeader,
+  buildCspHeader,
   generateCspNonce,
   generateEarlyHeadHtml,
   generatePushScript,
@@ -68,6 +70,8 @@ export interface SsrHandlerOptions {
   lang?: string;
   rootId?: string;
   cspTemplate?: string;
+  cspDirectives?: CspDirectives;
+  document?: DocumentShellConfig;
   getCookies?: (req: Request) => Record<string, string>;
   getHeaders?: (req: Request) => Headers;
   getSessionUser?: (req: Request) => Promise<unknown> | unknown;
@@ -206,6 +210,8 @@ async function renderRouteErrorHtmlResponse(
       stylesheets: options.stylesheets,
       lang: options.lang,
       rootId: options.rootId,
+      htmlAttributes: options.document?.htmlAttributes,
+      bodyAttributes: options.document?.bodyAttributes,
     });
     return new Response(`${errorEarlyHead}${reactHtml}</div>\n</body>\n</html>`, {
       status: 500,
@@ -321,7 +327,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       }
 
       const reqNonce = generateCspNonce();
-      const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
+      const reqCsp = buildCspHeader(reqNonce, {
+        template: options.cspTemplate,
+        directives: options.cspDirectives,
+      });
       const html = hydrateCachedHtmlTemplate(cached.jsonPayload, reqNonce);
 
       const headers = new Headers();
@@ -665,6 +674,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           stylesheets: options.stylesheets,
           lang: options.lang,
           rootId: options.rootId,
+          htmlAttributes: options.document?.htmlAttributes,
+          bodyAttributes: options.document?.bodyAttributes,
         });
 
         const shellCacheJson = safeJsonSerialize({
@@ -693,7 +704,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
     if (!fallbackToDynamic && shellTemplate !== null) {
       const reqNonce = generateCspNonce();
-      const reqCsp = createCspHeader(reqNonce, options.cspTemplate);
+      const reqCsp = buildCspHeader(reqNonce, {
+        template: options.cspTemplate,
+        directives: options.cspDirectives,
+      });
       const instantiatedShell = hydrateCachedHtmlTemplate(shellTemplate, reqNonce);
 
       const bodyCloseIndex = instantiatedShell.lastIndexOf('</body>');
@@ -935,7 +949,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   }
 
   const nonce = generateCspNonce();
-  const csp = createCspHeader(nonce, options.cspTemplate);
+  const csp = buildCspHeader(nonce, {
+    template: options.cspTemplate,
+    directives: options.cspDirectives,
+  });
   const sessionUser = await resolveEffectiveSessionUser(request, options);
   const ssrUserScope = await deriveUserScope({
     request,
@@ -1534,6 +1551,8 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
         stylesheets: options.stylesheets,
         lang: options.lang,
         rootId: options.rootId,
+        htmlAttributes: options.document?.htmlAttributes,
+        bodyAttributes: options.document?.bodyAttributes,
       });
 
       const initialCacheJson = safeJsonSerialize({

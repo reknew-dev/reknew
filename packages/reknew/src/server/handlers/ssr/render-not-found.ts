@@ -20,7 +20,7 @@ import {
   type RequestContextData,
   runWithRequestContext,
 } from '../../request-context';
-import { createCspHeader, generateCspNonce, generateEarlyHeadHtml } from '../early-head';
+import { buildCspHeader, generateCspNonce, generateEarlyHeadHtml } from '../early-head';
 import type { SsrHandlerOptions } from '../ssr-handler';
 import { injectCacheScriptIntoEarlyHead } from './html-document';
 import { resolveEffectiveSessionUser, resolvePublicLoaderEntry } from './resolve-loaders';
@@ -50,7 +50,10 @@ export async function renderNotFoundHtmlResponse(
   }
 
   const nonce = generateCspNonce();
-  const csp = createCspHeader(nonce, options.cspTemplate);
+  const csp = buildCspHeader(nonce, {
+    template: options.cspTemplate,
+    directives: options.cspDirectives,
+  });
   const nfHeaders = new Headers({
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-cache, no-store',
@@ -197,6 +200,8 @@ export async function renderNotFoundHtmlResponse(
     stylesheets: options.stylesheets,
     lang: options.lang,
     rootId: options.rootId,
+    htmlAttributes: options.document?.htmlAttributes,
+    bodyAttributes: options.document?.bodyAttributes,
   });
   const initialCacheJson = safeJsonSerialize({
     ...resolvedNotFoundCache,

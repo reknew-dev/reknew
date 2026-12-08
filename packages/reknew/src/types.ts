@@ -74,6 +74,8 @@ export interface ReknewConfig {
     maxActionBodyBytes?: number;
     /** Maximum decoded args query string length for public loader GET requests. Default: 1024. */
     maxPublicLoaderArgsLength?: number;
+    /** Declarative CSP directives merged onto Reknew defaults. */
+    csp?: CspDirectives;
   };
   ssr?: {
     shellTimeoutMs?: number;
@@ -83,6 +85,8 @@ export interface ReknewConfig {
     shellCache?: SsrShellCacheMode;
     /** Default CDN stale-while-revalidate window in milliseconds for STATIC SSR HTML. Default: 60000. */
     staleWhileRevalidateMs?: number;
+    /** Custom attributes applied to <html> and <body> elements during SSR. */
+    document?: DocumentShellConfig;
   };
   images?: {
     breakpoints?: number[];
@@ -109,6 +113,28 @@ export interface ReknewConfig {
       | { userScope?: string; contextInit?: Record<string, unknown> };
     onLog?: (event: DebugLogEvent) => void;
   };
+}
+
+/** Declarative Content-Security-Policy directives merged onto Reknew defaults. */
+export interface CspDirectives {
+  defaultSrc?: string[];
+  scriptSrc?: string[];
+  styleSrc?: string[];
+  imgSrc?: string[];
+  fontSrc?: string[];
+  connectSrc?: string[];
+  frameSrc?: string[];
+  mediaSrc?: string[];
+  workerSrc?: string[];
+  manifestSrc?: string[];
+  objectSrc?: string[];
+  baseUri?: string[];
+}
+
+/** Custom attributes applied to <html> and <body> elements during SSR. */
+export interface DocumentShellConfig {
+  htmlAttributes?: Record<string, string>;
+  bodyAttributes?: Record<string, string>;
 }
 
 export type PublicLoaderOptions<TOutput, TInput = TOutput> = {

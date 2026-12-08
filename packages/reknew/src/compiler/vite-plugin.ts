@@ -32,6 +32,8 @@ import { createLocalImageAssetLoader } from '../server/local-image-asset';
 import type {
   AnyHeadDefinition,
   ApiRouteHandlers,
+  CspDirectives,
+  DocumentShellConfig,
   MiddlewareConfig,
   MiddlewareFunction,
   ReknewConfig,
@@ -70,6 +72,7 @@ export interface ReknewPluginOptions {
     requireReknewRequest?: boolean;
     maxActionBodyBytes?: number;
     maxPublicLoaderArgsLength?: number;
+    csp?: CspDirectives;
   };
   ssr?: {
     shellTimeoutMs?: number;
@@ -78,6 +81,7 @@ export interface ReknewPluginOptions {
     /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
     shellCache?: SsrShellCacheMode;
     staleWhileRevalidateMs?: number;
+    document?: DocumentShellConfig;
   };
   dev?: {
     getSessionUser?: (req: Request) => Promise<unknown> | unknown;
@@ -597,6 +601,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let resolvedRequireReknewRequest = options.security?.requireReknewRequest;
   let resolvedMaxActionBodyBytes = options.security?.maxActionBodyBytes;
   let resolvedMaxPublicLoaderArgsLength = options.security?.maxPublicLoaderArgsLength;
+  let resolvedCspDirectives = options.security?.csp;
   let resolvedSsr = options.ssr;
   let resolvedDebug = options.debug;
   let resolvedDev = options.dev;
@@ -674,6 +679,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         resolvedRequireReknewRequest = merged.security?.requireReknewRequest;
         resolvedMaxActionBodyBytes = merged.security?.maxActionBodyBytes;
         resolvedMaxPublicLoaderArgsLength = merged.security?.maxPublicLoaderArgsLength;
+        resolvedCspDirectives = merged.security?.csp;
         resolvedSsr = merged.ssr;
         resolvedDebug = merged.debug;
         resolvedDev =
@@ -852,6 +858,8 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           lang: resolvedServer?.lang,
           rootId: resolvedServer?.rootId,
           cspTemplate: resolvedServer?.cspTemplate,
+          cspDirectives: resolvedCspDirectives,
+          document: resolvedSsr?.document,
           shellTimeoutMs: resolvedSsr?.shellTimeoutMs,
           cacheQueryAllowlist: resolvedSsr?.cacheQueryAllowlist,
           cacheQueryIgnore: resolvedSsr?.cacheQueryIgnore,
