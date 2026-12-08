@@ -99,6 +99,85 @@ export const ParamsContext = createContext<Record<string, string>>({});
 export { isReloadRequired, setReloadRequired };
 
 const ZERO_STALE_PREFETCH_COOLDOWN_MS = 2_000;
+const SCROLL_STORAGE_KEY = '__reknew_scroll_positions__';
+const MAX_SCROLL_POSITIONS = 50;
+
+function generateNavId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `nav_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function extractNavIdFromState(state: unknown): string | null {
+  if (state && typeof state === 'object') {
+    const candidate = (state as Record<string, unknown>).__reknewNavId;
+    if (typeof candidate === 'string' && candidate.length > 0) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function readScrollPositions(): Array<[string, { x: number; y: number }]> {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+  try {
+    const raw = window.sessionStorage?.getItem(SCROLL_STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const result: Array<[string, { x: number; y: number }]> = [];
+    for (const item of parsed) {
+      if (
+        Array.isArray(item) &&
+        typeof item[0] === 'string' &&
+        item[1] &&
+        typeof item[1] === 'object' &&
+        typeof (item[1] as Record<string, unknown>).x === 'number' &&
+        typeof (item[1] as Record<string, unknown>).y === 'number'
+      ) {
+        const coords = item[1] as { x: number; y: number };
+        result.push([item[0], { x: coords.x, y: coords.y }]);
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function saveScrollPosition(navId: string, x: number, y: number): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    const filtered = readScrollPositions().filter(([id]) => id !== navId);
+    filtered.push([navId, { x, y }]);
+    const trimmed =
+      filtered.length > MAX_SCROLL_POSITIONS
+        ? filtered.slice(filtered.length - MAX_SCROLL_POSITIONS)
+        : filtered;
+    window.sessionStorage?.setItem(SCROLL_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {}
+}
+
+function getSavedScrollPosition(navId: string): { x: number; y: number } | undefined {
+  const entries = readScrollPositions();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i];
+    if (item && item[0] === navId) {
+      return item[1];
+    }
+  }
+  return undefined;
+}
+
 const zeroStalePrefetchHistory = new WeakMap<
   DataCache,
   Map<string, { at: number; revision: number }>
@@ -530,12 +609,33 @@ export function RouterRoot({
   const navStartTimeRef = useRef<number | null>(null);
   const initialTitleRef = useRef<string | null>(null);
   const pendingHashRef = useRef<string | null>(null);
+  const currentNavIdRef = useRef<string | null>(null);
+  const pendingScrollRestoreRef = useRef<{ x: number; y: number } | null>(null);
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
 
   useEffect(() => {
     if (typeof document !== 'undefined' && initialTitleRef.current === null) {
       initialTitleRef.current = document.title;
+    }
+    if (typeof window !== 'undefined' && currentNavIdRef.current === null) {
+      const existingState =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as Record<string, unknown>)
+          : null;
+      const existingId = extractNavIdFromState(existingState);
+      const navId = existingId ?? generateNavId();
+      currentNavIdRef.current = navId;
+      if (!existingId) {
+        try {
+          const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+          window.history.replaceState(
+            { ...(existingState ?? {}), __reknewNavId: navId },
+            '',
+            currentHref,
+          );
+        } catch {}
+      }
     }
   }, []);
   const searchParamsKeyRef = useRef(searchParams.toString());
@@ -576,6 +676,11 @@ export function RouterRoot({
       try {
         document.getElementById(decodeURIComponent(hashId))?.scrollIntoView?.();
       } catch {}
+    }
+    if (pendingScrollRestoreRef.current !== null && typeof window !== 'undefined') {
+      const pos = pendingScrollRestoreRef.current;
+      pendingScrollRestoreRef.current = null;
+      window.scrollTo?.(pos.x, pos.y);
     }
     if (
       navStartTimeRef.current !== null &&
@@ -692,6 +797,15 @@ export function RouterRoot({
         window.__REKNEW_SHELL__ = false;
         cacheContext?.cache?.setSuspendOnMissing(false, { flushPending: true });
       }
+      if (currentNavIdRef.current) {
+        saveScrollPosition(currentNavIdRef.current, window.scrollX, window.scrollY);
+      }
+      const targetNavId = extractNavIdFromState(window.history.state);
+      pendingScrollRestoreRef.current = targetNavId
+        ? (getSavedScrollPosition(targetNavId) ?? null)
+        : null;
+      currentNavIdRef.current = targetNavId ?? generateNavId();
+
       const nextPathname = window.location.pathname;
       const nextSearchParams = new URLSearchParams(window.location.search);
       const isSameRoute =
@@ -775,10 +889,19 @@ export function RouterRoot({
       setNotFoundMode('none');
       setIsNavigating(isSameRoute ? false : Boolean(manifest));
 
+      pendingScrollRestoreRef.current = null;
+      if (currentNavIdRef.current) {
+        saveScrollPosition(currentNavIdRef.current, window.scrollX, window.scrollY);
+      }
+
       if (options?.replace) {
-        window.history.replaceState(null, '', internalTarget);
+        const replaceNavId = currentNavIdRef.current ?? generateNavId();
+        currentNavIdRef.current = replaceNavId;
+        window.history.replaceState({ __reknewNavId: replaceNavId }, '', internalTarget);
       } else {
-        window.history.pushState(null, '', internalTarget);
+        const nextNavId = generateNavId();
+        window.history.pushState({ __reknewNavId: nextNavId }, '', internalTarget);
+        currentNavIdRef.current = nextNavId;
       }
 
       syncHoistedKeysForRoute(parsed.url.pathname, parsed.url.searchParams);
