@@ -81,6 +81,8 @@ export interface ReknewConfig {
     cacheQueryIgnore?: string[];
     /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
     shellCache?: SsrShellCacheMode;
+    /** Default CDN stale-while-revalidate window in milliseconds for STATIC SSR HTML. Default: 60000. */
+    staleWhileRevalidateMs?: number;
   };
   images?: {
     breakpoints?: number[];
@@ -114,6 +116,8 @@ export type PublicLoaderOptions<TOutput, TInput = TOutput> = {
   schema?: Schema<TOutput, TInput>;
   cacheTag?: (args: TOutput) => CacheTag[];
   serverStaleTime?: number;
+  /** Optional CDN stale-while-revalidate window in milliseconds. */
+  serverSwrTime?: number;
   staleTime?: number;
   gcTime?: number;
   revalidateOnFocus?: boolean;

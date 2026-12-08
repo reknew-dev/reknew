@@ -1,5 +1,13 @@
 export const PERSONALIZED_HTML_CACHE_CONTROL = 'private, no-store, no-cache, no-transform';
 
+export function formatPublicCacheControl(sMaxAgeSeconds: number, swrSeconds?: number): string {
+  const base = `public, max-age=0, s-maxage=${Math.max(0, sMaxAgeSeconds)}`;
+  if (swrSeconds !== undefined && swrSeconds > 0) {
+    return `${base}, stale-while-revalidate=${swrSeconds}`;
+  }
+  return base;
+}
+
 export function filterPublicCacheTags(tags: string[]): string[] {
   return tags.filter((t) => !t.startsWith('__rk_'));
 }

@@ -11,6 +11,7 @@ import {
   runWithRequestContext,
 } from '../request-context';
 import { verifyRevisionToken } from '../revision-token';
+import { formatPublicCacheControl } from './ssr/html-document';
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous server loader registry
 export type AnyServerLoader = ServerLoader<any, any>;
@@ -143,6 +144,8 @@ export async function handlePublicLoader(
 
   const serverStaleTime = Math.max(0, loader.options.serverStaleTime ?? 300_000);
   const sMaxAge = Math.floor(serverStaleTime / 1000);
+  const rawSwr = (loader.options as { serverSwrTime?: number }).serverSwrTime;
+  const swrSeconds = rawSwr !== undefined ? Math.max(0, Math.floor(rawSwr / 1000)) : undefined;
   const ifNoneMatch = request.headers.get('if-none-match');
   const rev = url.searchParams.get('rev');
 
@@ -177,7 +180,7 @@ export async function handlePublicLoader(
     } else if (isControl) {
       headers.set('Cache-Control', 'private, no-store');
     } else {
-      headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
+      headers.set('Cache-Control', formatPublicCacheControl(sMaxAge, swrSeconds));
       if (ageSeconds !== undefined && ageSeconds >= 0) {
         headers.set('Age', String(ageSeconds));
       }
