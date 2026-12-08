@@ -3,12 +3,18 @@ import type {
   CacheTag,
   LoaderOptions,
   NotFoundEnvelope,
+  OptionalArgsTuple,
   RedirectEnvelope,
   ServerAction,
   ServerActionOptions,
   ServerLoader,
 } from '../types';
-import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from './loader-key';
+import {
+  buildLoaderCacheKey,
+  evaluateLoaderTagsSafe,
+  parseLoaderArgsSafe,
+  parseSchemaWithEmptyObjectFallback,
+} from './loader-key';
 import type { RequestContextData } from './request-context';
 
 export type { ServerAction, ServerActionOptions, ServerLoader };
@@ -210,8 +216,11 @@ export function serverLoader<TOutput, TData, TInput = TOutput>(
     return handler(validatedArgs);
   };
 
-  const loaderFn = async (args: TInput): Promise<TData> => {
-    const validatedArgs = (options.schema ? options.schema.parse(args) : args) as TOutput;
+  const loaderFn = async (...callArgs: OptionalArgsTuple<TInput>): Promise<TData> => {
+    const rawArgs = callArgs[0];
+    const validatedArgs = (
+      options.schema ? parseSchemaWithEmptyObjectFallback(options.schema, rawArgs) : rawArgs
+    ) as TOutput;
     return executeValidated(validatedArgs);
   };
 
@@ -253,10 +262,8 @@ export function serverLoader<TOutput, TData, TInput = TOutput>(
   });
 
   Object.defineProperty(loaderFn, 'read', {
-    value: (args: TInput): TData => {
-      return clientProxy.read(
-        ...([args] as undefined extends TInput ? [args?: TInput] : [args: TInput]),
-      );
+    value: (...args: OptionalArgsTuple<TInput>): TData => {
+      return clientProxy.read(...args);
     },
     writable: false,
     enumerable: true,
@@ -277,8 +284,11 @@ export function serverAction<TOutput, TResult, TInput = TOutput>(
     return await handler(validatedArgs);
   };
 
-  const actionFn = async (args: TInput): Promise<TResult> => {
-    const validatedArgs = (options?.schema ? options.schema.parse(args) : args) as TOutput;
+  const actionFn = async (...callArgs: OptionalArgsTuple<TInput>): Promise<TResult> => {
+    const rawArgs = callArgs[0];
+    const validatedArgs = (
+      options?.schema ? parseSchemaWithEmptyObjectFallback(options.schema, rawArgs) : rawArgs
+    ) as TOutput;
     return executeValidated(validatedArgs);
   };
 

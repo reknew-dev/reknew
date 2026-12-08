@@ -192,7 +192,13 @@ declare module 'reknew/types' {
       writeFileSync(
         entryFile,
         `/// <reference types="vite/client" />
-import type { CacheClient, ReknewConfig, RouteManifest, Schema } from 'reknew/types';
+import type {
+  CacheClient,
+  OptionalArgsTuple,
+  ReknewConfig,
+  RouteManifest,
+  Schema,
+} from 'reknew/types';
 import type { TransformResult } from 'reknew/vite';
 import { serverLoader, type SsrHandlerOptions } from 'reknew/server';
 import { type AppRoutePath, type DataCacheProvider, useParams } from 'reknew';
@@ -207,8 +213,31 @@ const pagedLoader = serverLoader(async (args) => ({ page: args.page }), {
   scope: 'public',
   schema: defaultedPageSchema,
 });
+const emptyObjSchema: Schema<Record<string, never>> = {
+  parse: () => ({}),
+};
+const emptyObjLoader = serverLoader(async () => ({ items: 1 }), {
+  id: 'contractEmptyObjLoader',
+  scope: 'public',
+  schema: emptyObjSchema,
+});
+const voidLoader = serverLoader(async () => 'ready', {
+  id: 'contractVoidLoader',
+  scope: 'public',
+});
+const requiredLoader = serverLoader(async (args: { postId: string }) => args.postId, {
+  id: 'contractRequiredLoader',
+  scope: 'public',
+});
 function readDefaultedPage(): number {
-  return pagedLoader.read({}).page;
+  const zeroArgEmpty = emptyObjLoader.read();
+  const zeroArgVoid = voidLoader.read();
+  // @ts-expect-error required postId must not allow zero-arg read
+  const invalidZeroArg = requiredLoader.read();
+  return pagedLoader.read().page + zeroArgEmpty.items + zeroArgVoid.length + invalidZeroArg.length;
+}
+async function invokeZeroArgServer(): Promise<number> {
+  return (await pagedLoader()).page;
 }
 
 const cfg: ReknewConfig = { mode: 'stateful', security: { secrets: ['test-secret'] } };
@@ -224,12 +253,13 @@ function checkParams(): string {
 export type {
   CacheClient,
   DataCacheProvider,
+  OptionalArgsTuple,
   ReknewConfig,
   RouteManifest,
   TransformResult,
   SsrHandlerOptions,
 };
-export type { cfg, checkParams, metaEnvCheck, readDefaultedPage, routePath };
+export type { cfg, checkParams, invokeZeroArgServer, metaEnvCheck, readDefaultedPage, routePath };
 `,
         'utf8',
       );

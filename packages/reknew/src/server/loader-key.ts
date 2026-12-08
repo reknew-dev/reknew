@@ -1,6 +1,20 @@
 import { canonicalJson } from '../runtime/cache/canonical-json';
 import type { AnyServerLoader } from './handlers/public-loader';
 
+export function parseSchemaWithEmptyObjectFallback<TOutput>(
+  schema: { parse(data: unknown): TOutput },
+  raw: unknown,
+): TOutput {
+  if (raw === undefined) {
+    try {
+      return schema.parse(undefined);
+    } catch {
+      return schema.parse({});
+    }
+  }
+  return schema.parse(raw);
+}
+
 export function parseLoaderArgsSafe(
   loader: Partial<Pick<AnyServerLoader, 'options'>>,
   rawArgs: unknown,
@@ -10,7 +24,7 @@ export function parseLoaderArgsSafe(
     return { ok: true, value: rawArgs };
   }
   try {
-    return { ok: true, value: schema.parse(rawArgs) };
+    return { ok: true, value: parseSchemaWithEmptyObjectFallback(schema, rawArgs) };
   } catch {
     return { ok: false, value: rawArgs };
   }

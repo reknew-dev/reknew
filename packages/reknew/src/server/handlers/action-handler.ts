@@ -13,7 +13,12 @@ import type {
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag } from '../etag';
 import { invokeValidatedAction, invokeValidatedLoader, type ServerAction } from '../loader-action';
-import { buildLoaderCacheKey, evaluateLoaderTagsSafe, parseLoaderArgsSafe } from '../loader-key';
+import {
+  buildLoaderCacheKey,
+  evaluateLoaderTagsSafe,
+  parseLoaderArgsSafe,
+  parseSchemaWithEmptyObjectFallback,
+} from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
 import { readBytesWithLimit, readTextWithLimit } from '../read-body';
 import {
@@ -174,7 +179,7 @@ export async function handleAction(
   let validatedActionArgs = payload.args;
   if (action.schema) {
     try {
-      validatedActionArgs = action.schema.parse(payload.args);
+      validatedActionArgs = parseSchemaWithEmptyObjectFallback(action.schema, payload.args);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return new Response(`Schema validation failed: ${message}`, {

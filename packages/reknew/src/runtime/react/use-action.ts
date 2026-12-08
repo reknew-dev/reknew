@@ -4,6 +4,7 @@ import type {
   ActionResponsePayload,
   CacheClient,
   Loader,
+  OptionalArgsTuple,
   UseActionOptions,
   UseActionResult,
 } from '../../types';
@@ -79,9 +80,7 @@ export function __createActionProxy<TArgs, TResult>(
   const effectiveExecutor =
     executor ?? ((payload) => defaultBrowserActionExecutor<TArgs, TResult>(id, payload));
 
-  const callable = (async (
-    ...callArgs: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]
-  ) => {
+  const callable = (async (...callArgs: OptionalArgsTuple<TArgs>) => {
     const args = callArgs[0] as TArgs;
     const response = await effectiveExecutor({ args, activeLoaders: [] });
     if (response && typeof response === 'object' && 'actionResult' in response) {
@@ -111,9 +110,7 @@ export function useAction<TArgs, TResult>(
   optionsRef.current = options;
 
   const execute = useCallback(
-    async (
-      ...callArgs: undefined extends TArgs ? [args?: TArgs] : [args: TArgs]
-    ): Promise<TResult> => {
+    async (...callArgs: OptionalArgsTuple<TArgs>): Promise<TResult> => {
       const args = callArgs[0] as TArgs;
       const callId = ++callSeqRef.current;
       pendingCountRef.current += 1;
@@ -244,7 +241,7 @@ export function useAction<TArgs, TResult>(
             result = response as TResult;
           }
         } else {
-          result = await action(args);
+          result = await action(...callArgs);
           for (let i = rollbacks.length - 1; i >= 0; i--) {
             rollbacks[i]?.();
           }
