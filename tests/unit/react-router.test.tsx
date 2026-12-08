@@ -9,6 +9,7 @@ import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provi
 import {
   RouterRoot,
   setReloadRequired,
+  useBlocker,
   useParams,
   useRouter,
   useSearchParams,
@@ -2270,6 +2271,68 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
       }
     }
   });
+
+  it('blocks navigation when useBlocker(true) is active and supports reset() and proceed()', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'blocker-edit',
+            pattern: '^/$',
+            params: {},
+            component: BlockerEditPage,
+          };
+        }
+        if (pathname === '/users/gemini') {
+          return {
+            id: 'user-detail',
+            pattern: '^/users/gemini$',
+            params: { username: 'gemini' },
+            component: TestProfilePage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/" manifest={manifest} />);
+
+    expect(screen.getByTestId('blocker-state').textContent).toBe('unblocked');
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+
+    const unloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('try-nav'));
+    });
+
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+    expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+    expect(screen.getByTestId('blocker-next').textContent).toBe('/users/gemini');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('blocker-reset'));
+    });
+
+    expect(screen.getByTestId('blocker-state').textContent).toBe('unblocked');
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+    expect(screen.getByTestId('blocker-next').textContent).toBe('');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('try-nav'));
+    });
+
+    expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('blocker-proceed'));
+    });
+
+    expect(screen.getByTestId('profile-page').textContent).toBe('User: gemini');
+  });
 });
 
 function SameRouteProbe({
@@ -2448,4 +2511,19 @@ function HierarchicalHeadHomePage() {
 
 function HierarchicalHeadPostsPage() {
   return <div data-testid="posts-head-page">Posts</div>;
+}
+
+function BlockerEditPage() {
+  const { pathname, navigate } = useRouter();
+  const blocker = useBlocker(true);
+  return (
+    <div>
+      <div data-testid="blocker-path">{pathname}</div>
+      <div data-testid="blocker-state">{blocker.state}</div>
+      <div data-testid="blocker-next">{blocker.nextLocation ?? ''}</div>
+      <button type="button" data-testid="try-nav" onClick={() => navigate('/users/gemini')} />
+      <button type="button" data-testid="blocker-reset" onClick={() => blocker.reset()} />
+      <button type="button" data-testid="blocker-proceed" onClick={() => blocker.proceed()} />
+    </div>
+  );
 }
