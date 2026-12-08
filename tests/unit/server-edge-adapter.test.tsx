@@ -8,7 +8,12 @@ import {
   serverAction,
   serverLoader,
 } from '../../packages/reknew/src/server/index';
-import type { MatchedApiRoute, RouteManifest } from '../../packages/reknew/src/types';
+import type {
+  MatchedApiRoute,
+  RouteManifest,
+  ServerCacheEntry,
+  ServerCacheStoreAdapter,
+} from '../../packages/reknew/src/types';
 
 const edgeApiMeHandlers = {
   GET: () => {
@@ -751,5 +756,53 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     expect(pubRes.status).toBe(200);
     const pubJson = (await pubRes.json()) as { data: { blocked: boolean } };
     expect(pubJson.data.blocked).toBe(true);
+  });
+
+  it('uses cache.storeAdapter in serverless mode inside createEdgeHandler', async () => {
+    const backedMap = new Map<string, ServerCacheEntry>();
+    const storeAdapter: ServerCacheStoreAdapter = {
+      get: vi.fn(async (key) => backedMap.get(key) ?? null),
+      set: vi.fn(async (key, entry) => {
+        backedMap.set(key, entry);
+      }),
+      delete: vi.fn(async (key) => {
+        backedMap.delete(key);
+      }),
+      invalidateTags: vi.fn(async () => {}),
+    };
+    let executions = 0;
+    const storeBackedLoader = serverLoader(
+      async () => {
+        executions += 1;
+        return { count: executions };
+      },
+      { id: 'edgeStoreBackedLoader', scope: 'public', serverStaleTime: 60_000 },
+    );
+
+    const handler = createEdgeHandler({
+      manifest: { routes: [], match: () => null },
+      loaders: { edgeStoreBackedLoader: storeBackedLoader },
+      mode: 'serverless',
+      cache: { storeAdapter },
+    });
+
+    const first = await handler.fetch(
+      new Request(
+        `https://edge.example.com/_reknew/loader/edgeStoreBackedLoader?args=${encodeURIComponent('{}')}`,
+      ),
+    );
+    expect(first.status).toBe(200);
+    await expect(first.json()).resolves.toMatchObject({ data: { count: 1 } });
+    expect(storeAdapter.set).toHaveBeenCalledTimes(1);
+
+    const second = await handler.fetch(
+      new Request(
+        `https://edge.example.com/_reknew/loader/edgeStoreBackedLoader?args=${encodeURIComponent('{}')}`,
+      ),
+    );
+    expect(second.status).toBe(200);
+    await expect(second.json()).resolves.toMatchObject({ data: { count: 1 } });
+    expect(storeAdapter.get).toHaveBeenCalled();
+    expect(executions).toBe(1);
   });
 });

@@ -12,6 +12,11 @@ export {
 } from './adapters/node';
 export { flushContextInvalidations } from './cache-invalidation';
 export {
+  mergeReknewConfigs,
+  type ResolvedServerRuntimeConfig,
+  resolveServerRuntimeConfig,
+} from './config';
+export {
   createDebugLogger,
   type DebugLoggerOptions,
   formatDebugLog,
