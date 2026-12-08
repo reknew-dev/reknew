@@ -43,16 +43,24 @@ export const articleLoader = serverLoader(
 
 ### Reading Data in Components
 
-Call `loader.read(args)` directly inside any React component or custom hook:
+Call `loader.read(args)` directly inside any React component or custom hook. When a loader takes no required arguments (zero-arg handler, empty object schema, or a schema whose fields all have defaults), you can omit the argument and call `loader.read()`:
 
 ```tsx
 export function ArticleView({ postId }: { postId: string }) {
   const article = articleLoader.read({ postId });
-  return <h1>{article.title}</h1>;
+  const posts = postsLoader.read();
+  return (
+    <div>
+      <h1>{article.title}</h1>
+      <p>Total articles: {posts.length}</p>
+    </div>
+  );
 }
 ```
 
 During SSR, `loader.read()` reads synchronously from the request-scoped `DataCache`. On the client, it subscribes via `useSyncExternalStore` and suspends with React 19's `React.use(promise)` on cache misses.
+
+> **Rules of Hooks:** `loader.read()` invokes React hooks internally (`useLoaderData`). Always call it at the top level of a React component or custom hook—never inside conditionals, loops, or event handlers (use `useCache().fetch()` in event handlers). If you use strict hook linters or React Compiler that require a `use*` prefix, call `useLoaderData(articleLoader, { postId })` or `useLoaderData(postsLoader)` directly—it has identical runtime behavior and compiler hoisting support.
 
 ---
 
