@@ -2280,7 +2280,7 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
           return {
             id: 'blocker-edit',
             pattern: '^/$',
-            params: {},
+            params: {} as Record<string, string>,
             component: BlockerEditPage,
           };
         }
