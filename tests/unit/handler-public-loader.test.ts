@@ -987,4 +987,23 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     );
     expect(customRes.status).toBe(200);
   });
+
+  it('emits stale-while-revalidate in Cache-Control when serverSwrTime is configured on a public loader', async () => {
+    const swrLoader = serverLoader(async () => ({ items: [1, 2, 3] }), {
+      id: 'swrPublicLoader',
+      scope: 'public',
+      serverStaleTime: 300_000,
+      serverSwrTime: 120_000,
+    } as never);
+
+    const res = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/swrPublicLoader'),
+      { loaders: { swrPublicLoader: swrLoader } },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe(
+      'public, max-age=0, s-maxage=300, stale-while-revalidate=120',
+    );
+  });
 });
