@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { scaffoldProject } from '../../packages/create-reknew/src/index';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 describe('create-reknew project scaffolding', () => {
   let tempDir: string;
@@ -54,7 +57,10 @@ describe('create-reknew project scaffolding', () => {
       start: 'reknew start',
       typecheck: 'tsc --noEmit',
     });
-    expect(pkg.dependencies.reknew).toBe('^0.1.0');
+    const reknewPkg = JSON.parse(
+      readFileSync(resolve(repoRoot, 'packages/reknew/package.json'), 'utf8'),
+    ) as { version: string };
+    expect(pkg.dependencies.reknew).toBe(`^${reknewPkg.version}`);
     expect(pkg.dependencies.react).toBe('^19.2.0');
 
     const tsconfig = JSON.parse(readFileSync(join(tempDir, 'tsconfig.json'), 'utf8')) as {
@@ -89,5 +95,28 @@ describe('create-reknew project scaffolding', () => {
     expect(() => scaffoldProject(tempDir, 'existing-app')).toThrow(/not empty/i);
     expect(readFileSync(existingFile, 'utf8')).toBe('do-not-overwrite');
     expect(existsSync(join(tempDir, 'package.json'))).toBe(false);
+  });
+
+  it('uses injected REKNEW_VERSION when defined and keeps reknew and create-reknew lockstep in changeset config', () => {
+    const previousVersion = process.env.REKNEW_VERSION;
+    process.env.REKNEW_VERSION = '9.9.9';
+    try {
+      scaffoldProject(tempDir, 'injected-demo');
+      const pkg = JSON.parse(readFileSync(join(tempDir, 'package.json'), 'utf8')) as {
+        dependencies: Record<string, string>;
+      };
+      expect(pkg.dependencies.reknew).toBe('^9.9.9');
+    } finally {
+      if (previousVersion === undefined) {
+        delete process.env.REKNEW_VERSION;
+      } else {
+        process.env.REKNEW_VERSION = previousVersion;
+      }
+    }
+
+    const changesetConfig = JSON.parse(
+      readFileSync(resolve(repoRoot, '.changeset/config.json'), 'utf8'),
+    ) as { fixed?: string[][] };
+    expect(changesetConfig.fixed).toEqual([['reknew', 'create-reknew']]);
   });
 });
