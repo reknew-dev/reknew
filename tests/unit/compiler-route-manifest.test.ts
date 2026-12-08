@@ -718,4 +718,53 @@ export default function DocsPage() {
     expect(route?.hoistedLoaders).toHaveLength(1);
     expect(route?.hoistedLoaders[0]?.loaderName).toBe('articleLoader');
   });
+
+  it('ignores plain *Loader() function calls, skips import type recursion, and excludes unresolved imports from hoistedLoaders', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'clean-hoist'), { recursive: true });
+    mkdirSync(join(srcDir, 'lib'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'lib', 'real-loader.server.ts'),
+      [
+        "import { serverLoader } from 'reknew';",
+        "export const realLoader = serverLoader(async () => ({ ok: true }), { scope: 'public' });",
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'lib', 'type-only-target.tsx'),
+      [
+        "import { realLoader } from './real-loader.server';",
+        'export type TargetType = { label: string };',
+        'export function TargetView() {',
+        '  const d = realLoader.read();',
+        '  return <span>{String(d.ok)}</span>;',
+        '}',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'clean-hoist', 'page.tsx'),
+      [
+        "import type { SomeType } from '../src/non-existent-type';",
+        "import type { TargetType } from '../../src/lib/type-only-target';",
+        "import { type TargetView } from '../../src/lib/type-only-target';",
+        "import { imageLoader } from './missing-image-loader';",
+        "import { fakeLoader } from './does-not-exist';",
+        'export default function CleanHoistPage() {',
+        '  const img = imageLoader({ src: "/a.jpg", width: 400 });',
+        '  const fake = fakeLoader.read();',
+        '  const t: SomeType | TargetType | typeof TargetView | null = null;',
+        '  return <div>{String(img)}{String(fake)}{String(t)}</div>;',
+        '}',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const route = manifest.routes.find((r) => r.path === '/clean-hoist');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders).toEqual([]);
+  });
 });
