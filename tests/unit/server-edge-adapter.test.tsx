@@ -4,6 +4,7 @@ import {
   createEdgeHandler,
   detectRuntimeMode,
   getRequestContext,
+  invalidate,
   resolveBootstrapAssets,
   serverAction,
   serverLoader,
@@ -918,5 +919,175 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     expect(res.headers.get('X-Mw-User')).toBe('u99');
     expect(await res.text()).toContain('User:u99');
     expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+const platformArticlesLoader = serverLoader(
+  'platformArticlesLoader',
+  {
+    scope: 'public',
+    serverStaleTime: 60_000,
+    cacheTag: () => ['articles'],
+  },
+  async () => ({ items: ['a1', 'a2'] }),
+);
+
+const platformInvalidateAction = serverAction('platformInvalidateAction', async () => {
+  invalidate('articles');
+  return { ok: true };
+});
+
+const platformApiHandlers = {
+  POST: () => {
+    invalidate('articles');
+    return Response.json({ purged: true });
+  },
+};
+
+function PlatformArticlesPage() {
+  const data = platformArticlesLoader.read();
+  return React.createElement('p', null, `Count:${data.items.length}`);
+}
+
+describe('PlatformAdapter integration in createEdgeHandler', () => {
+  it('propagates platform.cacheStore and platform.formatCdnHeaders to STATIC SSR and public loader responses', async () => {
+    const storeBacking = new Map<string, ServerCacheEntry>();
+    const cacheSetSpy = vi.fn(async (key: string, entry: ServerCacheEntry) => {
+      storeBacking.set(key, entry);
+    });
+    const cacheStore: ServerCacheStoreAdapter = {
+      get: async (key) => storeBacking.get(key) ?? null,
+      set: cacheSetSpy,
+      delete: async (key) => storeBacking.delete(key),
+      deleteByPrefix: async () => 0,
+      invalidateTags: async () => 0,
+      clear: async () => {
+        storeBacking.clear();
+      },
+    };
+    const formatCdnHeadersSpy = vi.fn(
+      ({ tags }: { sMaxAgeSeconds: number; swrSeconds?: number; tags: string[] }) => ({
+        'X-Test-Tag': tags.join(','),
+      }),
+    );
+
+    const handler = createEdgeHandler({
+      mode: 'serverless',
+      secrets: ['platform-secret'],
+      platform: {
+        name: 'test-platform',
+        cacheStore,
+        formatCdnHeaders: formatCdnHeadersSpy,
+      },
+      manifest: {
+        routes: [
+          {
+            id: 'platform-articles',
+            pattern: '/articles',
+            component: PlatformArticlesPage,
+            loaders: [platformArticlesLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/articles'
+            ? {
+                id: 'platform-articles',
+                pattern: '/articles',
+                params: {},
+                component: PlatformArticlesPage,
+                loaders: [platformArticlesLoader],
+              }
+            : null,
+      },
+      loaders: { platformArticlesLoader },
+    });
+
+    const ssrRes = await handler.fetch(new Request('https://edge.example.com/articles'));
+    expect(ssrRes.status).toBe(200);
+    expect(ssrRes.headers.get('X-Test-Tag')).toBe('articles');
+    expect(cacheSetSpy).toHaveBeenCalled();
+
+    const loaderRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/public/platformArticlesLoader', {
+        headers: {
+          'X-Reknew-Request': '1',
+          Origin: 'https://edge.example.com',
+        },
+      }),
+    );
+    expect(loaderRes.status).toBe(200);
+    expect(loaderRes.headers.get('X-Test-Tag')).toBe('articles');
+  });
+
+  it('invokes both cacheStore.invalidateTags and platform.purgeCdnTags on API and serverAction invalidation', async () => {
+    const invalidateTagsSpy = vi.fn(async () => 1);
+    const purgeCdnTagsSpy = vi.fn(async () => {});
+    const cacheStore: ServerCacheStoreAdapter = {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => true,
+      deleteByPrefix: async () => 0,
+      invalidateTags: invalidateTagsSpy,
+      clear: async () => {},
+    };
+
+    const handler = createEdgeHandler({
+      mode: 'serverless',
+      secrets: ['platform-secret'],
+      platform: {
+        name: 'test-platform',
+        cacheStore,
+        purgeCdnTags: purgeCdnTagsSpy,
+      },
+      manifest: {
+        routes: [],
+        apiRoutes: [
+          {
+            id: 'api-purge',
+            pattern: '/api/purge',
+            handlers: platformApiHandlers,
+          },
+        ],
+        match: () => null,
+        matchApi: (pathname: string) =>
+          pathname === '/api/purge'
+            ? {
+                id: 'api-purge',
+                pattern: '/api/purge',
+                params: {},
+                handlers: platformApiHandlers,
+              }
+            : null,
+      },
+      actions: { platformInvalidateAction },
+    });
+
+    const apiRes = await handler.fetch(
+      new Request('https://edge.example.com/api/purge', {
+        method: 'POST',
+        headers: { Origin: 'https://edge.example.com' },
+      }),
+    );
+    expect(apiRes.status).toBe(200);
+    expect(invalidateTagsSpy).toHaveBeenCalledWith(['articles']);
+    expect(purgeCdnTagsSpy).toHaveBeenCalledWith(['articles']);
+
+    invalidateTagsSpy.mockClear();
+    purgeCdnTagsSpy.mockClear();
+
+    const actionRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/action/platformInvalidateAction', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Reknew-Request': '1',
+          Origin: 'https://edge.example.com',
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(actionRes.status).toBe(200);
+    expect(invalidateTagsSpy).toHaveBeenCalledWith(['articles']);
+    expect(purgeCdnTagsSpy).toHaveBeenCalledWith(['articles']);
   });
 });
