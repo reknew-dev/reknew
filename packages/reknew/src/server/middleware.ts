@@ -97,6 +97,10 @@ export async function runMiddleware(
     requestId: ctx.requestId,
     getCookies: () => ctx.getCookies(),
     getSessionUser: <T = unknown>() => ctx.getSessionUser<T>(),
+    resolveSessionUser: <T = unknown>() =>
+      ctx.resolveSessionUserAsync
+        ? ctx.resolveSessionUserAsync<T>()
+        : Promise.resolve(ctx.getSessionUser<T>()),
     setSessionUser: (user: unknown) => {
       ctx.setSessionUser?.(user);
     },

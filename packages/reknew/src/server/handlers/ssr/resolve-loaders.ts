@@ -348,6 +348,12 @@ export async function resolveEffectiveSessionUser(
 ): Promise<unknown> {
   const existingCtx = getRequestContext();
   if (existingCtx && existingCtx.currentScope !== 'public') {
+    if (existingCtx.hasExplicitSessionUser?.()) {
+      return existingCtx.getSessionUser();
+    }
+    if (existingCtx.resolveSessionUserAsync) {
+      return await existingCtx.resolveSessionUserAsync();
+    }
     const existingUser = existingCtx.getSessionUser();
     if (existingUser !== undefined) {
       return existingUser;

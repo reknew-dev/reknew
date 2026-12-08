@@ -29,6 +29,30 @@ function EdgeMiddlewareSsrPage() {
   return React.createElement('h1', null, 'Protected Page');
 }
 
+const lazyStaticProbeLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'lazyStaticProbeLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+function LazyStaticPage() {
+  lazyStaticProbeLoader.read();
+  return React.createElement('h1', null, 'Static OK');
+}
+
+const lazyPrivateProbeLoader = serverLoader(
+  async () => {
+    const user = getRequestContext()?.getSessionUser<{ id: string }>();
+    return { userId: user?.id ?? 'anon' };
+  },
+  { id: 'lazyPrivateProbeLoader', scope: 'private' },
+);
+
+function LazyPrivatePage() {
+  const data = lazyPrivateProbeLoader.read();
+  return React.createElement('p', null, `User:${data.userId}`);
+}
+
 const mwPrivateLoader = serverLoader(
   async () => {
     const ctx = getRequestContext();
@@ -517,7 +541,7 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     const ssrRes = await handler.fetch(new Request('https://edge.example.com/protected-ok'));
     expect(ssrRes.status).toBe(200);
     expect(ssrRes.headers.get('X-Mw')).toBe('1');
-    expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(0);
   });
 
   it('auto-detects serverless vs stateful mode via detectRuntimeMode and honors REKNEW_MODE / REKNEW_SECRET env vars', async () => {
@@ -804,5 +828,95 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     await expect(second.json()).resolves.toMatchObject({ data: { count: 1 } });
     expect(storeAdapter.get).toHaveBeenCalled();
     expect(executions).toBe(1);
+  });
+
+  it('skips getSessionUser when middleware only adds headers on a static route', async () => {
+    const getSessionUserSpy = vi.fn(() => ({ id: 'u-static' }));
+
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'static-with-mw',
+            pattern: '/static-with-mw',
+            component: LazyStaticPage,
+            loaders: [lazyStaticProbeLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/static-with-mw'
+            ? {
+                id: 'static-with-mw',
+                pattern: '/static-with-mw',
+                params: {},
+                component: LazyStaticPage,
+                loaders: [lazyStaticProbeLoader],
+              }
+            : null,
+        middleware: {
+          handler: async (_req, mwCtx) => {
+            mwCtx.setResponseHeader('X-Mw-Static', 'ok');
+            return await mwCtx.next();
+          },
+        },
+      },
+      loaders: { lazyStaticProbeLoader },
+      getSessionUser: getSessionUserSpy,
+    });
+
+    const firstRes = await handler.fetch(new Request('https://edge.example.com/static-with-mw'));
+    expect(firstRes.status).toBe(200);
+    expect(firstRes.headers.get('X-Mw-Static')).toBe('ok');
+
+    getSessionUserSpy.mockClear();
+    const secondRes = await handler.fetch(new Request('https://edge.example.com/static-with-mw'));
+    expect(secondRes.status).toBe(200);
+    expect(secondRes.headers.get('X-Mw-Static')).toBe('ok');
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('invokes getSessionUser at most once when middleware calls resolveSessionUser before a private SSR loader', async () => {
+    const getSessionUserSpy = vi.fn(async () => ({ id: 'u99' }));
+
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'private-with-mw',
+            pattern: '/private-with-mw',
+            component: LazyPrivatePage,
+            loaders: [lazyPrivateProbeLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/private-with-mw'
+            ? {
+                id: 'private-with-mw',
+                pattern: '/private-with-mw',
+                params: {},
+                component: LazyPrivatePage,
+                loaders: [lazyPrivateProbeLoader],
+              }
+            : null,
+        middleware: {
+          handler: async (_req, mwCtx) => {
+            const user = await mwCtx.resolveSessionUser<{ id: string }>();
+            if (user?.id) {
+              mwCtx.setResponseHeader('X-Mw-User', user.id);
+            }
+            return await mwCtx.next();
+          },
+        },
+      },
+      loaders: { lazyPrivateProbeLoader },
+      getSessionUser: getSessionUserSpy,
+      secrets: ['lazy-mw-secret'],
+    });
+
+    const res = await handler.fetch(new Request('https://edge.example.com/private-with-mw'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Mw-User')).toBe('u99');
+    expect(await res.text()).toContain('User:u99');
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
   });
 });

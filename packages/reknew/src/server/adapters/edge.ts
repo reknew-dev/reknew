@@ -12,6 +12,7 @@ import { handleApiRoute } from '../handlers/api-handler';
 import { handleImageRequest, type ImageHandlerOptions } from '../handlers/image-handler';
 import type { AnyServerLoader } from '../handlers/public-loader';
 import { handleRpcRequest } from '../handlers/rpc-dispatcher';
+import { resolveEffectiveSessionUser } from '../handlers/ssr/resolve-loaders';
 import { handleSsr } from '../handlers/ssr-handler';
 import { getAllServerActions, getAllServerLoaders } from '../loader-action';
 import type { ServerMemoryCache } from '../memory-cache';
@@ -245,13 +246,8 @@ export function createRequestHandler(
       const isPublicLoaderPath = url.pathname.startsWith('/_reknew/loader/');
       const cookies = isPublicLoaderPath ? {} : getCookies(request);
       const headers = getHeaders(request);
-      const activeUser = !isPublicLoaderPath ? getRequestContext()?.getSessionUser() : undefined;
       const sessionUser = !isPublicLoaderPath
-        ? activeUser !== undefined
-          ? activeUser
-          : resolved.getSessionUser
-            ? await resolved.getSessionUser(request)
-            : undefined
+        ? await resolveEffectiveSessionUser(request, { getSessionUser: resolved.getSessionUser })
         : undefined;
       const userScope = isPublicLoaderPath
         ? undefined
@@ -334,14 +330,13 @@ export function createRequestHandler(
       if (mwDef) {
         const url = new URL(request.url);
         if (matchesMiddlewarePattern(url.pathname, mwDef.config?.matcher)) {
-          const initialSessionUser = resolved.getSessionUser
-            ? await resolved.getSessionUser(request)
-            : undefined;
           const mwCtx = createRequestContext({
             currentScope: 'private',
             cookies: getCookies(request),
             headers: getHeaders(request),
-            sessionUser: initialSessionUser,
+            resolveSessionUser: resolved.getSessionUser
+              ? () => resolved.getSessionUser?.(request)
+              : undefined,
           });
           return await runMiddleware(
             request,

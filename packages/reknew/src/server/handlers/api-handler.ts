@@ -7,6 +7,7 @@ import {
   mergeContextResponseHeaders,
   runWithRequestContext,
 } from '../request-context';
+import { resolveEffectiveSessionUser } from './ssr/resolve-loaders';
 
 /** Options for dispatching an incoming Request to a matched API route handler. */
 export interface ApiHandlerOptions {
@@ -101,12 +102,7 @@ export async function handleApiRoute(
   }
 
   const existingCtx = getRequestContext();
-  const sessionUser =
-    existingCtx !== undefined
-      ? existingCtx.getSessionUser()
-      : options.getSessionUser
-        ? await options.getSessionUser(request)
-        : undefined;
+  const sessionUser = await resolveEffectiveSessionUser(request, options);
   const ctx =
     existingCtx ??
     createRequestContext({

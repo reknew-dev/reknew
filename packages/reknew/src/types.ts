@@ -556,6 +556,7 @@ export interface MiddlewareContext {
   requestId: string;
   getCookies: () => Record<string, string>;
   getSessionUser: <T = unknown>() => T | undefined;
+  resolveSessionUser: <T = unknown>() => Promise<T | undefined>;
   setSessionUser: (user: unknown) => void;
   set: <T = unknown>(key: string, value: T) => void;
   get: <T = unknown>(key: string) => T | undefined;
