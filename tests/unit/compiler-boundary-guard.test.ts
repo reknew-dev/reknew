@@ -198,21 +198,24 @@ describe('Environment boundary guard', () => {
 
     const plugin = reknew();
     if (typeof plugin.configResolved === 'function') {
-      await plugin.configResolved({
-        root: tempDir,
-        command: 'serve',
-        mode: 'development',
-        resolve: { alias: [] },
-      } as never);
+      await plugin.configResolved.call(
+        {} as never,
+        {
+          root: tempDir,
+          command: 'serve',
+          mode: 'development',
+          resolve: { alias: [] },
+        } as never,
+      );
     }
 
     const transformHook = plugin.transform;
     const runTransform = (code: string, id: string) => {
       if (typeof transformHook === 'function') {
-        return transformHook.call({} as never, code, id, { ssr: false });
+        return transformHook.call({} as never, code, id, { ssr: false } as never);
       }
       if (transformHook && typeof transformHook === 'object' && 'handler' in transformHook) {
-        return transformHook.handler.call({} as never, code, id, { ssr: false });
+        return transformHook.handler.call({} as never, code, id, { ssr: false } as never);
       }
       throw new Error('Missing transform hook');
     };
