@@ -2145,14 +2145,14 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
           component: HierarchicalHeadHomePage,
           head: homeHead,
           heads: [layoutHead, homeHead],
-        } as unknown as RouteManifest['routes'][number],
+        },
         {
           id: 'posts',
           pattern: '/posts',
           component: HierarchicalHeadPostsPage,
           head: postsHead,
           heads: [layoutHead, postsHead],
-        } as unknown as RouteManifest['routes'][number],
+        },
       ],
       match: (p) => {
         if (p === '/') {
@@ -2163,7 +2163,7 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
             component: HierarchicalHeadHomePage,
             head: homeHead,
             heads: [layoutHead, homeHead],
-          } as unknown as NonNullable<ReturnType<RouteManifest['match']>>;
+          };
         }
         if (p === '/posts') {
           return {
@@ -2173,7 +2173,7 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
             component: HierarchicalHeadPostsPage,
             head: postsHead,
             heads: [layoutHead, postsHead],
-          } as unknown as NonNullable<ReturnType<RouteManifest['match']>>;
+          };
         }
         return null;
       },

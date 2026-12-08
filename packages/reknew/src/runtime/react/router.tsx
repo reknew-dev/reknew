@@ -41,7 +41,13 @@ import {
   partitionChunks,
 } from './client-telemetry';
 import { DataCacheContext } from './context';
-import { isSafeUrlScheme, isUnsafeMetaRefresh, sanitizeHeadAttributes } from './head';
+import {
+  getRouteHeads,
+  isSafeUrlScheme,
+  isUnsafeMetaRefresh,
+  mergeHeadMetadata,
+  sanitizeHeadAttributes,
+} from './head';
 import { createPrefetchQueue } from './prefetch-queue';
 
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
@@ -456,6 +462,31 @@ function syncHeadTags(meta: HeadMetadata): void {
       document.head.appendChild(el);
     }
   }
+  if (meta.scripts) {
+    const hasLdJson = meta.scripts.some(
+      (item) => 'json' in item && item.type === 'application/ld+json',
+    );
+    if (hasLdJson) {
+      for (const existing of document.head.querySelectorAll('script[type="application/ld+json"]')) {
+        if (existing.getAttribute('data-reknew-head') === '1') {
+          continue;
+        }
+        existing.remove();
+      }
+    }
+    for (const item of meta.scripts) {
+      if ('json' in item && item.type === 'application/ld+json') {
+        const el = document.createElement('script');
+        el.type = 'application/ld+json';
+        el.setAttribute('data-reknew-head', '1');
+        if (item.id) {
+          el.id = item.id;
+        }
+        el.textContent = JSON.stringify(item.json);
+        document.head.appendChild(el);
+      }
+    }
+  }
 }
 
 export function RouterRoot({
@@ -780,7 +811,8 @@ export function RouterRoot({
     if (resolvedVersion < 0 || typeof document === 'undefined') {
       return;
     }
-    if (!matched?.head) {
+    const routeHeads = getRouteHeads(matched);
+    if (routeHeads.length === 0) {
       clearManagedHeadTags();
       if (initialTitleRef.current !== null && document.title !== initialTitleRef.current) {
         document.title = initialTitleRef.current;
@@ -789,61 +821,85 @@ export function RouterRoot({
     }
     let cancelled = false;
     let latestCallId = 0;
-    let fetchedHeadLoader = false;
-    const headDef = matched.head;
+    const fetchedHeadLoaders = new Set<object>();
     const effectiveSearchParams = new URLSearchParams(searchParamsKey);
-    const headArgs = headDef.loader
-      ? headDef.getArgs
-        ? headDef.getArgs({ params: currentParams, searchParams: effectiveSearchParams })
-        : currentParams
-      : undefined;
+    const headEntries = routeHeads.map((headDef) => ({
+      headDef,
+      headArgs: headDef.loader
+        ? headDef.getArgs
+          ? headDef.getArgs({ params: currentParams, searchParams: effectiveSearchParams })
+          : currentParams
+        : undefined,
+    }));
 
     const updateHead = () => {
-      let headData: unknown;
-      if (headDef.loader && cacheContext) {
-        headData = cacheContext.cache.getData(headDef.loader, headArgs);
-        if (headData === undefined) {
-          if (!fetchedHeadLoader) {
-            fetchedHeadLoader = true;
-            void cacheContext.cache.fetch(headDef.loader, headArgs).catch(() => {});
+      const headDatas: unknown[] = [];
+      for (const { headDef, headArgs } of headEntries) {
+        let headData: unknown;
+        if (headDef.loader && cacheContext) {
+          headData = cacheContext.cache.getData(headDef.loader, headArgs);
+          if (headData === undefined) {
+            if (!fetchedHeadLoaders.has(headDef.loader)) {
+              fetchedHeadLoaders.add(headDef.loader);
+              void cacheContext.cache.fetch(headDef.loader, headArgs).catch(() => {});
+            }
+            return;
           }
-          return;
+          if (isRedirectEnvelope(headData) || isNotFoundEnvelope(headData)) {
+            return;
+          }
         }
-        if (isRedirectEnvelope(headData) || isNotFoundEnvelope(headData)) {
-          return;
-        }
+        headDatas.push(headData);
       }
       const callId = ++latestCallId;
-      let resolvedMetaPromise: Promise<HeadMetadata>;
+      let resolvedMetasPromise: Promise<HeadMetadata[]>;
       try {
-        resolvedMetaPromise = Promise.resolve(
-          headDef.resolve({
-            data: headData,
-            params: currentParams,
-            searchParams: effectiveSearchParams,
-          }),
+        resolvedMetasPromise = Promise.all(
+          headEntries.map(({ headDef }, idx) =>
+            Promise.resolve(
+              headDef.resolve({
+                data: headDatas[idx],
+                params: currentParams,
+                searchParams: effectiveSearchParams,
+              }),
+            ),
+          ),
         );
       } catch {
         return;
       }
-      resolvedMetaPromise
-        .then((meta) => {
-          if (!cancelled && callId === latestCallId && meta) {
-            syncHeadTags(meta);
+      resolvedMetasPromise
+        .then((metas) => {
+          if (!cancelled && callId === latestCallId) {
+            const merged = mergeHeadMetadata(metas);
+            if (
+              !merged.title &&
+              initialTitleRef.current !== null &&
+              document.title !== initialTitleRef.current
+            ) {
+              document.title = initialTitleRef.current;
+            }
+            syncHeadTags(merged);
           }
         })
         .catch(() => {});
     };
 
     updateHead();
-    const unsubscribe =
-      headDef.loader && cacheContext?.cache?.subscribe
-        ? cacheContext.cache.subscribe(headDef.loader, headArgs, updateHead)
-        : undefined;
+    const unsubscribers: Array<() => void> = [];
+    if (cacheContext?.cache?.subscribe) {
+      for (const { headDef, headArgs } of headEntries) {
+        if (headDef.loader) {
+          unsubscribers.push(cacheContext.cache.subscribe(headDef.loader, headArgs, updateHead));
+        }
+      }
+    }
 
     return () => {
       cancelled = true;
-      unsubscribe?.();
+      for (const unsub of unsubscribers) {
+        unsub();
+      }
     };
   }, [matched, currentParams, searchParamsKey, cacheContext, resolvedVersion]);
 
@@ -1275,29 +1331,35 @@ export function Link({
             if (loaderTasks.length > 0) {
               await Promise.allSettled(loaderTasks);
             }
-            const head = matched.head;
-            if (!head) {
+            const routeHeads = getRouteHeads(matched);
+            if (routeHeads.length === 0) {
               return;
             }
             try {
               const targetSearchParams = new URLSearchParams(targetQuery);
-              let headData: unknown;
-              if (head.loader && cacheContext) {
-                const headArgs = head.getArgs
-                  ? head.getArgs({ params: matched.params, searchParams: targetSearchParams })
-                  : matched.params;
-                headData = cacheContext.cache.getData(head.loader, headArgs);
-                if (headData === undefined) {
-                  return;
+              const metas: HeadMetadata[] = [];
+              for (const head of routeHeads) {
+                let headData: unknown;
+                if (head.loader && cacheContext) {
+                  const headArgs = head.getArgs
+                    ? head.getArgs({ params: matched.params, searchParams: targetSearchParams })
+                    : matched.params;
+                  headData = cacheContext.cache.getData(head.loader, headArgs);
+                  if (headData === undefined) {
+                    return;
+                  }
                 }
+                metas.push(
+                  await head.resolve({
+                    data: headData,
+                    params: matched.params,
+                    searchParams: targetSearchParams,
+                  }),
+                );
               }
-              const meta = await head.resolve({
-                data: headData,
-                params: matched.params,
-                searchParams: targetSearchParams,
-              });
-              if (meta?.preloadImages) {
-                for (const imgUrl of meta.preloadImages) {
+              const merged = mergeHeadMetadata(metas);
+              if (merged.preloadImages) {
+                for (const imgUrl of merged.preloadImages) {
                   if (typeof imgUrl === 'string' && isSafeUrlScheme(imgUrl)) {
                     preload(imgUrl, { as: 'image' });
                   }

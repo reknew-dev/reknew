@@ -1048,6 +1048,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                 ? (pageMod.preload as RoutePreloadFunction)
                 : undefined;
 
+            const devHeads: AnyHeadDefinition[] = [
+              ...layoutModules.map((m) => m?.head as AnyHeadDefinition | undefined),
+              pageMod.head as AnyHeadDefinition | undefined,
+            ].filter((h): h is AnyHeadDefinition => Boolean(h));
+
             const routeEntry = {
               id: matchedEntry.id,
               pattern: matchedEntry.pattern,
@@ -1063,6 +1068,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               chunks: matchedEntry.chunks,
               layoutChunks: matchedEntry.layoutChunks,
               head: headDef,
+              heads: devHeads,
             };
 
             return {
@@ -1336,6 +1342,7 @@ bootstrap();
     notFound: ${notFoundMod}?.default,
     notFoundHead: ${notFoundMod}?.head,
     head: resolveHead(${pageMod}, [${layoutMods.join(', ')}]),
+    heads: resolveHeads(${pageMod}, [${layoutMods.join(', ')}]),
     loaders: [${loaderRefs.join(', ')}].filter(Boolean),
     preloadLoaders: resolvePreload(${pageMod}),
     chunks: ${JSON.stringify(route.chunks ?? [])},
@@ -1393,6 +1400,10 @@ function resolveHead(pageMod, layoutMods) {
   return null;
 }
 
+function resolveHeads(pageMod, layoutMods) {
+  return [...layoutMods.map((m) => m?.head), pageMod?.head].filter(Boolean);
+}
+
 function resolvePreload(pageMod) {
   return typeof pageMod?.preload === 'function' ? pageMod.preload : undefined;
 }
@@ -1441,6 +1452,7 @@ function match(pathname) {
         chunks: r.chunks,
         layoutChunks: r.layoutChunks,
         head: r.head,
+        heads: r.heads,
       };
     }
   }
@@ -1615,6 +1627,17 @@ export default { manifest, getLoaders, getActions, config };
       }
       return null;
     },
+    get heads() {
+      const list = [];
+      const layoutList = [${layoutRefs.join(', ')}];
+      for (let i = 0; i < layoutList.length; i++) {
+        const lh = layoutList[i]?.getModule?.()?.head;
+        if (lh) list.push(lh);
+      }
+      const pageHead = ${pageRef}?.getModule?.()?.head;
+      if (pageHead) list.push(pageHead);
+      return list;
+    },
     get preloadLoaders() {
       const fn = ${pageRef}?.getModule?.()?.preload;
       return typeof fn === 'function' ? fn : undefined;
@@ -1709,6 +1732,9 @@ function match(pathname) {
         layoutChunks: r.layoutChunks,
         get head() {
           return r.head;
+        },
+        get heads() {
+          return r.heads;
         },
         preloadChunk: r.preloadChunk,
         preload: r.preloadChunk,

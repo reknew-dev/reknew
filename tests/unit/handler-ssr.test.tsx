@@ -1375,7 +1375,7 @@ describe('handleSsr streaming SSR handler', () => {
             component: TestNeverRenderedPage,
             head: pageHead,
             heads: [layoutHead, pageHead],
-          } as unknown as NonNullable<ReturnType<RouteManifest['match']>>;
+          };
         }
         return null;
       },
