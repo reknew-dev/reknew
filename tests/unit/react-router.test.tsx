@@ -2206,6 +2206,70 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
     expect(ldScripts[0]?.textContent).toContain('"@type":"CollectionPage"');
     expect(ldScripts[0]?.textContent).not.toContain('WebSite');
   });
+
+  it('saves scroll position before navigate and restores saved coordinates on popstate', async () => {
+    window.sessionStorage?.clear();
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const originalScrollXDesc = Object.getOwnPropertyDescriptor(window, 'scrollX');
+    const originalScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    let currentScrollY = 420;
+    Object.defineProperty(window, 'scrollX', { configurable: true, get: () => 0 });
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY });
+
+    const holder: { navigate?: (to: string) => void } = {};
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        if (pathname === '/users/gemini') {
+          return {
+            id: 'user-detail',
+            pattern: '^/users/gemini$',
+            params: {},
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      render(<RouterRoot manifest={manifest} initialPath="/" />);
+      const initialState = window.history.state;
+
+      await act(async () => {
+        holder.navigate?.('/users/gemini');
+      });
+
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      currentScrollY = 0;
+      scrollToSpy.mockClear();
+
+      await act(async () => {
+        window.history.replaceState(initialState, '', '/');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+
+      await waitFor(() => {
+        expect(scrollToSpy).toHaveBeenCalledWith(0, 420);
+      });
+    } finally {
+      scrollToSpy.mockRestore();
+      if (originalScrollXDesc) {
+        Object.defineProperty(window, 'scrollX', originalScrollXDesc);
+      }
+      if (originalScrollYDesc) {
+        Object.defineProperty(window, 'scrollY', originalScrollYDesc);
+      }
+    }
+  });
 });
 
 function SameRouteProbe({
