@@ -20,6 +20,7 @@ export interface RpcDispatcherOptions {
   preventCrossSite?: boolean;
   requireReknewRequest?: boolean;
   maxBodyBytes?: number;
+  maxPublicLoaderArgsLength?: number;
   resolvePostActionContext?: ActionHandlerOptions['resolvePostActionContext'];
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
@@ -41,6 +42,7 @@ export async function handleRpcRequest(
       secrets: options.secrets,
       preventCrossSite: options.preventCrossSite,
       requireReknewRequest: options.requireReknewRequest,
+      maxArgsLength: options.maxPublicLoaderArgsLength,
     };
     return handlePublicLoader(request, loaderOptions);
   }

@@ -3,6 +3,7 @@ import { isControlEnvelope } from '../../shared/envelopes';
 import type { ServerCacheEntry } from '../../types';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader, type ServerLoader } from '../loader-action';
+import { parseSchemaWithEmptyObjectFallback } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
@@ -67,6 +68,8 @@ export interface PublicLoaderHandlerOptions {
   secrets?: [string, ...string[]];
   preventCrossSite?: boolean;
   requireReknewRequest?: boolean;
+  /** Maximum decoded args query string length accepted by this handler. Default: 1024. */
+  maxArgsLength?: number;
 }
 
 export async function handlePublicLoader(
@@ -102,12 +105,13 @@ export async function handlePublicLoader(
   const isReloadRequired =
     options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
 
+  const maxArgsLength = options.maxArgsLength ?? 1024;
   const argsParam = url.searchParams.get('args');
-  if (argsParam && argsParam.length > 1024) {
+  if (argsParam && argsParam.length > maxArgsLength) {
     return new Response('URI Too Long', { status: 414 });
   }
 
-  let args: unknown = {};
+  let args: unknown;
   if (argsParam) {
     try {
       args = JSON.parse(argsParam);
@@ -125,10 +129,10 @@ export async function handlePublicLoader(
     return new Response('Loader is not public', { status: 403 });
   }
 
-  let validatedArgs = args;
+  let validatedArgs: unknown = args ?? {};
   if (loader.options.schema) {
     try {
-      validatedArgs = loader.options.schema.parse(args);
+      validatedArgs = parseSchemaWithEmptyObjectFallback(loader.options.schema, args);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return new Response(`Schema validation failed: ${message}`, {

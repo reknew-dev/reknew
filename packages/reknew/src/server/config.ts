@@ -11,6 +11,7 @@ export interface ResolvedServerRuntimeConfig {
   preventCrossSite: boolean | undefined;
   requireReknewRequest: boolean | undefined;
   maxBodyBytes: number | undefined;
+  maxPublicLoaderArgsLength: number | undefined;
   shellCache: SsrShellCacheMode | undefined;
   shellTimeoutMs: number | undefined;
   cacheQueryAllowlist: string[] | undefined;
@@ -81,6 +82,8 @@ export function resolveServerRuntimeConfig(
     preventCrossSite: input.preventCrossSite ?? input.security?.preventPublicLoaderCrossSite,
     requireReknewRequest: input.requireReknewRequest ?? input.security?.requireReknewRequest,
     maxBodyBytes: input.maxBodyBytes ?? input.security?.maxActionBodyBytes,
+    maxPublicLoaderArgsLength:
+      input.maxPublicLoaderArgsLength ?? input.security?.maxPublicLoaderArgsLength,
     shellCache: input.shellCache ?? input.ssr?.shellCache,
     shellTimeoutMs: input.shellTimeoutMs ?? input.ssr?.shellTimeoutMs,
     cacheQueryAllowlist: input.cacheQueryAllowlist ?? input.ssr?.cacheQueryAllowlist,

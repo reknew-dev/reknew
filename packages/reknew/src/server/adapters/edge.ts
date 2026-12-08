@@ -76,6 +76,8 @@ export interface ReknewServerOptions {
   resolvePostActionContext?: ActionHandlerOptions['resolvePostActionContext'];
   /** Maximum request body size in bytes accepted by action handlers. */
   maxBodyBytes?: number;
+  /** Maximum decoded args query string length accepted by public loader GET requests. */
+  maxPublicLoaderArgsLength?: number;
   /** Maximum wait time in milliseconds for SHELL rendering before falling back to DYNAMIC SSR. */
   shellTimeoutMs?: number;
   /** Optional allowlist of query parameter keys included in SSR shell cache keys. */
@@ -277,6 +279,7 @@ export function createRequestHandler(
         preventCrossSite: resolved.preventCrossSite,
         requireReknewRequest: resolved.requireReknewRequest,
         maxBodyBytes: resolved.maxBodyBytes,
+        maxPublicLoaderArgsLength: resolved.maxPublicLoaderArgsLength,
         resolvePostActionContext: resolved.resolvePostActionContext,
         debug: resolved.debug,
         onLog: resolved.onLog,
