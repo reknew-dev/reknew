@@ -25,6 +25,7 @@ export { Form, type FormProps } from './runtime/react/form';
 export {
   createHead,
   escapeHtml,
+  mergeHeadMetadata,
   renderHeadElements,
 } from './runtime/react/head';
 export {

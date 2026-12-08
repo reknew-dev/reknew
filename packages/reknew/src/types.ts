@@ -453,13 +453,35 @@ export interface BatchResponsePayload {
 }
 
 /**
+ * Script element entry declared in HeadMetadata.
+ */
+export type HeadScriptEntry =
+  | {
+      type: 'application/ld+json';
+      json: unknown;
+      id?: string;
+    }
+  | {
+      src: string;
+      async?: boolean;
+      defer?: boolean;
+      id?: string;
+    }
+  | {
+      inline: string;
+      id?: string;
+    };
+
+/**
  * Metadata tags for the document head.
  */
 export interface HeadMetadata {
   title?: string;
+  titleTemplate?: string;
   meta?: Array<Record<string, string | undefined>>;
   links?: Array<Record<string, string | undefined>>;
   preloadImages?: string[];
+  scripts?: HeadScriptEntry[];
 }
 
 /**
