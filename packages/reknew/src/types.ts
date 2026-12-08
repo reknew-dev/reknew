@@ -638,6 +638,8 @@ export interface MiddlewareConfig {
 /** Context argument passed to app/middleware.ts. */
 export interface MiddlewareContext {
   next: () => Promise<Response>;
+  /** Rewrites the request internally to another pathname/URL without sending an HTTP redirect. */
+  rewrite: (target: string | URL) => Promise<Response>;
   requestId: string;
   getCookies: () => Record<string, string>;
   getSessionUser: <T = unknown>() => T | undefined;
