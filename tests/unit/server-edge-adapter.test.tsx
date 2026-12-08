@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createEdgeHandler,
+  createTag,
   detectRuntimeMode,
   getRequestContext,
   invalidate,
@@ -922,20 +923,22 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
   });
 });
 
-const platformArticlesLoader = serverLoader(
-  'platformArticlesLoader',
-  {
-    scope: 'public',
-    serverStaleTime: 60_000,
-    cacheTag: () => ['articles'],
-  },
-  async () => ({ items: ['a1', 'a2'] }),
-);
+const articlesTag = createTag(() => 'articles');
 
-const platformInvalidateAction = serverAction('platformInvalidateAction', async () => {
-  invalidate('articles');
-  return { ok: true };
+const platformArticlesLoader = serverLoader(async () => ({ items: ['a1', 'a2'] }), {
+  id: 'platformArticlesLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+  cacheTag: () => [articlesTag()],
 });
+
+const platformInvalidateAction = serverAction(
+  async () => {
+    invalidate('articles');
+    return { ok: true };
+  },
+  { id: 'platformInvalidateAction' },
+);
 
 const platformApiHandlers = {
   POST: () => {
@@ -958,12 +961,11 @@ describe('PlatformAdapter integration in createEdgeHandler', () => {
     const cacheStore: ServerCacheStoreAdapter = {
       get: async (key) => storeBacking.get(key) ?? null,
       set: cacheSetSpy,
-      delete: async (key) => storeBacking.delete(key),
-      deleteByPrefix: async () => 0,
-      invalidateTags: async () => 0,
-      clear: async () => {
-        storeBacking.clear();
+      delete: async (key) => {
+        storeBacking.delete(key);
       },
+      deleteByPrefix: async () => {},
+      invalidateTags: async () => {},
     };
     const formatCdnHeadersSpy = vi.fn(
       ({ tags }: { sMaxAgeSeconds: number; swrSeconds?: number; tags: string[] }) => ({
@@ -1008,7 +1010,7 @@ describe('PlatformAdapter integration in createEdgeHandler', () => {
     expect(cacheSetSpy).toHaveBeenCalled();
 
     const loaderRes = await handler.fetch(
-      new Request('https://edge.example.com/_reknew/public/platformArticlesLoader', {
+      new Request('https://edge.example.com/_reknew/loader/platformArticlesLoader', {
         headers: {
           'X-Reknew-Request': '1',
           Origin: 'https://edge.example.com',
@@ -1020,15 +1022,14 @@ describe('PlatformAdapter integration in createEdgeHandler', () => {
   });
 
   it('invokes both cacheStore.invalidateTags and platform.purgeCdnTags on API and serverAction invalidation', async () => {
-    const invalidateTagsSpy = vi.fn(async () => 1);
+    const invalidateTagsSpy = vi.fn(async () => {});
     const purgeCdnTagsSpy = vi.fn(async () => {});
     const cacheStore: ServerCacheStoreAdapter = {
       get: async () => null,
       set: async () => {},
-      delete: async () => true,
-      deleteByPrefix: async () => 0,
+      delete: async () => {},
+      deleteByPrefix: async () => {},
       invalidateTags: invalidateTagsSpy,
-      clear: async () => {},
     };
 
     const handler = createEdgeHandler({

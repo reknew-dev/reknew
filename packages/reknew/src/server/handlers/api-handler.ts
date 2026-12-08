@@ -1,4 +1,4 @@
-import type { HttpMethod, RouteManifest } from '../../types';
+import type { HttpMethod, PlatformAdapter, RouteManifest } from '../../types';
 import { flushContextInvalidations } from '../cache-invalidation';
 import type { ServerMemoryCache } from '../memory-cache';
 import {
@@ -13,6 +13,7 @@ import { resolveEffectiveSessionUser } from './ssr/resolve-loaders';
 export interface ApiHandlerOptions {
   manifest: RouteManifest;
   memoryCache?: ServerMemoryCache;
+  platform?: PlatformAdapter;
   getCookies?: (req: Request) => Record<string, string>;
   getHeaders?: (req: Request) => Headers;
   getSessionUser?: (req: Request) => Promise<unknown> | unknown;
@@ -124,7 +125,10 @@ export async function handleApiRoute(
         }),
       );
 
-  await flushContextInvalidations(ctx, options.memoryCache, { clearAfterFlush: true });
+  await flushContextInvalidations(ctx, options.memoryCache, {
+    clearAfterFlush: true,
+    platform: options.platform,
+  });
 
   const ctxHeaders = ctx.getResponseHeaders?.();
   const needsHeaderMerge = !existingCtx && hasContextResponseHeaders(ctxHeaders);

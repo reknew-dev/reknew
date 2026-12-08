@@ -1,6 +1,6 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
 import { isControlEnvelope } from '../../shared/envelopes';
-import type { ServerCacheEntry } from '../../types';
+import type { PlatformAdapter, ServerCacheEntry } from '../../types';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader, type ServerLoader } from '../loader-action';
 import { parseSchemaWithEmptyObjectFallback } from '../loader-key';
@@ -11,7 +11,7 @@ import {
   runWithRequestContext,
 } from '../request-context';
 import { verifyRevisionToken } from '../revision-token';
-import { formatPublicCacheControl } from './ssr/html-document';
+import { applyPublicCacheHeaders } from './ssr/html-document';
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous server loader registry
 export type AnyServerLoader = ServerLoader<any, any>;
@@ -71,6 +71,7 @@ export interface PublicLoaderHandlerOptions {
   requireReknewRequest?: boolean;
   /** Maximum decoded args query string length accepted by this handler. Default: 1024. */
   maxArgsLength?: number;
+  platform?: PlatformAdapter;
 }
 
 export async function handlePublicLoader(
@@ -180,12 +181,14 @@ export async function handlePublicLoader(
     } else if (isControl) {
       headers.set('Cache-Control', 'private, no-store');
     } else {
-      headers.set('Cache-Control', formatPublicCacheControl(sMaxAge, swrSeconds));
+      applyPublicCacheHeaders(headers, {
+        sMaxAgeSeconds: sMaxAge,
+        swrSeconds,
+        tags,
+        platform: options.platform,
+      });
       if (ageSeconds !== undefined && ageSeconds >= 0) {
         headers.set('Age', String(ageSeconds));
-      }
-      if (tags.length > 0) {
-        headers.set('Cache-Tag', tags.join(', '));
       }
     }
     if (isReloadRequired) {

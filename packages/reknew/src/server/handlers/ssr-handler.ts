@@ -18,6 +18,7 @@ import type {
   DocumentShellConfig,
   HeadMetadata,
   NotFoundEnvelope,
+  PlatformAdapter,
   RedirectEnvelope,
   ReknewDebugOptions,
   RouteManifest,
@@ -42,10 +43,10 @@ import {
   generatePushScript,
 } from './early-head';
 import {
+  applyPublicCacheHeaders,
   buildCanonicalSearchSuffix,
   createNonceSentinel,
   filterPublicCacheTags,
-  formatPublicCacheControl,
   hydrateCachedHtmlTemplate,
   injectCacheScriptIntoEarlyHead,
   PERSONALIZED_HTML_CACHE_CONTROL,
@@ -88,6 +89,7 @@ export interface SsrHandlerOptions {
   cacheQueryIgnore?: string[];
   /** Default CDN stale-while-revalidate window in milliseconds for STATIC SSR HTML. Default: 60000. */
   staleWhileRevalidateMs?: number;
+  platform?: PlatformAdapter;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
 }
@@ -318,11 +320,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
         const headers = new Headers();
         headers.set('ETag', cached.etag);
-        headers.set('Cache-Control', formatPublicCacheControl(ttlSeconds, staticSwrSeconds));
-        const publicCachedTags = filterPublicCacheTags(cached.tags);
-        if (publicCachedTags.length > 0) {
-          headers.set('Cache-Tag', publicCachedTags.join(', '));
-        }
+        applyPublicCacheHeaders(headers, {
+          sMaxAgeSeconds: ttlSeconds,
+          swrSeconds: staticSwrSeconds,
+          tags: filterPublicCacheTags(cached.tags),
+          platform: options.platform,
+        });
         return new Response(null, { status: 304, headers });
       }
 
@@ -337,11 +340,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
       headers.set('Content-Type', 'text/html; charset=utf-8');
       headers.set('Content-Security-Policy', reqCsp);
       headers.set('ETag', cached.etag);
-      headers.set('Cache-Control', formatPublicCacheControl(ttlSeconds, staticSwrSeconds));
-      const publicCachedTags = filterPublicCacheTags(cached.tags);
-      if (publicCachedTags.length > 0) {
-        headers.set('Cache-Tag', publicCachedTags.join(', '));
-      }
+      applyPublicCacheHeaders(headers, {
+        sMaxAgeSeconds: ttlSeconds,
+        swrSeconds: staticSwrSeconds,
+        tags: filterPublicCacheTags(cached.tags),
+        platform: options.platform,
+      });
 
       if (request.method === 'HEAD') {
         return new Response(null, { status: 200, headers });
@@ -1616,17 +1620,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
 
           headers.set('ETag', etag);
-          headers.set(
-            'Cache-Control',
-            formatPublicCacheControl(
-              Math.max(0, Math.round(minServerStaleTime / 1000)),
-              staticSwrSeconds,
-            ),
-          );
-          const publicCombinedTags = filterPublicCacheTags(combinedTags);
-          if (publicCombinedTags.length > 0) {
-            headers.set('Cache-Tag', publicCombinedTags.join(', '));
-          }
+          applyPublicCacheHeaders(headers, {
+            sMaxAgeSeconds: Math.max(0, Math.round(minServerStaleTime / 1000)),
+            swrSeconds: staticSwrSeconds,
+            tags: filterPublicCacheTags(combinedTags),
+            platform: options.platform,
+          });
 
           const ifNoneMatch = request.headers.get('if-none-match');
           if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, etag)) {
