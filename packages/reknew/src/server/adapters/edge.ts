@@ -96,6 +96,23 @@ export interface ReknewServerOptions {
     loadLocalAsset?: ImageHandlerOptions['loadLocalAsset'];
     transformImage?: ImageHandlerOptions['transformImage'];
   };
+  /** Optional per-request manifest resolver (used by dev runtimes for dynamic route reloading). */
+  resolveManifest?: (request: Request) => Promise<RouteManifest> | RouteManifest;
+  /** Optional per-request loader registry resolver. */
+  resolveLoaders?: (
+    request: Request,
+  ) => Promise<Record<string, AnyServerLoader>> | Record<string, AnyServerLoader>;
+  /** Optional per-request action registry resolver. */
+  resolveActions?: (
+    request: Request,
+  ) => Promise<Record<string, AnyServerAction>> | Record<string, AnyServerAction>;
+  /** Optional handler overrides for dev runtime module-graph delegation. */
+  handlers?: {
+    handleRpcRequest?: typeof handleRpcRequest;
+    handleApiRoute?: typeof handleApiRoute;
+    handleSsr?: typeof handleSsr;
+    handleImageRequest?: typeof handleImageRequest;
+  };
 }
 
 function normalizeAssetUrl(assetPath: string, basePath: string): string {
@@ -194,19 +211,18 @@ export function createRequestHandler(
     resolved.getCookies ?? ((req: Request) => parseCookieHeader(req.headers.get('cookie')));
   const getHeaders = resolved.getHeaders ?? ((req: Request) => req.headers);
 
-  const dispatchInner = async (request: Request): Promise<Response> => {
-    const loaders = mergeRegistries(
-      options.loaders,
-      getAllServerLoaders() as Map<string, AnyServerLoader>,
-    );
-    const actions = mergeRegistries(
-      options.actions,
-      getAllServerActions() as Map<string, AnyServerAction>,
-    );
+  const effectiveHandleRpcRequest = options.handlers?.handleRpcRequest ?? handleRpcRequest;
+  const effectiveHandleApiRoute = options.handlers?.handleApiRoute ?? handleApiRoute;
+  const effectiveHandleSsr = options.handlers?.handleSsr ?? handleSsr;
+  const effectiveHandleImageRequest = options.handlers?.handleImageRequest ?? handleImageRequest;
 
+  const dispatchInner = async (
+    request: Request,
+    activeManifest: RouteManifest,
+  ): Promise<Response> => {
     const url = new URL(request.url);
     if (url.pathname === '/_reknew/image') {
-      return await handleImageRequest(request, {
+      return await effectiveHandleImageRequest(request, {
         allowedWidths: resolved.images?.breakpoints,
         remoteDomains: resolved.images?.remoteDomains,
         loadLocalAsset: resolved.images?.loadLocalAsset,
@@ -220,6 +236,12 @@ export function createRequestHandler(
       url.pathname.startsWith('/_reknew/action/');
 
     if (isRpcPath) {
+      const loaders = options.resolveLoaders
+        ? await options.resolveLoaders(request)
+        : mergeRegistries(options.loaders, getAllServerLoaders() as Map<string, AnyServerLoader>);
+      const actions = options.resolveActions
+        ? await options.resolveActions(request)
+        : mergeRegistries(options.actions, getAllServerActions() as Map<string, AnyServerAction>);
       const isPublicLoaderPath = url.pathname.startsWith('/_reknew/loader/');
       const cookies = isPublicLoaderPath ? {} : getCookies(request);
       const headers = getHeaders(request);
@@ -248,7 +270,7 @@ export function createRequestHandler(
         locals: !isPublicLoaderPath ? activeCtx?.getLocalsMap?.() : undefined,
       };
 
-      const rpcResponse = await handleRpcRequest(request, {
+      const rpcResponse = await effectiveHandleRpcRequest(request, {
         loaders,
         actions,
         buildId: resolved.buildId,
@@ -269,8 +291,8 @@ export function createRequestHandler(
       }
     }
 
-    const apiResponse = await handleApiRoute(request, {
-      manifest: options.manifest,
+    const apiResponse = await effectiveHandleApiRoute(request, {
+      manifest: activeManifest,
       memoryCache: effectiveMemoryCache,
       getCookies,
       getHeaders,
@@ -280,8 +302,8 @@ export function createRequestHandler(
       return apiResponse;
     }
 
-    return await handleSsr(request, {
-      manifest: options.manifest,
+    return await effectiveHandleSsr(request, {
+      manifest: activeManifest,
       bootstrapModules,
       stylesheets,
       buildId: resolved.buildId,
@@ -305,7 +327,10 @@ export function createRequestHandler(
 
   return async (request: Request): Promise<Response> => {
     try {
-      const mwDef = options.manifest.middleware;
+      const activeManifest = options.resolveManifest
+        ? await options.resolveManifest(request)
+        : options.manifest;
+      const mwDef = activeManifest.middleware;
       if (mwDef) {
         const url = new URL(request.url);
         if (matchesMiddlewarePattern(url.pathname, mwDef.config?.matcher)) {
@@ -322,13 +347,13 @@ export function createRequestHandler(
             request,
             mwDef,
             mwCtx,
-            () => dispatchInner(request),
+            () => dispatchInner(request, activeManifest),
             effectiveMemoryCache,
           );
         }
       }
 
-      return await dispatchInner(request);
+      return await dispatchInner(request, activeManifest);
     } catch {
       return new Response('Internal Server Error', {
         status: 500,

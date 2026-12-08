@@ -9,18 +9,16 @@ import {
   type ActionHandlerOptions,
   type AnyServerLoader,
   createDebugLogger,
-  createRequestContext,
+  createRequestHandler,
   createServerMemoryCache,
   type DebugLoggerOptions,
   getAllServerActions,
   getAllServerLoaders,
-  getRequestContext,
   handleApiRoute,
   handleImageRequest,
   handleRpcRequest,
   handleSsr,
-  matchesMiddlewarePattern,
-  runMiddleware,
+  type SsrHandlerOptions,
 } from '../server';
 import { mergeReknewConfigs } from '../server/config';
 import { parseCookieHeader } from '../server/cookies';
@@ -31,7 +29,6 @@ import {
   sendWebResponse,
 } from '../server/http-bridge';
 import { createLocalImageAssetLoader } from '../server/local-image-asset';
-import { deriveUserScope } from '../server/user-scope';
 import type {
   AnyHeadDefinition,
   ApiRouteHandlers,
@@ -749,29 +746,6 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           return next();
         }
 
-        const serverRuntime = server.ssrLoadModule
-          ? await server.ssrLoadModule('reknew/server')
-          : null;
-        const effectiveHandleRpc = serverRuntime?.handleRpcRequest ?? handleRpcRequest;
-        const effectiveHandleApiRoute = serverRuntime?.handleApiRoute ?? handleApiRoute;
-        const effectiveCreateRequestContext =
-          serverRuntime?.createRequestContext ?? createRequestContext;
-        const effectiveMatchesMiddlewarePattern =
-          serverRuntime?.matchesMiddlewarePattern ?? matchesMiddlewarePattern;
-        const effectiveRunMiddleware = serverRuntime?.runMiddleware ?? runMiddleware;
-        const effectiveGetAllLoaders = serverRuntime?.getAllServerLoaders ?? getAllServerLoaders;
-        const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
-        const effectiveGetRequestContext = serverRuntime?.getRequestContext ?? getRequestContext;
-        const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
-        const effectiveHandleImageRequest = serverRuntime?.handleImageRequest ?? handleImageRequest;
-        const effectiveGetSessionUser =
-          resolvedDev?.getSessionUser ?? resolvedServer?.getSessionUser;
-        const effectiveResolveUserScope =
-          resolvedDev?.resolveUserScope ?? resolvedServer?.resolveUserScope;
-        const effectiveGetCookies =
-          resolvedServer?.getCookies ??
-          ((r: Request) => parseCookieHeader(r.headers.get('cookie')));
-
         if (reqPath === '/_reknew/debug' && req.method === 'POST') {
           try {
             const chunks: Buffer[] = [];
@@ -800,28 +774,60 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
         }
 
-        let cachedWebReq: Request | null = null;
-        const getWebReq = async (): Promise<Request> => {
-          if (!cachedWebReq) {
-            cachedWebReq = nodeRequestToWebRequest(req, Boolean(resolvedServer?.trustProxy));
-          }
-          return cachedWebReq;
-        };
+        const serverRuntime = server.ssrLoadModule
+          ? await server.ssrLoadModule('reknew/server')
+          : null;
+        const effectiveCreateRequestHandler =
+          serverRuntime?.createRequestHandler ?? createRequestHandler;
+        const effectiveHandleRpc = serverRuntime?.handleRpcRequest ?? handleRpcRequest;
+        const effectiveHandleApiRoute = serverRuntime?.handleApiRoute ?? handleApiRoute;
+        const effectiveGetAllLoaders = serverRuntime?.getAllServerLoaders ?? getAllServerLoaders;
+        const effectiveGetAllActions = serverRuntime?.getAllServerActions ?? getAllServerActions;
+        const effectiveHandleSsr = serverRuntime?.handleSsr ?? handleSsr;
+        const effectiveHandleImageRequest = serverRuntime?.handleImageRequest ?? handleImageRequest;
+        const effectiveGetSessionUser =
+          resolvedDev?.getSessionUser ?? resolvedServer?.getSessionUser;
+        const effectiveResolveUserScope =
+          resolvedDev?.resolveUserScope ?? resolvedServer?.resolveUserScope;
+        const effectiveGetCookies =
+          resolvedServer?.getCookies ??
+          ((r: Request) => parseCookieHeader(r.headers.get('cookie')));
+        const effectiveGetHeaders = resolvedServer?.getHeaders ?? ((r: Request) => r.headers);
 
-        let isDevSsrHtmlStream = false;
         let fellThroughToViteNext = false;
+        let fallbackSentinel: Response | null = null;
 
-        const dispatchDevInner = async (): Promise<Response | null> => {
-          if (reqPath === '/_reknew/image') {
-            const webReq = await getWebReq();
-            return await effectiveHandleImageRequest(webReq, {
-              allowedWidths: resolvedImages?.breakpoints,
-              remoteDomains: resolvedImages?.remoteDomains,
-              loadLocalAsset: createLocalImageAssetLoader(resolve(projectRoot, 'public')),
-            });
-          }
-
-          if (isReknewRoute) {
+        const devHandler = effectiveCreateRequestHandler({
+          manifest: { routes: [], match: () => null },
+          mode: resolvedMode,
+          memoryCache: devMemoryCache,
+          secrets: resolvedSecrets ?? ['reknew-dev-secret'],
+          preventCrossSite: resolvedPreventCrossSite,
+          requireReknewRequest: resolvedRequireReknewRequest,
+          maxBodyBytes: resolvedMaxActionBodyBytes,
+          bootstrapModules: ['/@id/virtual:reknew/client-entry'],
+          buildId: resolvedServer?.buildId,
+          lang: resolvedServer?.lang,
+          rootId: resolvedServer?.rootId,
+          cspTemplate: resolvedServer?.cspTemplate,
+          shellTimeoutMs: resolvedSsr?.shellTimeoutMs,
+          cacheQueryAllowlist: resolvedSsr?.cacheQueryAllowlist,
+          cacheQueryIgnore: resolvedSsr?.cacheQueryIgnore,
+          shellCache: resolvedSsr?.shellCache,
+          getCookies: effectiveGetCookies,
+          getHeaders: effectiveGetHeaders,
+          getSessionUser: effectiveGetSessionUser,
+          resolveUserScope: effectiveResolveUserScope,
+          resolvePostActionContext: resolvedServer?.resolvePostActionContext as
+            | ActionHandlerOptions['resolvePostActionContext']
+            | undefined,
+          debug: extractDebugFlag(resolvedDebug),
+          onLog: resolvedServer?.onLog,
+          images: {
+            ...resolvedImages,
+            loadLocalAsset: createLocalImageAssetLoader(resolve(projectRoot, 'public')),
+          },
+          resolveLoaders: async () => {
             if (server.ssrLoadModule && currentManifest && !rpcRoutesLoaded) {
               for (const r of currentManifest.routes) {
                 if (r.pageFile) {
@@ -833,356 +839,236 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               }
               rpcRoutesLoaded = true;
             }
-            const webReq = await getWebReq();
-            const isPublicLoaderPath = reqPath.startsWith('/_reknew/loader/');
-            const activeDevCtx = effectiveGetRequestContext?.();
-            const mwSessionUser =
-              !isPublicLoaderPath && activeDevCtx && activeDevCtx.currentScope !== 'public'
-                ? activeDevCtx.getSessionUser()
-                : undefined;
-            const rpcSessionUser = isPublicLoaderPath
-              ? undefined
-              : mwSessionUser !== undefined
-                ? mwSessionUser
-                : effectiveGetSessionUser
-                  ? await effectiveGetSessionUser(webReq)
-                  : undefined;
-            const devUserScope = isPublicLoaderPath
-              ? undefined
-              : await deriveUserScope({
-                  request: webReq,
-                  resolveUserScope: effectiveResolveUserScope,
-                  sessionUser: rpcSessionUser,
-                  userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
-                });
-            const rpcRes = await effectiveHandleRpc(webReq, {
-              loaders: Object.fromEntries(effectiveGetAllLoaders()),
-              actions: Object.fromEntries(effectiveGetAllActions()),
-              memoryCache: devMemoryCache,
-              contextInit: {
-                requestId: activeDevCtx?.requestId,
-                cookies: isPublicLoaderPath ? {} : effectiveGetCookies(webReq),
-                headers: resolvedServer?.getHeaders
-                  ? resolvedServer.getHeaders(webReq)
-                  : webReq.headers,
-                sessionUser: rpcSessionUser,
-                locals:
-                  !isPublicLoaderPath && activeDevCtx && activeDevCtx.currentScope !== 'public'
-                    ? activeDevCtx.getLocalsMap?.()
-                    : undefined,
-              },
-              userScope: devUserScope,
-              secrets: resolvedSecrets ?? ['reknew-dev-secret'],
-              preventCrossSite: resolvedPreventCrossSite,
-              requireReknewRequest: resolvedRequireReknewRequest,
-              maxBodyBytes: resolvedMaxActionBodyBytes,
-              resolvePostActionContext: resolvedServer?.resolvePostActionContext as
-                | ActionHandlerOptions['resolvePostActionContext']
-                | undefined,
-              buildId: resolvedServer?.buildId,
-              debug: extractDebugFlag(resolvedDebug),
-              onLog: resolvedServer?.onLog,
-            });
-            if (rpcRes) {
-              return rpcRes;
+            return Object.fromEntries(effectiveGetAllLoaders());
+          },
+          resolveActions: async () => Object.fromEntries(effectiveGetAllActions()),
+          resolveManifest: async (webReq: Request): Promise<RuntimeRouteManifest> => {
+            if (!currentManifest) {
+              syncManifestAndTypes();
             }
-          }
+            const reqUrl = new URL(webReq.url);
+            const targetPath = reqUrl.pathname;
 
-          if (matchedApi) {
-            const apiMod = server.ssrLoadModule
-              ? ((await server.ssrLoadModule(
-                  resolve(projectRoot, matchedApi.route.routeFile),
-                )) as ApiRouteHandlers)
-              : {};
-            const webReq = await getWebReq();
-            const apiManifest: RuntimeRouteManifest = {
-              routes: [],
-              match: () => null,
-              matchApi: () => ({
-                id: matchedApi.route.id,
-                pattern: matchedApi.route.pattern,
-                params: matchedApi.params,
-                handlers: apiMod,
-              }),
-            };
-            const apiRes = await effectiveHandleApiRoute(webReq, {
-              manifest: apiManifest,
-              memoryCache: devMemoryCache,
-              getCookies: effectiveGetCookies,
-              getSessionUser: effectiveGetSessionUser,
-            });
-            if (apiRes) {
-              return apiRes;
-            }
-          }
-
-          if (!isHtml) {
-            fellThroughToViteNext = true;
-            return null;
-          }
-
-          const url = new URL(
-            normalizeUrlPath(req.url),
-            `http://${req.headers.host || 'localhost'}`,
-          );
-          const pathname = url.pathname;
-
-          if (!currentManifest) {
-            syncManifestAndTypes();
-          }
-
-          const matchResult = currentManifest ? matchRoute(currentManifest, pathname) : null;
-          if (!matchResult) {
-            const rootNotFoundExts = ['tsx', 'ts', 'jsx', 'js'];
-            const rootNotFoundRel = rootNotFoundExts
-              .map((ext) => `app/not-found.${ext}`)
-              .find((rel) => existsSync(resolve(projectRoot, rel)));
-            if (!rootNotFoundRel) {
-              fellThroughToViteNext = true;
-              return null;
-            }
-            const rootNotFoundMod = server.ssrLoadModule
-              ? await server.ssrLoadModule(resolve(projectRoot, rootNotFoundRel))
-              : {};
-            const rootLayoutRel = rootNotFoundExts
-              .map((ext) => `app/layout.${ext}`)
-              .find((rel) => existsSync(resolve(projectRoot, rel)));
-            const rootLayoutComponents: Array<React.ComponentType<unknown>> = [];
-            if (rootLayoutRel && server.ssrLoadModule) {
-              const lMod = await server.ssrLoadModule(resolve(projectRoot, rootLayoutRel));
-              if (lMod?.default) {
-                rootLayoutComponents.push(lMod.default as React.ComponentType<unknown>);
+            let loadedMiddleware: RuntimeRouteManifest['middleware'];
+            if (currentManifest?.middlewareFile && server.ssrLoadModule) {
+              const mwMod = (await server.ssrLoadModule(
+                resolve(projectRoot, currentManifest.middlewareFile),
+              )) as { default?: MiddlewareFunction; config?: MiddlewareConfig };
+              if (typeof mwMod?.default === 'function') {
+                loadedMiddleware = { handler: mwMod.default, config: mwMod.config };
               }
             }
-            const notFoundManifest = {
-              routes: [],
-              match: () => null,
-              rootLayout: rootLayoutComponents[0],
-              notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
-            };
-            const webReq = await getWebReq();
-            const nfResponse = await effectiveHandleSsr(webReq, {
-              manifest: notFoundManifest as unknown as RuntimeRouteManifest,
-              bootstrapModules: ['/@id/virtual:reknew/client-entry'],
-              serverMemoryCache: devMemoryCache,
-              userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
-              getCookies: effectiveGetCookies,
-              getSessionUser: effectiveGetSessionUser,
-              resolveUserScope: effectiveResolveUserScope,
-              shellCache: 'off',
-              debug: extractDebugFlag(resolvedDebug),
-            });
-            const nfHeaders = new Headers(nfResponse.headers);
-            nfHeaders.set('Cache-Control', 'no-cache, no-store');
-            nfHeaders.delete('ETag');
-            nfHeaders.delete('Cache-Tag');
-            const nfWith404 = new Response(nfResponse.body, {
-              status: 404,
-              statusText: 'Not Found',
-              headers: nfHeaders,
-            });
-            const nfContentType = nfWith404.headers.get('content-type') ?? '';
-            if (req.method !== 'HEAD' && nfContentType.includes('text/html')) {
-              isDevSsrHtmlStream = true;
+
+            const matchedApiForPath =
+              !targetPath.startsWith('/_reknew/') && currentManifest
+                ? matchApiRoute(currentManifest, targetPath)
+                : null;
+            if (matchedApiForPath && server.ssrLoadModule) {
+              const apiMod = (await server.ssrLoadModule(
+                resolve(projectRoot, matchedApiForPath.route.routeFile),
+              )) as ApiRouteHandlers;
+              return {
+                routes: [],
+                match: () => null,
+                middleware: loadedMiddleware,
+                matchApi: () => ({
+                  id: matchedApiForPath.route.id,
+                  pattern: matchedApiForPath.route.pattern,
+                  params: matchedApiForPath.params,
+                  handlers: apiMod,
+                }),
+              };
             }
-            return nfWith404;
-          }
 
-          const matchedEntry = matchResult.route;
-          const pageMod = server.ssrLoadModule
-            ? await server.ssrLoadModule(resolve(projectRoot, matchedEntry.pageFile))
-            : {};
-
-          const layoutComponents: Array<React.ComponentType<unknown>> = [];
-          const layoutModules: Array<Record<string, unknown>> = [];
-          if (server.ssrLoadModule && matchedEntry.layoutFiles.length > 0) {
-            for (const layoutFile of matchedEntry.layoutFiles) {
-              if (layoutFile) {
-                const mod = await server.ssrLoadModule(resolve(projectRoot, layoutFile));
-                if (mod) {
-                  layoutModules.push(mod);
-                }
-                if (mod?.default) {
-                  layoutComponents.push(mod.default as React.ComponentType<unknown>);
-                }
-              }
+            if (!isHtml || isReknewRoute || targetPath.startsWith('/_reknew/')) {
+              return {
+                routes: [],
+                match: () => null,
+                middleware: loadedMiddleware,
+              };
             }
-          }
 
-          let loadingMod: Record<string, unknown> | null = null;
-          if (server.ssrLoadModule && matchedEntry.loadingFile) {
-            loadingMod = await server.ssrLoadModule(resolve(projectRoot, matchedEntry.loadingFile));
-          }
-
-          let notFoundMod: Record<string, unknown> | null = null;
-          if (server.ssrLoadModule && matchedEntry.notFoundFile) {
-            notFoundMod = await server.ssrLoadModule(
-              resolve(projectRoot, matchedEntry.notFoundFile),
-            );
-          }
-
-          let errorMod: Record<string, unknown> | null = null;
-          if (server.ssrLoadModule && matchedEntry.errorFile) {
-            errorMod = await server.ssrLoadModule(resolve(projectRoot, matchedEntry.errorFile));
-          }
-
-          const routeLoaders: AnyServerLoader[] = [];
-          const allLoaders = effectiveGetAllLoaders();
-          for (const hoisted of matchedEntry.hoistedLoaders) {
-            let foundLoader: AnyServerLoader | undefined;
-            if (hoisted.loaderId && allLoaders.has(hoisted.loaderId)) {
-              foundLoader = allLoaders.get(hoisted.loaderId);
-            } else if (pageMod[hoisted.loaderName]) {
-              foundLoader = pageMod[hoisted.loaderName] as AnyServerLoader;
-            }
-            if (foundLoader) {
-              const targetLoader = foundLoader;
-              const wrappedLoader = Object.defineProperties(
-                (args?: unknown) => targetLoader(args),
-                Object.getOwnPropertyDescriptors(targetLoader),
-              ) as AnyServerLoader;
-              Object.assign(wrappedLoader, {
-                argsSource: hoisted.argsSource,
-                literalArgs: hoisted.literalArgs,
-                paramKeyMap: hoisted.paramKeyMap,
-                searchParamKeyMap: hoisted.searchParamKeyMap,
-              });
-              routeLoaders.push(wrappedLoader);
-            }
-          }
-
-          let headDef = pageMod.head as AnyHeadDefinition | undefined;
-          if (!headDef) {
-            for (let i = layoutModules.length - 1; i >= 0; i--) {
-              const lHead = layoutModules[i]?.head as AnyHeadDefinition | undefined;
-              if (lHead) {
-                headDef = lHead;
-                break;
-              }
-            }
-          }
-
-          const devPreloadLoaders =
-            typeof pageMod.preload === 'function'
-              ? (pageMod.preload as RoutePreloadFunction)
-              : undefined;
-
-          const runtimeManifest = {
-            routes: [
-              {
-                id: matchedEntry.id,
-                pattern: matchedEntry.pattern,
-                component: pageMod.default as React.ComponentType<unknown>,
-                layout: layoutComponents[0],
-                layouts: layoutComponents,
-                loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
-                notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
-                error: errorMod?.default as React.ComponentType<unknown> | undefined,
-                loaders: routeLoaders,
-                preloadLoaders: devPreloadLoaders,
-                chunks: matchedEntry.chunks,
-                layoutChunks: matchedEntry.layoutChunks,
-                head: headDef,
-              },
-            ],
-            match: (p: string) => {
-              const m = currentManifest ? matchRoute(currentManifest, p) : null;
-              if (m && m.route.id === matchedEntry.id) {
+            const matchResult = currentManifest ? matchRoute(currentManifest, targetPath) : null;
+            if (!matchResult) {
+              const rootNotFoundExts = ['tsx', 'ts', 'jsx', 'js'];
+              const rootNotFoundRel = rootNotFoundExts
+                .map((ext) => `app/not-found.${ext}`)
+                .find((rel) => existsSync(resolve(projectRoot, rel)));
+              if (!rootNotFoundRel) {
                 return {
-                  id: matchedEntry.id,
-                  pattern: matchedEntry.pattern,
-                  params: m.params,
-                  component: pageMod.default as React.ComponentType<unknown>,
-                  layout: layoutComponents[0],
-                  layouts: layoutComponents,
-                  loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
-                  notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
-                  error: errorMod?.default as React.ComponentType<unknown> | undefined,
-                  loaders: routeLoaders,
-                  preloadLoaders: devPreloadLoaders,
-                  chunks: matchedEntry.chunks,
-                  layoutChunks: matchedEntry.layoutChunks,
-                  head: headDef,
+                  routes: [],
+                  match: () => null,
+                  middleware: loadedMiddleware,
                 };
               }
-              return null;
+              const rootNotFoundMod = server.ssrLoadModule
+                ? await server.ssrLoadModule(resolve(projectRoot, rootNotFoundRel))
+                : {};
+              const rootLayoutRel = rootNotFoundExts
+                .map((ext) => `app/layout.${ext}`)
+                .find((rel) => existsSync(resolve(projectRoot, rel)));
+              const rootLayoutComponents: Array<React.ComponentType<unknown>> = [];
+              if (rootLayoutRel && server.ssrLoadModule) {
+                const lMod = await server.ssrLoadModule(resolve(projectRoot, rootLayoutRel));
+                if (lMod?.default) {
+                  rootLayoutComponents.push(lMod.default as React.ComponentType<unknown>);
+                }
+              }
+              return {
+                routes: [],
+                match: () => null,
+                middleware: loadedMiddleware,
+                rootLayout: rootLayoutComponents[0],
+                notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
+              } as unknown as RuntimeRouteManifest;
+            }
+
+            const matchedEntry = matchResult.route;
+            const pageMod = server.ssrLoadModule
+              ? await server.ssrLoadModule(resolve(projectRoot, matchedEntry.pageFile))
+              : {};
+
+            const layoutComponents: Array<React.ComponentType<unknown>> = [];
+            const layoutModules: Array<Record<string, unknown>> = [];
+            if (server.ssrLoadModule && matchedEntry.layoutFiles.length > 0) {
+              for (const layoutFile of matchedEntry.layoutFiles) {
+                if (layoutFile) {
+                  const mod = await server.ssrLoadModule(resolve(projectRoot, layoutFile));
+                  if (mod) {
+                    layoutModules.push(mod);
+                  }
+                  if (mod?.default) {
+                    layoutComponents.push(mod.default as React.ComponentType<unknown>);
+                  }
+                }
+              }
+            }
+
+            let loadingMod: Record<string, unknown> | null = null;
+            if (server.ssrLoadModule && matchedEntry.loadingFile) {
+              loadingMod = await server.ssrLoadModule(
+                resolve(projectRoot, matchedEntry.loadingFile),
+              );
+            }
+
+            let notFoundMod: Record<string, unknown> | null = null;
+            if (server.ssrLoadModule && matchedEntry.notFoundFile) {
+              notFoundMod = await server.ssrLoadModule(
+                resolve(projectRoot, matchedEntry.notFoundFile),
+              );
+            }
+
+            let errorMod: Record<string, unknown> | null = null;
+            if (server.ssrLoadModule && matchedEntry.errorFile) {
+              errorMod = await server.ssrLoadModule(resolve(projectRoot, matchedEntry.errorFile));
+            }
+
+            const routeLoaders: AnyServerLoader[] = [];
+            const allLoaders = effectiveGetAllLoaders();
+            for (const hoisted of matchedEntry.hoistedLoaders) {
+              let foundLoader: AnyServerLoader | undefined;
+              if (hoisted.loaderId && allLoaders.has(hoisted.loaderId)) {
+                foundLoader = allLoaders.get(hoisted.loaderId);
+              } else if (pageMod[hoisted.loaderName]) {
+                foundLoader = pageMod[hoisted.loaderName] as AnyServerLoader;
+              }
+              if (foundLoader) {
+                const targetLoader = foundLoader;
+                const wrappedLoader = Object.defineProperties(
+                  (args?: unknown) => targetLoader(args),
+                  Object.getOwnPropertyDescriptors(targetLoader),
+                ) as AnyServerLoader;
+                Object.assign(wrappedLoader, {
+                  argsSource: hoisted.argsSource,
+                  literalArgs: hoisted.literalArgs,
+                  paramKeyMap: hoisted.paramKeyMap,
+                  searchParamKeyMap: hoisted.searchParamKeyMap,
+                });
+                routeLoaders.push(wrappedLoader);
+              }
+            }
+
+            let headDef = pageMod.head as AnyHeadDefinition | undefined;
+            if (!headDef) {
+              for (let i = layoutModules.length - 1; i >= 0; i--) {
+                const lHead = layoutModules[i]?.head as AnyHeadDefinition | undefined;
+                if (lHead) {
+                  headDef = lHead;
+                  break;
+                }
+              }
+            }
+
+            const devPreloadLoaders =
+              typeof pageMod.preload === 'function'
+                ? (pageMod.preload as RoutePreloadFunction)
+                : undefined;
+
+            const routeEntry = {
+              id: matchedEntry.id,
+              pattern: matchedEntry.pattern,
+              component: pageMod.default as React.ComponentType<unknown>,
+              layout: layoutComponents[0],
+              layouts: layoutComponents,
+              loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
+              notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
+              error: errorMod?.default as React.ComponentType<unknown> | undefined,
+              loaders: routeLoaders,
+              preloadLoaders: devPreloadLoaders,
+              chunks: matchedEntry.chunks,
+              layoutChunks: matchedEntry.layoutChunks,
+              head: headDef,
+            };
+
+            return {
+              routes: [routeEntry],
+              middleware: loadedMiddleware,
+              match: (p: string) => {
+                const m = currentManifest ? matchRoute(currentManifest, p) : null;
+                if (m && m.route.id === matchedEntry.id) {
+                  return {
+                    ...routeEntry,
+                    params: m.params,
+                  };
+                }
+                return null;
+              },
+            } as unknown as RuntimeRouteManifest;
+          },
+          handlers: {
+            handleRpcRequest: effectiveHandleRpc,
+            handleApiRoute: effectiveHandleApiRoute,
+            handleImageRequest: effectiveHandleImageRequest,
+            handleSsr: async (reqForSsr: Request, ssrOpts: SsrHandlerOptions) => {
+              const matchedPage = ssrOpts.manifest.match(new URL(reqForSsr.url).pathname);
+              if (!matchedPage) {
+                if (!ssrOpts.manifest.notFound) {
+                  fellThroughToViteNext = true;
+                  fallbackSentinel = new Response(null, { status: 404 });
+                  return fallbackSentinel;
+                }
+                const nfResponse = await effectiveHandleSsr(reqForSsr, {
+                  ...ssrOpts,
+                  shellCache: 'off',
+                });
+                const nfHeaders = new Headers(nfResponse.headers);
+                nfHeaders.set('Cache-Control', 'no-cache, no-store');
+                nfHeaders.delete('ETag');
+                nfHeaders.delete('Cache-Tag');
+                return new Response(nfResponse.body, {
+                  status: 404,
+                  statusText: 'Not Found',
+                  headers: nfHeaders,
+                });
+              }
+              return await effectiveHandleSsr(reqForSsr, ssrOpts);
             },
-          };
-
-          const webReq = await getWebReq();
-          const ssrResponse = await effectiveHandleSsr(webReq, {
-            manifest: runtimeManifest as unknown as RuntimeRouteManifest,
-            bootstrapModules: ['/@id/virtual:reknew/client-entry'],
-            serverMemoryCache: devMemoryCache,
-            userScopeSecret: resolvedSecrets?.[0] ?? 'reknew-dev-secret',
-            getCookies: effectiveGetCookies,
-            getSessionUser: effectiveGetSessionUser,
-            resolveUserScope: effectiveResolveUserScope,
-            shellTimeoutMs: resolvedSsr?.shellTimeoutMs,
-            cacheQueryAllowlist: resolvedSsr?.cacheQueryAllowlist,
-            cacheQueryIgnore: resolvedSsr?.cacheQueryIgnore,
-            shellCache: resolvedSsr?.shellCache,
-            buildId: resolvedServer?.buildId,
-            lang: resolvedServer?.lang,
-            rootId: resolvedServer?.rootId,
-            cspTemplate: resolvedServer?.cspTemplate,
-            debug: extractDebugFlag(resolvedDebug),
-            onLog: resolvedServer?.onLog,
-          });
-
-          const contentType = ssrResponse.headers.get('content-type') ?? '';
-          if (
-            req.method !== 'HEAD' &&
-            ssrResponse.status === 200 &&
-            contentType.includes('text/html')
-          ) {
-            isDevSsrHtmlStream = true;
-          }
-          return ssrResponse;
-        };
+          },
+        });
 
         try {
-          let finalResponse: Response | null = null;
-          let fallbackSentinel: Response | null = null;
-
-          if (currentManifest?.middlewareFile && server.ssrLoadModule) {
-            const mwMod = (await server.ssrLoadModule(
-              resolve(projectRoot, currentManifest.middlewareFile),
-            )) as { default?: MiddlewareFunction; config?: MiddlewareConfig };
-            if (
-              typeof mwMod?.default === 'function' &&
-              effectiveMatchesMiddlewarePattern(reqPath, mwMod.config?.matcher)
-            ) {
-              const webReq = await getWebReq();
-              const initialSessionUser = effectiveGetSessionUser
-                ? await effectiveGetSessionUser(webReq)
-                : undefined;
-              const mwCtx = effectiveCreateRequestContext({
-                currentScope: 'private',
-                cookies: effectiveGetCookies(webReq),
-                headers: webReq.headers,
-                sessionUser: initialSessionUser,
-              });
-              finalResponse = await effectiveRunMiddleware(
-                webReq,
-                { handler: mwMod.default, config: mwMod.config },
-                mwCtx,
-                async () => {
-                  const innerRes = await dispatchDevInner();
-                  if (!innerRes) {
-                    fallbackSentinel = new Response(null, { status: 404 });
-                    return fallbackSentinel;
-                  }
-                  return innerRes;
-                },
-                devMemoryCache,
-              );
-            } else {
-              finalResponse = await dispatchDevInner();
-            }
-          } else {
-            finalResponse = await dispatchDevInner();
-          }
+          const webReq = nodeRequestToWebRequest(req, Boolean(resolvedServer?.trustProxy));
+          const finalResponse = await devHandler(webReq);
 
           if (!finalResponse || (fellThroughToViteNext && finalResponse === fallbackSentinel)) {
             return next();
@@ -1190,7 +1076,6 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
 
           const finalContentType = finalResponse.headers.get('content-type') ?? '';
           if (
-            isDevSsrHtmlStream &&
             req.method !== 'HEAD' &&
             finalResponse.status !== 304 &&
             finalContentType.includes('text/html')
