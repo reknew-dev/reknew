@@ -295,6 +295,7 @@ export function createRequestHandler(
 
     const apiResponse = await handleApiRoute(request, {
       manifest: options.manifest,
+      memoryCache: effectiveMemoryCache,
       getCookies,
       getHeaders,
       getSessionUser: options.getSessionUser,
@@ -341,7 +342,13 @@ export function createRequestHandler(
             headers: getHeaders(request),
             sessionUser: initialSessionUser,
           });
-          return await runMiddleware(request, mwDef, mwCtx, () => dispatchInner(request));
+          return await runMiddleware(
+            request,
+            mwDef,
+            mwCtx,
+            () => dispatchInner(request),
+            effectiveMemoryCache,
+          );
         }
       }
 

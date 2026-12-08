@@ -1,15 +1,16 @@
 import {
   assertJsonSerializable,
   canonicalJson,
-  isFullCacheKey,
   normalizeLoaderData,
 } from '../../runtime/cache/canonical-json';
+import { isControlEnvelope } from '../../shared/envelopes';
 import type {
   DebugActionLogEvent,
   DebugLoaderLogEntry,
   DebugLogEvent,
   ReknewDebugOptions,
 } from '../../types';
+import { flushContextInvalidations } from '../cache-invalidation';
 import { validateMutationCsrf } from '../csrf';
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag } from '../etag';
@@ -200,27 +201,10 @@ export async function handleAction(
   const effectiveUserScope = postActionCtx?.userScope ?? options.userScope ?? 'guest';
   const effectiveContextInit = postActionCtx?.contextInit ?? options.contextInit;
 
-  const invalidatedTags = Array.from(ctx.invalidatedTags);
-  const invalidatedKeys = Array.from(ctx.invalidatedKeys);
-
-  if (options.memoryCache) {
-    if (invalidatedTags.length > 0) {
-      await options.memoryCache.invalidateTags(invalidatedTags);
-    }
-    for (const key of invalidatedKeys) {
-      if (isFullCacheKey(key)) {
-        await options.memoryCache.delete(key);
-      } else {
-        await options.memoryCache.deleteByPrefix(`${key}:`);
-      }
-    }
-    if (invalidatedKeys.length > 0) {
-      const syntheticTags = invalidatedKeys.map((key) =>
-        isFullCacheKey(key) ? `__rk_key:${key}` : `__rk_loader:${key}`,
-      );
-      await options.memoryCache.invalidateTags(syntheticTags);
-    }
-  }
+  const { invalidatedTags, invalidatedKeys } = await flushContextInvalidations(
+    ctx,
+    options.memoryCache,
+  );
 
   const updatedLoaders: Record<
     string,
@@ -242,13 +226,6 @@ export async function handleAction(
       locals: effectiveContextInit?.locals ?? inheritedPrivateCtx?.getLocalsMap?.(),
       currentScope: 'private',
     });
-    const isControlEnvelope = (value: unknown): boolean => {
-      if (typeof value !== 'object' || value === null) {
-        return false;
-      }
-      const envelopeType = (value as Record<string, unknown>).$type;
-      return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
-    };
     const tagSet = new Set(invalidatedTags);
     const keySet = new Set(invalidatedKeys);
     const scheduledKeys = new Set<string>();

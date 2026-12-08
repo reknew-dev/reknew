@@ -997,6 +997,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             };
             const apiRes = await effectiveHandleApiRoute(webReq, {
               manifest: apiManifest,
+              memoryCache: devMemoryCache,
               getCookies: effectiveGetCookies,
               getSessionUser: effectiveGetSessionUser,
             });
@@ -1264,6 +1265,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                   }
                   return innerRes;
                 },
+                devMemoryCache,
               );
             } else {
               finalResponse = await dispatchDevInner();

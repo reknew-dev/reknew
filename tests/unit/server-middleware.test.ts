@@ -136,7 +136,7 @@ describe('matchesMiddlewarePattern and runMiddleware', () => {
   it('flushes invalidate() calls made in middleware into memoryCache', async () => {
     const memoryCache = createServerMemoryCache();
     await memoryCache.set('mw-loader:{}', {
-      data: { v: 1 },
+      jsonPayload: '{"v":1}',
       etag: 'W/"mw"',
       tags: ['mw-tag'],
       createdAt: Date.now(),
@@ -150,15 +150,7 @@ describe('matchesMiddlewarePattern and runMiddleware', () => {
       },
     };
     const ctx = createRequestContext({ currentScope: 'private' });
-    const runMw = runMiddleware as unknown as (
-      req: Request,
-      def: MiddlewareDefinition,
-      context: typeof ctx,
-      downstream: () => Promise<Response>,
-      cache?: typeof memoryCache,
-    ) => Promise<Response>;
-
-    const res = await runMw(
+    const res = await runMiddleware(
       new Request('https://example.com/posts'),
       mw,
       ctx,

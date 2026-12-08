@@ -175,21 +175,21 @@ describe('handleApiRoute Web Standards API dispatcher', () => {
     });
     const memoryCache = createServerMemoryCache();
     await memoryCache.set('tagged:{}', {
-      data: { ok: 1 },
+      jsonPayload: '{"ok":1}',
       etag: 'W/"1"',
       tags: ['articles'],
       createdAt: Date.now(),
       ttlMs: 60_000,
     });
     await memoryCache.set('articlesLoader:{"page":1}', {
-      data: { page: 1 },
+      jsonPayload: '{"page":1}',
       etag: 'W/"2"',
       tags: ['unrelated'],
       createdAt: Date.now(),
       ttlMs: 60_000,
     });
     await memoryCache.set('__html:/articles', {
-      data: '<html></html>',
+      jsonPayload: '<html></html>',
       etag: 'W/"3"',
       tags: ['__rk_loader:articlesLoader'],
       createdAt: Date.now(),
@@ -208,12 +208,12 @@ describe('handleApiRoute Web Standards API dispatcher', () => {
       match: () => null,
       apiRoutes: [route],
       matchApi: (pathname): MatchedApiRoute | null =>
-        pathname === '/api/revalidate' ? { route, params: {}, handlers: route.handlers } : null,
+        pathname === '/api/revalidate' ? { ...route, params: {} } : null,
     };
 
     const res = await handleApiRoute(
       new Request('https://example.com/api/revalidate', { method: 'POST' }),
-      { manifest, memoryCache } as Parameters<typeof handleApiRoute>[1],
+      { manifest, memoryCache },
     );
 
     expect(res?.status).toBe(200);
