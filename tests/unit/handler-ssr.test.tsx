@@ -1326,12 +1326,12 @@ describe('handleSsr streaming SSR handler', () => {
       title: 'Custom 404',
     }));
 
-    const customHeadManifest = {
+    const customHeadManifest: RouteManifest = {
       routes: [],
       match: () => null,
       notFound: TestRootNotFoundView,
       notFoundHead: custom404Head,
-    } as unknown as RouteManifest;
+    };
 
     const customRes = await handleSsr(new Request('https://example.com/missing-with-head'), {
       manifest: customHeadManifest,

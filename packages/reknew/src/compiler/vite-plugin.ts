@@ -963,6 +963,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                 middleware: loadedMiddleware,
                 rootLayout: rootLayoutComponents[0],
                 notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
+                notFoundHead: rootNotFoundMod.head as AnyHeadDefinition | undefined,
               } as unknown as RuntimeRouteManifest;
             }
 
@@ -1055,6 +1056,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               layouts: layoutComponents,
               loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
               notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
+              notFoundHead: notFoundMod?.head as AnyHeadDefinition | undefined,
               error: errorMod?.default as React.ComponentType<unknown> | undefined,
               loaders: routeLoaders,
               preloadLoaders: devPreloadLoaders,
@@ -1332,6 +1334,7 @@ bootstrap();
     loading: ${loadingMod}?.default,
     error: ${errorMod}?.default,
     notFound: ${notFoundMod}?.default,
+    notFoundHead: ${notFoundMod}?.head,
     head: resolveHead(${pageMod}, [${layoutMods.join(', ')}]),
     loaders: [${loaderRefs.join(', ')}].filter(Boolean),
     preloadLoaders: resolvePreload(${pageMod}),
@@ -1432,6 +1435,7 @@ function match(pathname) {
         loading: r.loading,
         error: r.error,
         notFound: r.notFound,
+        notFoundHead: r.notFoundHead,
         loaders: r.loaders,
         preloadLoaders: r.preloadLoaders,
         chunks: r.chunks,
@@ -1478,6 +1482,7 @@ export const manifest = {
   },
   rootLayout: ${currentManifest?.rootLayoutFile ? `${fileVarMap.get(currentManifest.rootLayoutFile) ?? 'undefined'}?.default` : 'undefined'},
   notFound: ${currentManifest?.rootNotFoundFile ? `${fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined'}?.default` : 'undefined'},
+  notFoundHead: ${currentManifest?.rootNotFoundFile ? `${fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined'}?.head` : 'undefined'},
   error: ${currentManifest?.rootErrorFile ? `${fileVarMap.get(currentManifest.rootErrorFile) ?? 'undefined'}?.default` : 'undefined'},
 };
 
@@ -1697,6 +1702,7 @@ function match(pathname) {
         loading: r.loading,
         error: r.error,
         notFound: r.notFound,
+        notFoundHead: r.notFoundHead,
         loaders: r.loaders,
         preloadLoaders: r.preloadLoaders,
         chunks: r.chunks,

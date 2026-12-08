@@ -249,6 +249,7 @@ interface RouteErrorBoundaryProps {
   onRedirect: (location: string) => void;
   onNotFound: () => void;
   onError?: (error: unknown) => void;
+  onRenderError?: (error: unknown) => void;
   onReset?: () => void;
   loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
@@ -263,6 +264,8 @@ interface RouteErrorBoundaryState {
 }
 
 class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  static displayName = 'RouteErrorBoundary';
+
   constructor(props: RouteErrorBoundaryProps) {
     super(props);
     this.state = { hasError: false, error: null, prevResetKey: props.resetKey };
@@ -319,6 +322,8 @@ class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteE
         );
       }
 
+      this.props.onRenderError?.(this.state.error);
+
       if (this.props.errorComponent) {
         const ErrorComponent = this.props.errorComponent;
         return (
@@ -363,6 +368,7 @@ export interface RouterRootProps {
   loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
+  onRouteError?: (error: unknown) => void;
   /** Internal flag enabled during static shell rendering to detect route-level suspension. */
   shellMode?: boolean;
   children?: ReactNode;
@@ -459,6 +465,7 @@ export function RouterRoot({
   loadingComponent,
   notFoundComponent,
   errorComponent,
+  onRouteError,
   shellMode,
   children,
 }: RouterRootProps) {
@@ -889,6 +896,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundMode('root')}
           onError={() => setIsNavigating(false)}
+          onRenderError={onRouteError}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
@@ -913,6 +921,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => {}}
           onError={() => setIsNavigating(false)}
+          onRenderError={onRouteError}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
@@ -950,6 +959,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundMode('root')}
           onError={() => setIsNavigating(false)}
+          onRenderError={onRouteError}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}

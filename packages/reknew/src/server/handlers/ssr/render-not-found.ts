@@ -7,7 +7,9 @@ import {
   safeJsonSerialize,
 } from '../../../runtime/cache/canonical-json';
 import { createDataCache } from '../../../runtime/cache/data-cache';
+import { renderHeadElements } from '../../../runtime/react/head';
 import { isNotFoundEnvelope, isRedirectEnvelope } from '../../../shared/envelopes';
+import type { AnyHeadDefinition } from '../../../types';
 import { generateWeakEtag } from '../../etag';
 import { getServerLoaderById, invokeValidatedLoader } from '../../loader-action';
 import { evaluateLoaderTagsSafe } from '../../loader-key';
@@ -32,6 +34,7 @@ export async function renderNotFoundHtmlResponse(
   layouts: Array<React.ComponentType<any> | undefined>,
   requestContext?: RequestContextData,
   layoutParams: Record<string, string> = {},
+  notFoundHead?: AnyHeadDefinition,
 ): Promise<Response> {
   if (!notFoundComp) {
     const nfHeaders = new Headers({
@@ -172,9 +175,25 @@ export async function renderNotFoundHtmlResponse(
 
   mergeContextResponseHeaders(nfHeaders, effectiveCtx);
 
+  const effectiveNotFoundHead = notFoundHead ?? options.manifest.notFoundHead;
+  let headHtml = '<meta name="robots" content="noindex"/>';
+  if (effectiveNotFoundHead) {
+    try {
+      const meta = await runWithRequestContext(effectiveCtx, () =>
+        effectiveNotFoundHead.resolve({
+          params: layoutParams,
+          searchParams: reqUrl.searchParams,
+        }),
+      );
+      headHtml = renderHeadElements(meta);
+    } catch {
+      headHtml = '<meta name="robots" content="noindex"/>';
+    }
+  }
+
   const earlyHeadHtml = generateEarlyHeadHtml({
     nonce,
-    headHtml: '',
+    headHtml,
     stylesheets: options.stylesheets,
     lang: options.lang,
     rootId: options.rootId,
