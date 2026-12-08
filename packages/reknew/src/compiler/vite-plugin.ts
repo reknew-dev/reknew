@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import { isBuiltin } from 'node:module';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,6 +24,12 @@ import {
 } from '../server';
 import { mergeReknewConfigs } from '../server/config';
 import { parseCookieHeader } from '../server/cookies';
+import {
+  copyWebResponseHeaders,
+  nodeRequestToWebRequest,
+  normalizeUrlPath,
+  sendWebResponse,
+} from '../server/http-bridge';
 import { createLocalImageAssetLoader } from '../server/local-image-asset';
 import { deriveUserScope } from '../server/user-scope';
 import type {
@@ -147,74 +153,11 @@ function isUnderDir(targetPath: string, dirPath: string): boolean {
   return targetPath === dirPath || targetPath.startsWith(`${dirPath}${sep}`);
 }
 
-function normalizeRequestUrlPath(rawUrl: string | undefined): string {
-  if (!rawUrl || rawUrl.length === 0) {
-    return '/';
-  }
-  if (/^https?:\/\//i.test(rawUrl)) {
-    try {
-      const parsed = new URL(rawUrl);
-      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    } catch {
-      return '/';
-    }
-  }
-  const normalized = rawUrl.replace(/\\/g, '/').replace(/^\/+/, '/');
-  return normalized.startsWith('/') ? normalized : `/${normalized}`;
-}
-
 function extractDebugFlag(opt: ReknewPluginOptions['debug']): boolean | ReknewDebugOptions {
   if (typeof opt === 'object' && opt !== null && ('print' in opt || 'debug' in opt)) {
     return opt.debug ?? true;
   }
   return (opt as boolean | ReknewDebugOptions) ?? true;
-}
-
-async function nodeRequestToWebRequest(req: IncomingMessage): Promise<Request> {
-  const protocol = (req.socket as { encrypted?: boolean })?.encrypted ? 'https' : 'http';
-  const host = req.headers.host || 'localhost';
-  const url = new URL(normalizeRequestUrlPath(req.url), `${protocol}://${host}`);
-
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (value === undefined) continue;
-    if (Array.isArray(value)) {
-      for (const v of value) {
-        headers.append(key, v);
-      }
-    } else {
-      headers.set(key, value);
-    }
-  }
-
-  const method = req.method || 'GET';
-  let body: Uint8Array | undefined;
-  if (method !== 'GET' && method !== 'HEAD') {
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of req) {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-    }
-    body = Buffer.concat(chunks);
-  }
-
-  return new Request(url.href, {
-    method,
-    headers,
-    body: body ? (body as BodyInit) : undefined,
-  });
-}
-
-function copyWebResponseHeaders(res: ServerResponse, headers: Headers): void {
-  const setCookies = headers.getSetCookie?.() ?? [];
-  if (setCookies.length > 0) {
-    res.setHeader('set-cookie', setCookies);
-  }
-  headers.forEach((value, key) => {
-    if (key.toLowerCase() === 'set-cookie' && setCookies.length > 0) {
-      return;
-    }
-    res.setHeader(key, value);
-  });
 }
 
 function extractCspNonce(cspHeader: string | null): string | null {
@@ -363,26 +306,6 @@ async function sendStreamingDevHtmlResponse(
         }
         continue;
       }
-      res.write(value);
-    }
-  } finally {
-    res.end();
-  }
-}
-
-async function sendWebResponse(res: ServerResponse, webResponse: Response): Promise<void> {
-  res.statusCode = webResponse.status;
-  res.statusMessage = webResponse.statusText;
-  copyWebResponseHeaders(res, webResponse.headers);
-  if (!webResponse.body) {
-    res.end();
-    return;
-  }
-  const reader = webResponse.body.getReader();
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
       res.write(value);
     }
   } finally {
@@ -880,7 +803,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
         let cachedWebReq: Request | null = null;
         const getWebReq = async (): Promise<Request> => {
           if (!cachedWebReq) {
-            cachedWebReq = await nodeRequestToWebRequest(req);
+            cachedWebReq = nodeRequestToWebRequest(req, Boolean(resolvedServer?.trustProxy));
           }
           return cachedWebReq;
         };
@@ -999,7 +922,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           }
 
           const url = new URL(
-            normalizeRequestUrlPath(req.url),
+            normalizeUrlPath(req.url),
             `http://${req.headers.host || 'localhost'}`,
           );
           const pathname = url.pathname;
@@ -1275,14 +1198,14 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             const nonce = extractCspNonce(finalResponse.headers.get('content-security-policy'));
             const devHeadScripts = await extractDevHeadScripts(
               server.transformIndexHtml ? (u, h) => server.transformIndexHtml(u, h) : undefined,
-              normalizeRequestUrlPath(req.url),
+              normalizeUrlPath(req.url),
               nonce,
             );
             await sendStreamingDevHtmlResponse(res, finalResponse, devHeadScripts);
             return;
           }
 
-          await sendWebResponse(res, finalResponse);
+          await sendWebResponse(res, finalResponse, req.method ?? 'GET');
           return;
         } catch (err) {
           if (server.ssrFixStacktrace && err instanceof Error) {
