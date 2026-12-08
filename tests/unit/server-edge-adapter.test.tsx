@@ -868,6 +868,7 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     expect(firstRes.status).toBe(200);
     expect(firstRes.headers.get('X-Mw-Static')).toBe('ok');
 
+    getSessionUserSpy.mockClear();
     const secondRes = await handler.fetch(new Request('https://edge.example.com/static-with-mw'));
     expect(secondRes.status).toBe(200);
     expect(secondRes.headers.get('X-Mw-Static')).toBe('ok');
@@ -899,11 +900,7 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
             : null,
         middleware: {
           handler: async (_req, mwCtx) => {
-            const resolveFn = (
-              mwCtx as unknown as { resolveSessionUser?: <T>() => Promise<T | undefined> }
-            ).resolveSessionUser;
-            expect(resolveFn).toBeTypeOf('function');
-            const user = await resolveFn?.<{ id: string }>();
+            const user = await mwCtx.resolveSessionUser<{ id: string }>();
             if (user?.id) {
               mwCtx.setResponseHeader('X-Mw-User', user.id);
             }
