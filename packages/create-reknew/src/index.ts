@@ -1,7 +1,28 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+
+function resolveReknewDependencyRange(): string {
+  const injectedVersion = process.env.REKNEW_VERSION;
+  if (injectedVersion) {
+    return `^${injectedVersion}`;
+  }
+  const reknewPkgPath = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../reknew/package.json',
+  );
+  const reknewPkg = JSON.parse(readFileSync(reknewPkgPath, 'utf8')) as { version: string };
+  return `^${reknewPkg.version}`;
+}
 
 function buildTemplateFiles(projectName: string): Record<string, string> {
   const pkgJson = {
@@ -17,7 +38,7 @@ function buildTemplateFiles(projectName: string): Record<string, string> {
     dependencies: {
       react: '^19.2.0',
       'react-dom': '^19.2.0',
-      reknew: '^0.1.0',
+      reknew: resolveReknewDependencyRange(),
     },
     devDependencies: {
       '@types/react': '^19.0.0',
