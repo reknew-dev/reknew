@@ -1,6 +1,5 @@
 import { isFullCacheKey, parseCacheKey } from '../../runtime/cache/canonical-json';
 import type { CacheKey, PlatformAdapter, ServerCacheEntry } from '../../types';
-import { formatPublicCacheControl } from '../handlers/ssr/html-document';
 
 /** Structural type matching Vercel Runtime Cache (`@vercel/functions` `getCache()`). */
 export interface VercelRuntimeCacheLike {
@@ -69,6 +68,14 @@ function extractLoaderPrefix(key: string): string | null {
   }
   const sepIdx = key.indexOf(':');
   return sepIdx > 0 ? key.slice(0, sepIdx + 1) : null;
+}
+
+function formatVercelCdnCacheControl(sMaxAgeSeconds: number, swrSeconds?: number): string {
+  const base = `public, s-maxage=${Math.max(0, sMaxAgeSeconds)}`;
+  if (swrSeconds !== undefined && swrSeconds > 0) {
+    return `${base}, stale-while-revalidate=${swrSeconds}`;
+  }
+  return base;
 }
 
 /**
@@ -153,7 +160,7 @@ export function createVercelPlatformAdapter(
 
     formatCdnHeaders({ sMaxAgeSeconds, swrSeconds, tags }) {
       const headers: Record<string, string> = {
-        'Vercel-CDN-Cache-Control': formatPublicCacheControl(sMaxAgeSeconds, swrSeconds),
+        'Vercel-CDN-Cache-Control': formatVercelCdnCacheControl(sMaxAgeSeconds, swrSeconds),
       };
       if (tags.length > 0) {
         headers['Vercel-Cache-Tag'] = tags.join(', ');
