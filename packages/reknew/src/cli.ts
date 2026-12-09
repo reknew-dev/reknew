@@ -5,9 +5,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   type AnyServerAction,
   createNodeHandler,
-  createServerMemoryCache,
-  detectRuntimeMode,
+  emitVercelBuildOutput,
   type NodeAdapterOptions,
+  resolveServerRuntimeConfig,
   type ViteManifestChunk,
 } from 'reknew/server';
 import type { AnyServerLoader, ReknewConfig, RouteManifest } from './types';
@@ -18,6 +18,7 @@ interface ParsedCliArgs {
   version: boolean;
   port?: number;
   host?: string;
+  adapter?: string;
 }
 
 interface BuiltServerEntry {
@@ -35,10 +36,11 @@ Commands:
   start     Start the production HTTP server
 
 Options:
-  -p, --port <number>  Port to listen on (default: 3000 for start)
-  -h, --host <string>  Host address to bind
-      --help           Show help information
-  -v, --version        Show CLI version`;
+  -p, --port <number>     Port to listen on (default: 3000 for start)
+  -h, --host <string>     Host address to bind
+      --adapter <name>    Deployment adapter target (e.g. vercel)
+      --help              Show help information
+  -v, --version           Show CLI version`;
 
 function readCliVersion(): string {
   try {
@@ -86,6 +88,14 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
       }
     } else if (token.startsWith('--host=')) {
       result.host = token.slice('--host='.length);
+    } else if (token === '--adapter') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        result.adapter = next;
+        i += 1;
+      }
+    } else if (token.startsWith('--adapter=')) {
+      result.adapter = token.slice('--adapter='.length);
     } else if (!token.startsWith('-') && !result.command) {
       result.command = token;
     }
@@ -115,7 +125,14 @@ async function runDevCommand(cwd: string, args: ParsedCliArgs): Promise<void> {
   server.printUrls();
 }
 
-async function runBuildCommand(cwd: string): Promise<void> {
+async function runBuildCommand(cwd: string, args: ParsedCliArgs): Promise<void> {
+  const targetAdapter = args.adapter ?? (process.env.VERCEL === '1' ? 'vercel' : undefined);
+  if (targetAdapter && targetAdapter !== 'vercel') {
+    console.error(`[reknew] Unknown build adapter: "${targetAdapter}".`);
+    process.exitCode = 1;
+    return;
+  }
+
   const { build } = await import('vite');
   await build({
     root: cwd,
@@ -142,6 +159,21 @@ async function runBuildCommand(cwd: string): Promise<void> {
       },
     },
   });
+
+  if (targetAdapter === 'vercel') {
+    const entryPath = resolve(cwd, 'dist/server/entry.js');
+    let vercelConfig: ReknewConfig['vercel'];
+    if (existsSync(entryPath)) {
+      try {
+        const entry = (await import(pathToFileURL(entryPath).href)) as BuiltServerEntry;
+        vercelConfig = entry.config?.vercel;
+      } catch {}
+    }
+    await emitVercelBuildOutput({
+      cwd,
+      vercelConfig,
+    });
+  }
 }
 
 /**
@@ -152,49 +184,14 @@ export function buildNodeOptionsFromEntry(
   viteManifest: Record<string, ViteManifestChunk>,
   clientDistDir: string,
 ): NodeAdapterOptions {
-  const cfg = entry.config ?? {};
-  const mode = cfg.mode ?? detectRuntimeMode();
-  const memoryCache =
-    cfg.memoryCache ??
-    (mode === 'serverless' && !cfg.cache?.storeAdapter
-      ? undefined
-      : createServerMemoryCache({
-          maxMemoryBytes: cfg.cache?.maxMemoryBytes,
-          storeAdapter: cfg.cache?.storeAdapter,
-          enableLocalCache: cfg.cache?.enableLocalCache,
-        }));
-
+  const resolved = resolveServerRuntimeConfig(entry.config ?? {});
   return {
     manifest: entry.manifest,
     loaders: entry.getLoaders(),
     actions: entry.getActions(),
     viteManifest,
     clientDistDir,
-    mode,
-    memoryCache,
-    secrets: cfg.secrets ?? cfg.security?.secrets,
-    preventCrossSite: cfg.preventCrossSite ?? cfg.security?.preventPublicLoaderCrossSite,
-    requireReknewRequest: cfg.requireReknewRequest ?? cfg.security?.requireReknewRequest,
-    maxBodyBytes: cfg.maxBodyBytes ?? cfg.security?.maxActionBodyBytes,
-    shellCache: cfg.shellCache ?? cfg.ssr?.shellCache,
-    shellTimeoutMs: cfg.shellTimeoutMs ?? cfg.ssr?.shellTimeoutMs,
-    cacheQueryAllowlist: cfg.cacheQueryAllowlist ?? cfg.ssr?.cacheQueryAllowlist,
-    cacheQueryIgnore: cfg.cacheQueryIgnore ?? cfg.ssr?.cacheQueryIgnore,
-    images: cfg.images,
-    debug: cfg.debug,
-    trustProxy: cfg.trustProxy ?? cfg.server?.trustProxy,
-    buildId: cfg.buildId ?? cfg.server?.buildId,
-    lang: cfg.lang ?? cfg.server?.lang,
-    rootId: cfg.rootId ?? cfg.server?.rootId,
-    cspTemplate: cfg.cspTemplate ?? cfg.server?.cspTemplate,
-    getCookies: cfg.getCookies ?? cfg.server?.getCookies,
-    getHeaders: cfg.getHeaders ?? cfg.server?.getHeaders,
-    getSessionUser: cfg.getSessionUser ?? cfg.server?.getSessionUser,
-    resolveUserScope: cfg.resolveUserScope ?? cfg.server?.resolveUserScope,
-    resolvePostActionContext:
-      cfg.resolvePostActionContext ??
-      (cfg.server?.resolvePostActionContext as NodeAdapterOptions['resolvePostActionContext']),
-    onLog: cfg.onLog ?? cfg.server?.onLog,
+    ...resolved,
   };
 }
 
@@ -267,7 +264,7 @@ export async function runCli(argv: string[], cwd = process.cwd()): Promise<void>
   }
 
   if (parsed.command === 'build') {
-    await runBuildCommand(resolvedCwd);
+    await runBuildCommand(resolvedCwd, parsed);
     return;
   }
 

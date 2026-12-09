@@ -98,6 +98,17 @@ describe('Node.js production HTTP and static asset adapter', () => {
       'body { color: #111; }',
       'utf8',
     );
+    writeFileSync(
+      join(clientDistDir, 'sw.js'),
+      'self.addEventListener("fetch", () => {});',
+      'utf8',
+    );
+    writeFileSync(join(clientDistDir, 'manifest.webmanifest'), '{"name":"Reknew App"}', 'utf8');
+    writeFileSync(
+      join(clientDistDir, 'assets', 'bundle-2kb.js'),
+      'console.log("reknew-bundle");'.repeat(100),
+      'utf8',
+    );
 
     const manifest: RouteManifest = {
       routes: [
@@ -449,6 +460,43 @@ describe('Node.js production HTTP and static asset adapter', () => {
         apiServer.close(() => resolve());
       });
     }
+  });
+
+  it('negotiates Weak ETag 304 Not Modified on static assets', async () => {
+    const first = await sendHttpRequest(port, '/assets/app-abc123.js');
+    expect(first.statusCode).toBe(200);
+    const etag = String(first.headers.etag ?? '');
+    expect(etag.startsWith('W/"')).toBe(true);
+
+    const second = await sendHttpRequest(port, '/assets/app-abc123.js', {
+      headers: { 'if-none-match': etag },
+    });
+    expect(second.statusCode).toBe(304);
+    expect(second.body).toBe('');
+  });
+
+  it('serves /sw.js with no-cache and /manifest.webmanifest with application/manifest+json', async () => {
+    const swRes = await sendHttpRequest(port, '/sw.js');
+    expect(swRes.statusCode).toBe(200);
+    expect(swRes.headers['cache-control']).toBe('no-cache, must-revalidate');
+
+    const manifestRes = await sendHttpRequest(port, '/manifest.webmanifest');
+    expect(manifestRes.statusCode).toBe(200);
+    expect(String(manifestRes.headers['content-type'])).toContain('application/manifest+json');
+  });
+
+  it('compresses >=1KB compressible static assets with gzip when Accept-Encoding includes gzip', async () => {
+    const compressedRes = await sendHttpRequest(port, '/assets/bundle-2kb.js', {
+      headers: { 'accept-encoding': 'gzip' },
+    });
+    expect(compressedRes.statusCode).toBe(200);
+    expect(compressedRes.headers['content-encoding']).toBe('gzip');
+    expect(compressedRes.headers.vary).toBe('Accept-Encoding');
+
+    const uncompressedRes = await sendHttpRequest(port, '/assets/bundle-2kb.js');
+    expect(uncompressedRes.statusCode).toBe(200);
+    expect(uncompressedRes.headers['content-encoding']).toBeUndefined();
+    expect(uncompressedRes.headers.vary).toBe('Accept-Encoding');
   });
 });
 

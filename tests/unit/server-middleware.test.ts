@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createRequestContext,
+  createServerMemoryCache,
   getRequestContext,
+  invalidate,
   matchesMiddlewarePattern,
   runMiddleware,
 } from '../../packages/reknew/src/server';
@@ -129,5 +131,66 @@ describe('matchesMiddlewarePattern and runMiddleware', () => {
     } finally {
       appendSpy.mockRestore();
     }
+  });
+
+  it('flushes invalidate() calls made in middleware into memoryCache', async () => {
+    const memoryCache = createServerMemoryCache();
+    await memoryCache.set('mw-loader:{}', {
+      jsonPayload: '{"v":1}',
+      etag: 'W/"mw"',
+      tags: ['mw-tag'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    const mw: MiddlewareDefinition = {
+      handler: async (_req, { next }) => {
+        invalidate('mw-tag');
+        return next();
+      },
+    };
+    const ctx = createRequestContext({ currentScope: 'private' });
+    const res = await runMiddleware(
+      new Request('https://example.com/posts'),
+      mw,
+      ctx,
+      async () => new Response('ok'),
+      memoryCache,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await memoryCache.get('mw-loader:{}')).toBeNull();
+  });
+
+  it('forwards rewritten request URL, method, and headers via rewrite(target)', async () => {
+    const mw: MiddlewareDefinition = {
+      handler: (_req, mwCtx) => mwCtx.rewrite('/internal/endpoint?tag=promo'),
+    };
+    const ctx = createRequestContext({ currentScope: 'private' });
+    const downstream = vi.fn(async (rewritten?: Request) =>
+      Response.json({
+        url: rewritten?.url,
+        method: rewritten?.method,
+        header: rewritten?.headers.get('x-custom'),
+      }),
+    );
+
+    const res = await runMiddleware(
+      new Request('https://example.com/public', {
+        method: 'POST',
+        headers: { 'x-custom': 'abc' },
+        body: 'payload',
+      }),
+      mw,
+      ctx,
+      downstream,
+    );
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      url: 'https://example.com/internal/endpoint?tag=promo',
+      method: 'POST',
+      header: 'abc',
+    });
   });
 });

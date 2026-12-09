@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCspHeader,
   createCspHeader,
   generateClosingHtml,
   generateCspNonce,
@@ -90,5 +91,35 @@ describe('Early head generation and CSP nonce', () => {
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).not.toContain('<img src=x');
     expect(html).toContain('&quot;');
+  });
+
+  it('merges declarative CSP directives while preserving default script-src nonce', () => {
+    const header = buildCspHeader('n1', {
+      directives: {
+        imgSrc: ["'self'", 'https://ik.imagekit.io'],
+        connectSrc: ["'self'", 'https://*.supabase.co'],
+      },
+    });
+
+    expect(header).toContain("default-src 'self';");
+    expect(header).toContain("script-src 'self' 'nonce-n1' 'strict-dynamic';");
+    expect(header).toContain("style-src 'self' 'unsafe-inline';");
+    expect(header).toContain("img-src 'self' https://ik.imagekit.io;");
+    expect(header).toContain("connect-src 'self' https://*.supabase.co;");
+  });
+
+  it('renders sanitized htmlAttributes and bodyAttributes while stripping dangerous attributes', () => {
+    const html = generateEarlyHeadHtml({
+      nonce: 'n2',
+      lang: 'en',
+      htmlAttributes: { class: 'h-full', onclick: 'xss()', lang: 'fr' },
+      bodyAttributes: { class: 'bg-background', onerror: 'evil()' },
+    });
+
+    expect(html).toContain('<html lang="en" class="h-full">');
+    expect(html).toContain('<body class="bg-background">');
+    expect(html).not.toContain('onclick');
+    expect(html).not.toContain('onerror');
+    expect(html).not.toContain('lang="fr"');
   });
 });

@@ -1,4 +1,6 @@
-import type { HttpMethod, RouteManifest } from '../../types';
+import type { HttpMethod, PlatformAdapter, RouteManifest } from '../../types';
+import { flushContextInvalidations } from '../cache-invalidation';
+import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
   getRequestContext,
@@ -9,6 +11,8 @@ import {
 /** Options for dispatching an incoming Request to a matched API route handler. */
 export interface ApiHandlerOptions {
   manifest: RouteManifest;
+  memoryCache?: ServerMemoryCache;
+  platform?: PlatformAdapter;
   getCookies?: (req: Request) => Record<string, string>;
   getHeaders?: (req: Request) => Headers;
   getSessionUser?: (req: Request) => Promise<unknown> | unknown;
@@ -98,19 +102,15 @@ export async function handleApiRoute(
   }
 
   const existingCtx = getRequestContext();
-  const sessionUser =
-    existingCtx !== undefined
-      ? existingCtx.getSessionUser()
-      : options.getSessionUser
-        ? await options.getSessionUser(request)
-        : undefined;
   const ctx =
     existingCtx ??
     createRequestContext({
       currentScope: 'private',
       cookies: options.getCookies ? options.getCookies(request) : {},
       headers: options.getHeaders ? options.getHeaders(request) : request.headers,
-      sessionUser,
+      resolveSessionUser: options.getSessionUser
+        ? () => options.getSessionUser?.(request)
+        : undefined,
     });
 
   const rawResponse = existingCtx
@@ -124,6 +124,11 @@ export async function handleApiRoute(
           searchParams: url.searchParams,
         }),
       );
+
+  await flushContextInvalidations(ctx, options.memoryCache, {
+    clearAfterFlush: true,
+    platform: options.platform,
+  });
 
   const ctxHeaders = ctx.getResponseHeaders?.();
   const needsHeaderMerge = !existingCtx && hasContextResponseHeaders(ctxHeaders);

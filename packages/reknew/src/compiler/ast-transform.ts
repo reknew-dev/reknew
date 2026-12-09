@@ -265,8 +265,10 @@ function removeStatementRange(s: MagicString, code: string, start: number, end: 
   s.remove(start, removeEnd);
 }
 
+const IS_SERVER_FILE_RE = /\.server(?:\.[cm]?[jt]sx?)?$/i;
+
 interface DirectReknewBinding {
-  kind: 'loader' | 'action';
+  kind: 'loader' | 'action' | 'tag';
   localName: string;
   source: 'reknew' | 'reknew/server';
   start: number;
@@ -304,9 +306,18 @@ function collectReknewBindings(
             specifier.imported.type === 'Identifier'
               ? specifier.imported.name
               : specifier.imported.value;
-          if (importedName === 'serverLoader' || importedName === 'serverAction') {
+          if (
+            importedName === 'serverLoader' ||
+            importedName === 'serverAction' ||
+            importedName === 'createTag'
+          ) {
             directBindings.set(specifier.local.name, {
-              kind: importedName === 'serverLoader' ? 'loader' : 'action',
+              kind:
+                importedName === 'serverLoader'
+                  ? 'loader'
+                  : importedName === 'serverAction'
+                    ? 'action'
+                    : 'tag',
               localName: specifier.local.name,
               source,
               start: specifier.start,
@@ -451,7 +462,11 @@ function resolveReknewCall(
   directBindings: Map<string, DirectReknewBinding>,
   namespaceBindings: Map<string, NamespaceReknewBinding>,
   shadowed: Set<string>,
-): { kind: 'loader' | 'action'; source: 'reknew' | 'reknew/server'; isNamespace: boolean } | null {
+): {
+  kind: 'loader' | 'action' | 'tag';
+  source: 'reknew' | 'reknew/server';
+  isNamespace: boolean;
+} | null {
   if (!Array.isArray(callNode.arguments) || callNode.arguments.length === 0) {
     return null;
   }
@@ -477,9 +492,189 @@ function resolveReknewCall(
       if (callee.property.name === 'serverAction') {
         return { kind: 'action', source: ns.source, isNamespace: true };
       }
+      if (callee.property.name === 'createTag') {
+        return { kind: 'tag', source: ns.source, isNamespace: true };
+      }
     }
   }
   return null;
+}
+
+function isRpcOrTagExpr(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+  expr: any,
+  directBindings: Map<string, DirectReknewBinding>,
+  namespaceBindings: Map<string, NamespaceReknewBinding>,
+  rpcOrTagBindings: Set<string>,
+): boolean {
+  const unwrapped = unwrapTsExpression(expr);
+  if (!unwrapped) {
+    return false;
+  }
+  if (unwrapped.type === 'CallExpression') {
+    return resolveReknewCall(unwrapped, directBindings, namespaceBindings, new Set()) !== null;
+  }
+  if (unwrapped.type === 'Identifier') {
+    return rpcOrTagBindings.has(unwrapped.name);
+  }
+  return false;
+}
+
+function collectRpcOrTagBindings(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+  ast: any,
+  directBindings: Map<string, DirectReknewBinding>,
+  namespaceBindings: Map<string, NamespaceReknewBinding>,
+): Set<string> {
+  const rpcOrTagBindings = new Set<string>();
+  if (!Array.isArray(ast?.program?.body)) {
+    return rpcOrTagBindings;
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const stmt of ast.program.body) {
+      const varDecl =
+        stmt.type === 'VariableDeclaration'
+          ? stmt
+          : stmt.type === 'ExportNamedDeclaration' &&
+              stmt.declaration?.type === 'VariableDeclaration'
+            ? stmt.declaration
+            : null;
+      if (!varDecl) {
+        continue;
+      }
+      for (const declarator of varDecl.declarations) {
+        if (
+          declarator.id?.type === 'Identifier' &&
+          !rpcOrTagBindings.has(declarator.id.name) &&
+          isRpcOrTagExpr(declarator.init, directBindings, namespaceBindings, rpcOrTagBindings)
+        ) {
+          rpcOrTagBindings.add(declarator.id.name);
+          changed = true;
+        }
+      }
+    }
+  }
+  return rpcOrTagBindings;
+}
+
+function getNamedExportName(
+  // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
+  node: any,
+): string | null {
+  if (!node) {
+    return null;
+  }
+  if (node.type === 'Identifier') {
+    return node.name;
+  }
+  if (node.type === 'StringLiteral') {
+    return node.value;
+  }
+  return null;
+}
+
+/**
+ * Extracts export names from a server module that are allowed in client imports
+ * (type-only exports plus serverLoader, serverAction, and createTag bindings).
+ */
+export function getAllowedServerModuleExports(code: string, cleanId: string): Set<string> {
+  const allowed = new Set<string>();
+  const ast = parseModuleAst(code, cleanId);
+  const { directBindings, namespaceBindings } = collectReknewBindings(ast);
+  const rpcOrTagBindings = collectRpcOrTagBindings(ast, directBindings, namespaceBindings);
+
+  if (!Array.isArray(ast?.program?.body)) {
+    return allowed;
+  }
+
+  for (const stmt of ast.program.body) {
+    if (stmt.type === 'ExportNamedDeclaration') {
+      if (stmt.exportKind === 'type') {
+        if (stmt.declaration?.id?.type === 'Identifier') {
+          allowed.add(stmt.declaration.id.name);
+        } else if (Array.isArray(stmt.specifiers)) {
+          for (const spec of stmt.specifiers) {
+            const name = getNamedExportName(spec.exported);
+            if (name) {
+              allowed.add(name);
+            }
+          }
+        }
+        continue;
+      }
+      if (stmt.declaration) {
+        if (
+          stmt.declaration.type === 'TSTypeAliasDeclaration' ||
+          stmt.declaration.type === 'TSInterfaceDeclaration'
+        ) {
+          if (stmt.declaration.id?.type === 'Identifier') {
+            allowed.add(stmt.declaration.id.name);
+          }
+          continue;
+        }
+        if (stmt.declaration.type === 'VariableDeclaration') {
+          for (const declarator of stmt.declaration.declarations) {
+            if (
+              declarator.id?.type === 'Identifier' &&
+              (rpcOrTagBindings.has(declarator.id.name) ||
+                isRpcOrTagExpr(
+                  declarator.init,
+                  directBindings,
+                  namespaceBindings,
+                  rpcOrTagBindings,
+                ))
+            ) {
+              allowed.add(declarator.id.name);
+            }
+          }
+        }
+        continue;
+      }
+      if (Array.isArray(stmt.specifiers)) {
+        for (const spec of stmt.specifiers) {
+          const exportedName = getNamedExportName(spec.exported);
+          if (!exportedName) {
+            continue;
+          }
+          if (
+            spec.exportKind === 'type' ||
+            (!stmt.source &&
+              spec.local?.type === 'Identifier' &&
+              rpcOrTagBindings.has(spec.local.name))
+          ) {
+            allowed.add(exportedName);
+          }
+        }
+      }
+    } else if (stmt.type === 'ExportDefaultDeclaration') {
+      if (isRpcOrTagExpr(stmt.declaration, directBindings, namespaceBindings, rpcOrTagBindings)) {
+        allowed.add('default');
+      }
+    }
+  }
+
+  return allowed;
+}
+
+function removeDeclaratorListItems(
+  s: MagicString,
+  declarators: Array<{ start: number; end: number; removed: boolean }>,
+): void {
+  const firstKeptIdx = declarators.findIndex((d) => !d.removed);
+  const firstDecl = declarators[0];
+  const firstKept = firstKeptIdx >= 0 ? declarators[firstKeptIdx] : undefined;
+  if (firstKeptIdx > 0 && firstDecl && firstKept) {
+    s.remove(firstDecl.start, firstKept.start);
+  }
+  for (let i = firstKeptIdx + 1; i < declarators.length; i++) {
+    const prev = declarators[i - 1];
+    const curr = declarators[i];
+    if (curr?.removed && prev) {
+      s.remove(prev.end, curr.end);
+    }
+  }
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: Babel AST node inspection
@@ -699,7 +894,7 @@ export function transformServerCode(
     walkAstWithScope(ast.program, undefined, new Set<string>(), (node, parent, shadowed) => {
       if (node.type === 'CallExpression') {
         const match = resolveReknewCall(node, directBindings, namespaceBindings, shadowed);
-        if (match) {
+        if (match && (match.kind === 'loader' || match.kind === 'action')) {
           const isLoader = match.kind === 'loader';
           const varName = extractCallVarName(node, parent, isLoader ? 'loader' : 'action');
           const deterministicId = allocateDeterministicId(
@@ -893,9 +1088,137 @@ export function transformServerCode(
   });
 
   const excludedRanges = [...transformedRanges];
+  const removedExportRanges: Array<{ start: number; end: number }> = [];
   const removedDeclRanges: Array<{ start: number; end: number }> = [];
+  let hasStrippedServerExports = false;
 
-  if (hasTransformedLoader || hasTransformedAction) {
+  if (!isSsr && IS_SERVER_FILE_RE.test(cleanId)) {
+    const rpcOrTagBindings = collectRpcOrTagBindings(ast, directBindings, namespaceBindings);
+    for (const stmt of ast.program.body) {
+      if (
+        typeof stmt.start !== 'number' ||
+        typeof stmt.end !== 'number' ||
+        (stmt.type !== 'ExportNamedDeclaration' && stmt.type !== 'ExportDefaultDeclaration')
+      ) {
+        continue;
+      }
+      if (stmt.type === 'ExportDefaultDeclaration') {
+        if (
+          !isRpcOrTagExpr(stmt.declaration, directBindings, namespaceBindings, rpcOrTagBindings)
+        ) {
+          removeStatementRange(s, code, stmt.start, stmt.end);
+          excludedRanges.push({ start: stmt.start, end: stmt.end });
+          removedExportRanges.push({ start: stmt.start, end: stmt.end });
+          hasStrippedServerExports = true;
+        }
+        continue;
+      }
+      if (stmt.exportKind === 'type') {
+        continue;
+      }
+      if (stmt.declaration) {
+        if (
+          stmt.declaration.type === 'TSTypeAliasDeclaration' ||
+          stmt.declaration.type === 'TSInterfaceDeclaration'
+        ) {
+          continue;
+        }
+        if (stmt.declaration.type === 'VariableDeclaration') {
+          const tracked = (
+            stmt.declaration.declarations as Array<{
+              start: number;
+              end: number;
+              id?: { type: string; name?: string };
+              init?: unknown;
+            }>
+          ).map((declarator) => {
+            const isKept =
+              declarator.id?.type === 'Identifier' &&
+              typeof declarator.id.name === 'string' &&
+              (rpcOrTagBindings.has(declarator.id.name) ||
+                isRpcOrTagExpr(
+                  declarator.init,
+                  directBindings,
+                  namespaceBindings,
+                  rpcOrTagBindings,
+                ));
+            return {
+              start: declarator.start,
+              end: declarator.end,
+              removed: !isKept,
+            };
+          });
+          const keptCount = tracked.filter((d) => !d.removed).length;
+          if (keptCount === tracked.length) {
+            continue;
+          }
+          if (keptCount === 0) {
+            removeStatementRange(s, code, stmt.start, stmt.end);
+            excludedRanges.push({ start: stmt.start, end: stmt.end });
+            removedExportRanges.push({ start: stmt.start, end: stmt.end });
+            hasStrippedServerExports = true;
+          } else {
+            removeDeclaratorListItems(s, tracked);
+            for (const item of tracked) {
+              if (item.removed) {
+                excludedRanges.push({ start: item.start, end: item.end });
+                removedExportRanges.push({ start: item.start, end: item.end });
+              }
+            }
+            hasStrippedServerExports = true;
+          }
+          continue;
+        }
+        removeStatementRange(s, code, stmt.start, stmt.end);
+        excludedRanges.push({ start: stmt.start, end: stmt.end });
+        removedExportRanges.push({ start: stmt.start, end: stmt.end });
+        hasStrippedServerExports = true;
+        continue;
+      }
+      if (Array.isArray(stmt.specifiers)) {
+        const keptSpecs: Array<{ start: number; end: number }> = [];
+        const removedSpecs: Array<{ start: number; end: number }> = [];
+        for (const spec of stmt.specifiers) {
+          const isKept =
+            spec.exportKind === 'type' ||
+            (!stmt.source &&
+              spec.local?.type === 'Identifier' &&
+              rpcOrTagBindings.has(spec.local.name));
+          if (isKept) {
+            keptSpecs.push(spec);
+          } else {
+            removedSpecs.push(spec);
+          }
+        }
+        if (removedSpecs.length === 0) {
+          continue;
+        }
+        if (keptSpecs.length === 0) {
+          removeStatementRange(s, code, stmt.start, stmt.end);
+          excludedRanges.push({ start: stmt.start, end: stmt.end });
+          removedExportRanges.push({ start: stmt.start, end: stmt.end });
+          hasStrippedServerExports = true;
+        } else {
+          const firstSpec = stmt.specifiers[0];
+          const lastSpec = stmt.specifiers[stmt.specifiers.length - 1];
+          if (firstSpec && lastSpec) {
+            s.overwrite(
+              firstSpec.start,
+              lastSpec.end,
+              keptSpecs.map((sp) => code.slice(sp.start, sp.end)).join(', '),
+            );
+          }
+          for (const spec of removedSpecs) {
+            excludedRanges.push({ start: spec.start, end: spec.end });
+            removedExportRanges.push({ start: spec.start, end: spec.end });
+          }
+          hasStrippedServerExports = true;
+        }
+      }
+    }
+  }
+
+  if (hasTransformedLoader || hasTransformedAction || hasStrippedServerExports) {
     interface MultiDeclParent {
       start: number;
       end: number;
@@ -1050,19 +1373,7 @@ export function transformServerCode(
       if (remaining.length === 0) {
         removeStatementRange(s, code, parentStmt.start, parentStmt.end);
       } else {
-        const firstKeptIdx = parentStmt.declarators.findIndex((d) => !d.removed);
-        const firstDecl = parentStmt.declarators[0];
-        const firstKept = firstKeptIdx >= 0 ? parentStmt.declarators[firstKeptIdx] : undefined;
-        if (firstKeptIdx > 0 && firstDecl && firstKept) {
-          s.remove(firstDecl.start, firstKept.start);
-        }
-        for (let i = firstKeptIdx + 1; i < parentStmt.declarators.length; i++) {
-          const prev = parentStmt.declarators[i - 1];
-          const curr = parentStmt.declarators[i];
-          if (curr?.removed && prev) {
-            s.remove(prev.end, curr.end);
-          }
-        }
+        removeDeclaratorListItems(s, parentStmt.declarators);
       }
     }
   }
@@ -1070,7 +1381,10 @@ export function transformServerCode(
   let hasRemainingLoader = false;
   let hasRemainingAction = false;
   for (const rep of pendingReplacements) {
-    if (isInsideRanges(rep.start, rep.end, removedDeclRanges)) {
+    if (
+      isInsideRanges(rep.start, rep.end, removedDeclRanges) ||
+      isInsideRanges(rep.start, rep.end, removedExportRanges)
+    ) {
       continue;
     }
     s.overwrite(rep.start, rep.end, rep.replacement);
@@ -1088,7 +1402,7 @@ export function transformServerCode(
     }
   }
 
-  if (hasTransformedLoader || hasTransformedAction) {
+  if (hasTransformedLoader || hasTransformedAction || hasStrippedServerExports) {
     for (const importDecl of allImports) {
       if (importDecl.source === 'reknew' || importDecl.source === 'reknew/server') {
         continue;
@@ -1183,7 +1497,11 @@ export function transformServerCode(
   }
 
   for (const binding of directBindings.values()) {
-    if (binding.source === 'reknew' && outsideReferences.has(binding.localName)) {
+    if (
+      binding.kind !== 'tag' &&
+      binding.source === 'reknew' &&
+      outsideReferences.has(binding.localName)
+    ) {
       throw new Error(
         `[reknew] Client code in "${cleanId}" cannot reference "${binding.localName}" imported from "reknew" outside a direct call.`,
       );

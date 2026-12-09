@@ -1,6 +1,9 @@
 import { createReadStream, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
+import { createBrotliCompress, createGzip } from 'node:zlib';
+import { matchesIfNoneMatch } from '../etag';
+import { nodeRequestToWebRequest, sendWebResponse } from '../http-bridge';
 import { createLocalImageAssetLoader } from '../local-image-asset';
 import { createRequestHandler, type ReknewServerOptions } from './edge';
 
@@ -29,7 +32,45 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
 };
+
+const COMPRESSIBLE_EXTS = new Set([
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.html',
+  '.svg',
+  '.txt',
+  '.xml',
+  '.webmanifest',
+]);
+
+function resolveStaticCacheControl(decodedPath: string): string {
+  if (decodedPath.startsWith('/assets/')) {
+    return 'public, max-age=31536000, immutable';
+  }
+  if (decodedPath === '/sw.js') {
+    return 'no-cache, must-revalidate';
+  }
+  return 'public, max-age=3600';
+}
+
+function negotiateCompression(req: IncomingMessage): 'br' | 'gzip' | null {
+  const rawHeader = req.headers['accept-encoding'];
+  const headerValue = (
+    Array.isArray(rawHeader) ? rawHeader.join(',') : (rawHeader ?? '')
+  ).toLowerCase();
+  if (/\bbr\b/.test(headerValue)) {
+    return 'br';
+  }
+  if (/\bgzip\b/.test(headerValue)) {
+    return 'gzip';
+  }
+  return null;
+}
 
 function isUnderDir(baseDir: string, targetPath: string): boolean {
   const rel = relative(baseDir, targetPath);
@@ -37,171 +78,6 @@ function isUnderDir(baseDir: string, targetPath: string): boolean {
     return true;
   }
   return !rel.startsWith('..') && !isAbsolute(rel);
-}
-
-function normalizeUrlPath(rawUrl: string | undefined): string {
-  const value = rawUrl && rawUrl.length > 0 ? rawUrl : '/';
-  const normalized = value.replace(/^\/{2,}/, '/');
-  return normalized.startsWith('/') ? normalized : `/${normalized}`;
-}
-
-function firstForwardedValue(headerValue: string | string[] | undefined): string | undefined {
-  if (typeof headerValue === 'string') {
-    const first = headerValue.split(',')[0]?.trim();
-    return first && first.length > 0 ? first : undefined;
-  }
-  if (Array.isArray(headerValue) && headerValue.length > 0) {
-    const first = headerValue[0]?.split(',')[0]?.trim();
-    return first && first.length > 0 ? first : undefined;
-  }
-  return undefined;
-}
-
-function nodeRequestToWebRequest(req: IncomingMessage, trustProxy: boolean): Request {
-  const method = req.method ?? 'GET';
-  const rawForwardedProto = trustProxy
-    ? firstForwardedValue(req.headers['x-forwarded-proto'])?.toLowerCase()
-    : undefined;
-  const isTls = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
-  const proto =
-    rawForwardedProto === 'http' || rawForwardedProto === 'https'
-      ? rawForwardedProto
-      : isTls
-        ? 'https'
-        : 'http';
-  const forwardedHost = trustProxy
-    ? firstForwardedValue(req.headers['x-forwarded-host'])
-    : undefined;
-  const host = forwardedHost ?? req.headers.host ?? 'localhost';
-
-  const url = new URL(normalizeUrlPath(req.url), `${proto}://${host}`);
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (value === undefined) {
-      continue;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        headers.append(key, item);
-      }
-    } else {
-      headers.set(key, value);
-    }
-  }
-  if (forwardedHost) {
-    headers.set('host', forwardedHost);
-  }
-
-  if (method === 'GET' || method === 'HEAD') {
-    return new Request(url, { method, headers });
-  }
-
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      let settled = false;
-      req.on('data', (chunk: Buffer | string) => {
-        if (settled) return;
-        const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : new Uint8Array(chunk);
-        controller.enqueue(bytes);
-      });
-      req.on('end', () => {
-        if (settled) return;
-        settled = true;
-        controller.close();
-      });
-      req.on('aborted', () => {
-        if (settled) return;
-        settled = true;
-        controller.error(new Error('Request aborted'));
-      });
-      req.on('close', () => {
-        if (!settled && !req.complete) {
-          settled = true;
-          controller.error(new Error('Request closed prematurely'));
-        }
-      });
-      req.on('error', (err) => {
-        if (settled) return;
-        settled = true;
-        controller.error(err);
-      });
-    },
-    cancel() {
-      req.destroy();
-    },
-  });
-
-  const init: RequestInit & { duplex: 'half' } = {
-    method,
-    headers,
-    body,
-    duplex: 'half',
-  };
-  return new Request(url, init);
-}
-
-async function sendWebResponse(
-  res: ServerResponse,
-  webResponse: Response,
-  method: string,
-): Promise<void> {
-  res.statusCode = webResponse.status;
-
-  const setCookies =
-    typeof webResponse.headers.getSetCookie === 'function'
-      ? webResponse.headers.getSetCookie()
-      : [];
-
-  webResponse.headers.forEach((value, key) => {
-    if (key.toLowerCase() !== 'set-cookie') {
-      res.setHeader(key, value);
-    }
-  });
-
-  if (setCookies.length > 0) {
-    res.setHeader('set-cookie', setCookies);
-  }
-
-  if (!webResponse.body || method === 'HEAD') {
-    res.end();
-    return;
-  }
-
-  const reader = webResponse.body.getReader();
-  let closed = false;
-  const onClose = (): void => {
-    closed = true;
-    void reader.cancel().catch(() => {});
-  };
-  res.once('close', onClose);
-
-  try {
-    while (!closed) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value && value.byteLength > 0) {
-        const canContinue = res.write(value);
-        if (!canContinue && !closed) {
-          await new Promise<void>((resolveDrain) => {
-            const doneDrain = (): void => {
-              res.off('drain', doneDrain);
-              res.off('close', doneDrain);
-              resolveDrain();
-            };
-            res.once('drain', doneDrain);
-            res.once('close', doneDrain);
-          });
-        }
-      }
-    }
-  } finally {
-    res.off('close', onClose);
-    if (!res.writableEnded) {
-      res.end();
-    }
-  }
 }
 
 function tryServeStaticAsset(
@@ -265,12 +141,55 @@ function tryServeStaticAsset(
 
     const ext = extname(candidatePath).toLowerCase();
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
+    const weakEtag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+    const cacheControl = resolveStaticCacheControl(decodedPath);
+
+    res.setHeader('etag', weakEtag);
+    res.setHeader('cache-control', cacheControl);
+
+    const rawIfNoneMatch = req.headers['if-none-match'];
+    const ifNoneMatch = Array.isArray(rawIfNoneMatch) ? rawIfNoneMatch.join(', ') : rawIfNoneMatch;
+    if (matchesIfNoneMatch(ifNoneMatch, weakEtag)) {
+      res.statusCode = 304;
+      res.end();
+      return true;
+    }
+
     res.statusCode = 200;
     res.setHeader('content-type', contentType);
-    res.setHeader('content-length', String(stat.size));
-    if (decodedPath.startsWith('/assets/')) {
-      res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+
+    const isCompressible = stat.size >= 1024 && COMPRESSIBLE_EXTS.has(ext);
+    if (isCompressible) {
+      res.setHeader('vary', 'Accept-Encoding');
     }
+
+    const compression = method === 'GET' && isCompressible ? negotiateCompression(req) : null;
+
+    if (compression) {
+      res.setHeader('content-encoding', compression);
+
+      const stream = createReadStream(candidatePath);
+      const compressor = compression === 'br' ? createBrotliCompress() : createGzip();
+      const handleStreamError = () => {
+        if (!res.headersSent) {
+          res.statusCode = 500;
+        }
+        if (!res.writableEnded) {
+          res.end();
+        }
+      };
+
+      res.once('close', () => {
+        stream.destroy();
+        compressor.destroy();
+      });
+      stream.on('error', handleStreamError);
+      compressor.on('error', handleStreamError);
+      stream.pipe(compressor).pipe(res);
+      return true;
+    }
+
+    res.setHeader('content-length', String(stat.size));
 
     if (method === 'HEAD') {
       res.end();

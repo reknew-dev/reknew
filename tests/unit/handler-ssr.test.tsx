@@ -1265,7 +1265,255 @@ describe('handleSsr streaming SSR handler', () => {
       value: 'computed:prefix_42',
     });
   });
+
+  it('returns HTTP 500 with private no-store and skips static cache when component throws outside Suspense', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const errorCache = createServerMemoryCache();
+      const fatalManifest: RouteManifest = {
+        routes: [],
+        match: (pathname: string) => {
+          if (pathname === '/fatal-static') {
+            return {
+              id: 'fatal-static',
+              pattern: '/fatal-static',
+              params: {},
+              component: CrashOutsideSuspensePage,
+              error: RouteFatalErrorView,
+              loaders: [fatalPublicLoader],
+            };
+          }
+          if (pathname === '/fatal-dynamic') {
+            return {
+              id: 'fatal-dynamic',
+              pattern: '/fatal-dynamic',
+              params: {},
+              component: CrashOutsideSuspensePage,
+              error: RouteFatalErrorView,
+              loaders: [fatalPrivateLoader],
+            };
+          }
+          return null;
+        },
+      };
+
+      const staticCrashRes = await handleSsr(new Request('https://example.com/fatal-static'), {
+        manifest: fatalManifest,
+        serverMemoryCache: errorCache,
+      });
+      expect(staticCrashRes.status).toBe(500);
+      expect(staticCrashRes.headers.get('cache-control')).toContain('no-store');
+      const staticHtml = await staticCrashRes.text();
+      expect(staticHtml).toContain('Fatal crash');
+      expect(await errorCache.get('shell:/fatal-static')).toBeNull();
+
+      const dynamicCrashRes = await handleSsr(new Request('https://example.com/fatal-dynamic'), {
+        manifest: fatalManifest,
+        serverMemoryCache: errorCache,
+        shellCache: 'off',
+      });
+      expect(dynamicCrashRes.status).toBe(500);
+      expect(dynamicCrashRes.headers.get('cache-control')).toContain('no-store');
+      const dynamicHtml = await dynamicCrashRes.text();
+      expect(dynamicHtml).toContain('Fatal crash');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('renders notFoundHead on 404 responses and defaults to noindex meta when omitted', async () => {
+    const custom404Head = createHead(() => ({
+      title: 'Custom 404',
+    }));
+
+    const customHeadManifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+      notFoundHead: custom404Head,
+    };
+
+    const customRes = await handleSsr(new Request('https://example.com/missing-with-head'), {
+      manifest: customHeadManifest,
+    });
+    expect(customRes.status).toBe(404);
+    const customHtml = await customRes.text();
+    expect(customHtml).toContain('<title>Custom 404</title>');
+
+    const defaultHeadManifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+    };
+
+    const defaultRes = await handleSsr(new Request('https://example.com/missing-default-head'), {
+      manifest: defaultHeadManifest,
+    });
+    expect(defaultRes.status).toBe(404);
+    const defaultHtml = await defaultRes.text();
+    expect(defaultHtml).toContain('<meta name="robots" content="noindex"/>');
+  });
+
+  it('merges hierarchical layout-to-page heads[] metadata in SSR HTML head', async () => {
+    const layoutHead = createHead(() => ({
+      titleTemplate: '%s | Site',
+      links: [{ rel: 'manifest', href: '/manifest.json' }],
+    }));
+    const pageHead = createHead(() => ({
+      title: 'Article',
+      scripts: [{ type: 'application/ld+json', json: { '@type': 'Article' } }],
+    }));
+
+    const mergedManifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) => {
+        if (pathname === '/article-head') {
+          return {
+            id: 'article-head',
+            pattern: '/article-head',
+            params: {},
+            component: TestNeverRenderedPage,
+            head: pageHead,
+            heads: [layoutHead, pageHead],
+          };
+        }
+        return null;
+      },
+    };
+
+    const res = await handleSsr(new Request('https://example.com/article-head'), {
+      manifest: mergedManifest,
+      shellCache: 'off',
+    });
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('<title>Article | Site</title>');
+    expect(html).toContain('<link rel="manifest" href="/manifest.json"/>');
+    expect(html).toContain('<script type="application/ld+json">{"@type":"Article"}</script>');
+  });
+
+  it('wraps error.tsx in RouterRoot during HTTP 500 SSR error responses so Link renders', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) =>
+        pathname === '/boom-link'
+          ? {
+              id: 'boom-link',
+              pattern: '/boom-link',
+              params: {},
+              component: PageUsingCrashingLoader,
+              error: ErrorWithLink,
+              loaders: [crashingRouterRootLoader],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/boom-link'), {
+      manifest,
+      shellCache: 'off',
+    });
+    expect(res.status).toBe(500);
+    const html = await res.text();
+    expect(html).toContain('Route failure');
+    expect(html).toContain('<a href="/">Back Home</a>');
+  });
+
+  it('attaches request CSP nonce to scripts rendered in notFoundHead on 404 responses', async () => {
+    const notFoundScriptHead = createHead(() => ({
+      title: 'Missing',
+      scripts: [{ inline: 'window.__NF__=1;' }],
+    }));
+    const manifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+      notFoundHead: notFoundScriptHead,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/missing-nonce'), { manifest });
+    expect(res.status).toBe(404);
+    const cspHeader = res.headers.get('Content-Security-Policy') ?? '';
+    const nonceMatch = cspHeader.match(/'nonce-([^']+)'/);
+    expect(nonceMatch).not.toBeNull();
+    const nonce = nonceMatch?.[1] ?? '';
+    const html = await res.text();
+    expect(html).toContain(`<script nonce="${nonce}">window.__NF__=1;</script>`);
+  });
+
+  it('isolates SHELL route head resolution from private request context', async () => {
+    const unsafeShellHead = createHead(() => {
+      getRequestContext()?.getSessionUser();
+      return { title: 'Unsafe Shell Head' };
+    });
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) =>
+        pathname === '/shell-head-guard'
+          ? {
+              id: 'shell-head-guard',
+              pattern: '/shell-head-guard',
+              params: {},
+              component: MixedShellHeadPage,
+              loaders: [shellHeadPubLoader, shellHeadPrivLoader],
+              heads: [unsafeShellHead],
+            }
+          : null,
+    };
+
+    await expect(
+      handleSsr(new Request('https://example.com/shell-head-guard'), {
+        manifest,
+        serverMemoryCache: createServerMemoryCache(),
+        getSessionUser: () => ({ id: 'u1' }),
+      }),
+    ).rejects.toThrow(/Public loader cannot access private resource "session user"/);
+  });
 });
+
+const crashingRouterRootLoader = serverLoader(
+  async () => {
+    throw new Error('Route failure');
+  },
+  { id: 'crashingRouterRootLoader', scope: 'private' },
+);
+
+function ErrorWithLink({ error }: { error: unknown }) {
+  return (
+    <div>
+      <p>{error instanceof Error ? error.message : String(error)}</p>
+      <Link to="/">Back Home</Link>
+    </div>
+  );
+}
+
+function PageUsingCrashingLoader() {
+  crashingRouterRootLoader.read({});
+  return <div>Never</div>;
+}
+
+const shellHeadPubLoader = serverLoader(async () => ({ title: 'Public' }), {
+  id: 'shellHeadPubLoader',
+  scope: 'public',
+});
+
+const shellHeadPrivLoader = serverLoader(async () => ({ user: 'priv' }), {
+  id: 'shellHeadPrivLoader',
+  scope: 'private',
+});
+
+function MixedShellHeadPage() {
+  shellHeadPubLoader.read({});
+  return (
+    <Suspense fallback={<span>Loading</span>}>
+      <UnhoistedPrivateChild loader={shellHeadPrivLoader} />
+    </Suspense>
+  );
+}
+
+function UnhoistedPrivateChild({ loader }: { loader: ReturnType<typeof serverLoader> }) {
+  const data = loader.read({}) as { user: string };
+  return <span>{data.user}</span>;
+}
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
   return <div data-testid="root-layout">{children}</div>;
@@ -1395,4 +1643,24 @@ function RouteLayoutWithPostIdParam({
       {children}
     </section>
   );
+}
+
+const fatalPublicLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'fatalCrashPublicLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+const fatalPrivateLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'fatalCrashPrivateLoader',
+  scope: 'private',
+});
+
+function CrashOutsideSuspensePage(): React.ReactElement {
+  throw new Error('Fatal crash');
+}
+
+function RouteFatalErrorView({ error }: { error: unknown; reset: () => void }) {
+  const message = error instanceof Error ? error.message : String(error);
+  return <div data-testid="fatal-error">Recovered: {message}</div>;
 }

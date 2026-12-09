@@ -2,13 +2,20 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createEdgeHandler,
+  createTag,
   detectRuntimeMode,
   getRequestContext,
+  invalidate,
   resolveBootstrapAssets,
   serverAction,
   serverLoader,
 } from '../../packages/reknew/src/server/index';
-import type { MatchedApiRoute, RouteManifest } from '../../packages/reknew/src/types';
+import type {
+  MatchedApiRoute,
+  RouteManifest,
+  ServerCacheEntry,
+  ServerCacheStoreAdapter,
+} from '../../packages/reknew/src/types';
 
 const edgeApiMeHandlers = {
   GET: () => {
@@ -22,6 +29,30 @@ const edgeApiMeHandlers = {
 
 function EdgeMiddlewareSsrPage() {
   return React.createElement('h1', null, 'Protected Page');
+}
+
+const lazyStaticProbeLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'lazyStaticProbeLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+function LazyStaticPage() {
+  lazyStaticProbeLoader.read();
+  return React.createElement('h1', null, 'Static OK');
+}
+
+const lazyPrivateProbeLoader = serverLoader(
+  async () => {
+    const user = getRequestContext()?.getSessionUser<{ id: string }>();
+    return { userId: user?.id ?? 'anon' };
+  },
+  { id: 'lazyPrivateProbeLoader', scope: 'private' },
+);
+
+function LazyPrivatePage() {
+  const data = lazyPrivateProbeLoader.read();
+  return React.createElement('p', null, `User:${data.userId}`);
 }
 
 const mwPrivateLoader = serverLoader(
@@ -512,7 +543,7 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     const ssrRes = await handler.fetch(new Request('https://edge.example.com/protected-ok'));
     expect(ssrRes.status).toBe(200);
     expect(ssrRes.headers.get('X-Mw')).toBe('1');
-    expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(0);
   });
 
   it('auto-detects serverless vs stateful mode via detectRuntimeMode and honors REKNEW_MODE / REKNEW_SECRET env vars', async () => {
@@ -751,5 +782,353 @@ describe('Web Standards edge adapter and Vite manifest asset resolution', () => 
     expect(pubRes.status).toBe(200);
     const pubJson = (await pubRes.json()) as { data: { blocked: boolean } };
     expect(pubJson.data.blocked).toBe(true);
+  });
+
+  it('uses cache.storeAdapter in serverless mode inside createEdgeHandler', async () => {
+    const backedMap = new Map<string, ServerCacheEntry>();
+    const storeAdapter: ServerCacheStoreAdapter = {
+      get: vi.fn(async (key) => backedMap.get(key) ?? null),
+      set: vi.fn(async (key, entry) => {
+        backedMap.set(key, entry);
+      }),
+      delete: vi.fn(async (key) => {
+        backedMap.delete(key);
+      }),
+      invalidateTags: vi.fn(async () => {}),
+    };
+    let executions = 0;
+    const storeBackedLoader = serverLoader(
+      async () => {
+        executions += 1;
+        return { count: executions };
+      },
+      { id: 'edgeStoreBackedLoader', scope: 'public', serverStaleTime: 60_000 },
+    );
+
+    const handler = createEdgeHandler({
+      manifest: { routes: [], match: () => null },
+      loaders: { edgeStoreBackedLoader: storeBackedLoader },
+      mode: 'serverless',
+      cache: { storeAdapter },
+    });
+
+    const first = await handler.fetch(
+      new Request(
+        `https://edge.example.com/_reknew/loader/edgeStoreBackedLoader?args=${encodeURIComponent('{}')}`,
+      ),
+    );
+    expect(first.status).toBe(200);
+    await expect(first.json()).resolves.toMatchObject({ data: { count: 1 } });
+    expect(storeAdapter.set).toHaveBeenCalledTimes(1);
+
+    const second = await handler.fetch(
+      new Request(
+        `https://edge.example.com/_reknew/loader/edgeStoreBackedLoader?args=${encodeURIComponent('{}')}`,
+      ),
+    );
+    expect(second.status).toBe(200);
+    await expect(second.json()).resolves.toMatchObject({ data: { count: 1 } });
+    expect(storeAdapter.get).toHaveBeenCalled();
+    expect(executions).toBe(1);
+  });
+
+  it('skips getSessionUser when middleware only adds headers on a static route', async () => {
+    const getSessionUserSpy = vi.fn(() => ({ id: 'u-static' }));
+
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'static-with-mw',
+            pattern: '/static-with-mw',
+            component: LazyStaticPage,
+            loaders: [lazyStaticProbeLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/static-with-mw'
+            ? {
+                id: 'static-with-mw',
+                pattern: '/static-with-mw',
+                params: {},
+                component: LazyStaticPage,
+                loaders: [lazyStaticProbeLoader],
+              }
+            : null,
+        middleware: {
+          handler: async (_req, mwCtx) => {
+            mwCtx.setResponseHeader('X-Mw-Static', 'ok');
+            return await mwCtx.next();
+          },
+        },
+      },
+      loaders: { lazyStaticProbeLoader },
+      getSessionUser: getSessionUserSpy,
+    });
+
+    const firstRes = await handler.fetch(new Request('https://edge.example.com/static-with-mw'));
+    expect(firstRes.status).toBe(200);
+    expect(firstRes.headers.get('X-Mw-Static')).toBe('ok');
+
+    const secondRes = await handler.fetch(new Request('https://edge.example.com/static-with-mw'));
+    expect(secondRes.status).toBe(200);
+    expect(secondRes.headers.get('X-Mw-Static')).toBe('ok');
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('invokes getSessionUser at most once when middleware calls resolveSessionUser before a private SSR loader', async () => {
+    const getSessionUserSpy = vi.fn(async () => ({ id: 'u99' }));
+
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'private-with-mw',
+            pattern: '/private-with-mw',
+            component: LazyPrivatePage,
+            loaders: [lazyPrivateProbeLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/private-with-mw'
+            ? {
+                id: 'private-with-mw',
+                pattern: '/private-with-mw',
+                params: {},
+                component: LazyPrivatePage,
+                loaders: [lazyPrivateProbeLoader],
+              }
+            : null,
+        middleware: {
+          handler: async (_req, mwCtx) => {
+            const user = await mwCtx.resolveSessionUser<{ id: string }>();
+            if (user?.id) {
+              mwCtx.setResponseHeader('X-Mw-User', user.id);
+            }
+            return await mwCtx.next();
+          },
+        },
+      },
+      loaders: { lazyPrivateProbeLoader },
+      getSessionUser: getSessionUserSpy,
+      secrets: ['lazy-mw-secret'],
+    });
+
+    const res = await handler.fetch(new Request('https://edge.example.com/private-with-mw'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('X-Mw-User')).toBe('u99');
+    expect(await res.text()).toContain('User:u99');
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+const articlesTag = createTag(() => 'articles');
+
+const platformArticlesLoader = serverLoader(async () => ({ items: ['a1', 'a2'] }), {
+  id: 'platformArticlesLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+  cacheTag: () => [articlesTag()],
+});
+
+const platformInvalidateAction = serverAction(
+  async () => {
+    invalidate('articles');
+    return { ok: true };
+  },
+  { id: 'platformInvalidateAction' },
+);
+
+const platformApiHandlers = {
+  POST: () => {
+    invalidate('articles');
+    return Response.json({ purged: true });
+  },
+};
+
+function PlatformArticlesPage() {
+  const data = platformArticlesLoader.read();
+  return React.createElement('p', null, `Count:${data.items.length}`);
+}
+
+describe('PlatformAdapter integration in createEdgeHandler', () => {
+  it('propagates platform.cacheStore and platform.formatCdnHeaders to STATIC SSR and public loader responses', async () => {
+    const storeBacking = new Map<string, ServerCacheEntry>();
+    const cacheSetSpy = vi.fn(async (key: string, entry: ServerCacheEntry) => {
+      storeBacking.set(key, entry);
+    });
+    const cacheStore: ServerCacheStoreAdapter = {
+      get: async (key) => storeBacking.get(key) ?? null,
+      set: cacheSetSpy,
+      delete: async (key) => {
+        storeBacking.delete(key);
+      },
+      deleteByPrefix: async () => {},
+      invalidateTags: async () => {},
+    };
+    const formatCdnHeadersSpy = vi.fn(
+      ({ tags }: { sMaxAgeSeconds: number; swrSeconds?: number; tags: string[] }) => ({
+        'X-Test-Tag': tags.join(','),
+      }),
+    );
+
+    const handler = createEdgeHandler({
+      mode: 'serverless',
+      secrets: ['platform-secret'],
+      platform: {
+        name: 'test-platform',
+        cacheStore,
+        formatCdnHeaders: formatCdnHeadersSpy,
+      },
+      manifest: {
+        routes: [
+          {
+            id: 'platform-articles',
+            pattern: '/articles',
+            component: PlatformArticlesPage,
+            loaders: [platformArticlesLoader],
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/articles'
+            ? {
+                id: 'platform-articles',
+                pattern: '/articles',
+                params: {},
+                component: PlatformArticlesPage,
+                loaders: [platformArticlesLoader],
+              }
+            : null,
+      },
+      loaders: { platformArticlesLoader },
+    });
+
+    const ssrRes = await handler.fetch(new Request('https://edge.example.com/articles'));
+    expect(ssrRes.status).toBe(200);
+    expect(ssrRes.headers.get('X-Test-Tag')).toBe('articles');
+    expect(cacheSetSpy).toHaveBeenCalled();
+
+    const loaderRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/loader/platformArticlesLoader', {
+        headers: {
+          'X-Reknew-Request': '1',
+          Origin: 'https://edge.example.com',
+        },
+      }),
+    );
+    expect(loaderRes.status).toBe(200);
+    expect(loaderRes.headers.get('X-Test-Tag')).toBe('articles');
+  });
+
+  it('invokes both cacheStore.invalidateTags and platform.purgeCdnTags on API and serverAction invalidation', async () => {
+    const invalidateTagsSpy = vi.fn(async () => {});
+    const purgeCdnTagsSpy = vi.fn(async () => {});
+    const cacheStore: ServerCacheStoreAdapter = {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+      deleteByPrefix: async () => {},
+      invalidateTags: invalidateTagsSpy,
+    };
+
+    const handler = createEdgeHandler({
+      mode: 'serverless',
+      secrets: ['platform-secret'],
+      platform: {
+        name: 'test-platform',
+        cacheStore,
+        purgeCdnTags: purgeCdnTagsSpy,
+      },
+      manifest: {
+        routes: [],
+        apiRoutes: [
+          {
+            id: 'api-purge',
+            pattern: '/api/purge',
+            handlers: platformApiHandlers,
+          },
+        ],
+        match: () => null,
+        matchApi: (pathname: string) =>
+          pathname === '/api/purge'
+            ? {
+                id: 'api-purge',
+                pattern: '/api/purge',
+                params: {},
+                handlers: platformApiHandlers,
+              }
+            : null,
+      },
+      actions: { platformInvalidateAction },
+    });
+
+    const apiRes = await handler.fetch(
+      new Request('https://edge.example.com/api/purge', {
+        method: 'POST',
+        headers: { Origin: 'https://edge.example.com' },
+      }),
+    );
+    expect(apiRes.status).toBe(200);
+    expect(invalidateTagsSpy).toHaveBeenCalledWith(['articles']);
+    expect(purgeCdnTagsSpy).toHaveBeenCalledWith(['articles']);
+
+    invalidateTagsSpy.mockClear();
+    purgeCdnTagsSpy.mockClear();
+
+    const actionRes = await handler.fetch(
+      new Request('https://edge.example.com/_reknew/action/platformInvalidateAction', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Reknew-Request': '1',
+          Origin: 'https://edge.example.com',
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(actionRes.status).toBe(200);
+    expect(invalidateTagsSpy).toHaveBeenCalledWith(['articles']);
+    expect(purgeCdnTagsSpy).toHaveBeenCalledWith(['articles']);
+  });
+});
+
+function SpecialArticlesPage({ searchParams }: { searchParams?: URLSearchParams }) {
+  return React.createElement('p', null, `Special:${searchParams?.get('src') ?? 'none'}`);
+}
+
+describe('Middleware rewrite support in createEdgeHandler', () => {
+  it('internally rewrites /promo to /articles/special?src=promo and renders with HTTP 200', async () => {
+    const handler = createEdgeHandler({
+      manifest: {
+        routes: [
+          {
+            id: 'articles-special',
+            pattern: '/articles/special',
+            component: SpecialArticlesPage,
+          },
+        ],
+        match: (pathname: string) =>
+          pathname === '/articles/special'
+            ? {
+                id: 'articles-special',
+                pattern: '/articles/special',
+                params: {},
+                component: SpecialArticlesPage,
+              }
+            : null,
+        middleware: {
+          handler: async (req, mwCtx) => {
+            if (new URL(req.url).pathname === '/promo') {
+              return mwCtx.rewrite('/articles/special?src=promo');
+            }
+            return mwCtx.next();
+          },
+        },
+      },
+    });
+
+    const res = await handler.fetch(new Request('https://edge.example.com/promo'));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('Special:promo');
   });
 });

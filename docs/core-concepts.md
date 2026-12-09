@@ -37,6 +37,7 @@ export const articleLoader = serverLoader(
 - **`schema`**: Runtime validator (compatible with Zod and custom `{ parse(data): TOutput }` schemas, including separate input/output types for `.default()`).
 - **`cacheTag`**: Returns typed `CacheTag[]` created via `createTag(...)` for surgical server and client invalidation.
 - **`serverStaleTime`**: Server memory and CDN `s-maxage` TTL in milliseconds (`public` loaders only, default `300_000`).
+- **`serverSwrTime`**: Optional CDN `stale-while-revalidate` window in milliseconds for this `public` loader (`STATIC` routes default to `ssr.staleWhileRevalidateMs`, `60_000`ms).
 - **`staleTime`**: Client `DataCache` freshness duration in milliseconds using `performance.now()` (default `0`).
 - **`gcTime`**: Time in milliseconds to retain inactive entries after all subscribers unmount (default `300_000`).
 - **`revalidateOnFocus`**: Revalidates stale active loaders when the browser tab becomes visible (default `true`, 300ms debounce).
@@ -138,6 +139,6 @@ Return or throw `redirect(location, status)` or `notFound()` from any loader or 
 
 ## 5. `<Link>`, `<Image>`, and `createHead`
 
-- **`<Link to="..." prefetch="public | all | intent | none">`**: Default `'public'` prefetches route `.js` chunks and `public` loaders on viewport intersection (shared `IntersectionObserver`, max concurrency 2, respects `navigator.connection.saveData`), and prefetches `private` loaders and `preloadImages` on hover/touch.
+- **`<Link to="..." prefetch="public | all | intent | none">`**: Default `'public'` prefetches route `.js` chunks and `public` loaders on viewport intersection (shared `IntersectionObserver`, max concurrency 2, respects `navigator.connection.saveData`), and prefetches `private` loaders and `preloadImages` on hover/touch. Router navigation automatically persists and restores scroll positions across `popstate` transitions via `sessionStorage`, and `useBlocker(shouldBlock)` guards unsaved forms with `proceed()`, `reset()`, and `beforeunload` protection.
 - **`<Image>`**: Generates `1x, 2x` descriptors when `sizes` is omitted and responsive `w` descriptors when `sizes` is provided. `priority` calls React 19's `preload()` for `<head>` hoisting. Supports `/_reknew/image` built-in optimization or any custom `loader`.
-- **`createHead`**: Declarative `<title>`, `<meta>`, `<link>`, and `preloadImages` synchronized across both SSR and CSR navigation.
+- **`createHead`**: Declarative `<title>`, `titleTemplate` (default + `%s` pattern), `<meta>`, `<link>`, JSON-LD (`scripts: [{ type: 'application/ld+json', json: ... }]`), CSP nonce inline/external `scripts`, and `preloadImages`. Layouts and pages merge hierarchically (`layout` → nested `layout` → `page`), and `not-found.tsx` can also export `head` for custom 404 metadata.

@@ -42,7 +42,7 @@ Your scaffolded `package.json` includes three commands:
 | Command | Description |
 | :--- | :--- |
 | `reknew dev` | Starts the Vite development server with SSR, RPC, API routes, middleware, and terminal telemetry. Supports `--port` and `--host`. |
-| `reknew build` | Builds the client bundle (`dist/client` + `.vite/manifest.json`) and production SSR server bundle (`dist/server/entry.js`). |
+| `reknew build` | Builds the client bundle (`dist/client` + `.vite/manifest.json`) and production SSR server bundle (`dist/server/entry.js`). Supports `--adapter vercel` and auto-detects `VERCEL=1`. |
 | `reknew start` | Starts the Node.js 20+ production server serving static assets, SSR, RPC, API routes, and middleware. Reads `PORT` and `HOST` environment variables. |
 
 ## Configuration
@@ -60,7 +60,7 @@ export default defineConfig({
 
 Set `REKNEW_SECRET` in production for HMAC-signed `userScope` derivation and revision tokens (`rev`). Runtime deployment mode (`stateful` vs `serverless`) is detected automatically and can be overridden with `REKNEW_MODE`.
 
-For authentication, prefer populating the session in `app/middleware.ts` via `setSessionUser(user)`. When you need custom runtime objects such as an external Redis/KV `storeAdapter` or `server.trustProxy` / `server.getSessionUser` hooks for `reknew start`, create an optional `reknew.config.ts` at the project root.
+For authentication, prefer populating the session in `app/middleware.ts` via `setSessionUser(user)` or deferring resolution on demand via `await resolveSessionUser()`. When you need custom runtime objects such as a `PlatformAdapter`, an external Redis/KV `storeAdapter` via `createKvCacheAdapter`, `security.csp` / `ssr.document` shell customization, or `server.trustProxy` / `server.getSessionUser` hooks for `reknew start`, create an optional `reknew.config.ts` at the project root.
 
 ---
 
@@ -103,6 +103,7 @@ export const articleLoader = serverLoader(
 - **`schema`**: Runtime validator (compatible with Zod and custom `{ parse(data): TOutput }` schemas, including separate input/output types for `.default()`).
 - **`cacheTag`**: Returns typed `CacheTag[]` created via `createTag(...)` for surgical server and client invalidation.
 - **`serverStaleTime`**: Server memory and CDN `s-maxage` TTL in milliseconds (`public` loaders only, default `300_000`).
+- **`serverSwrTime`**: Optional CDN `stale-while-revalidate` window in milliseconds for this `public` loader (`STATIC` routes default to `ssr.staleWhileRevalidateMs`, `60_000`ms).
 - **`staleTime`**: Client `DataCache` freshness duration in milliseconds using `performance.now()` (default `0`).
 - **`gcTime`**: Time in milliseconds to retain inactive entries after all subscribers unmount (default `300_000`).
 - **`revalidateOnFocus`**: Revalidates stale active loaders when the browser tab becomes visible (default `true`, 300ms debounce).
@@ -204,9 +205,9 @@ Return or throw `redirect(location, status)` or `notFound()` from any loader or 
 
 ## 5. `<Link>`, `<Image>`, and `createHead`
 
-- **`<Link to="..." prefetch="public | all | intent | none">`**: Default `'public'` prefetches route `.js` chunks and `public` loaders on viewport intersection (shared `IntersectionObserver`, max concurrency 2, respects `navigator.connection.saveData`), and prefetches `private` loaders and `preloadImages` on hover/touch.
+- **`<Link to="..." prefetch="public | all | intent | none">`**: Default `'public'` prefetches route `.js` chunks and `public` loaders on viewport intersection (shared `IntersectionObserver`, max concurrency 2, respects `navigator.connection.saveData`), and prefetches `private` loaders and `preloadImages` on hover/touch. Router navigation automatically persists and restores scroll positions across `popstate` transitions via `sessionStorage`, and `useBlocker(shouldBlock)` guards unsaved forms with `proceed()`, `reset()`, and `beforeunload` protection.
 - **`<Image>`**: Generates `1x, 2x` descriptors when `sizes` is omitted and responsive `w` descriptors when `sizes` is provided. `priority` calls React 19's `preload()` for `<head>` hoisting. Supports `/_reknew/image` built-in optimization or any custom `loader`.
-- **`createHead`**: Declarative `<title>`, `<meta>`, `<link>`, and `preloadImages` synchronized across both SSR and CSR navigation.
+- **`createHead`**: Declarative `<title>`, `titleTemplate` (default + `%s` pattern), `<meta>`, `<link>`, JSON-LD (`scripts: [{ type: 'application/ld+json', json: ... }]`), CSP nonce inline/external `scripts`, and `preloadImages`. Layouts and pages merge hierarchically (`layout` → nested `layout` → `page`), and `not-found.tsx` can also export `head` for custom 404 metadata.
 
 ---
 
@@ -303,6 +304,33 @@ export async function DELETE(_request: Request, { params }: ApiRouteContext) {
 - `OPTIONS` automatically returns `204 No Content` with the `Allow` header.
 - Unsupported methods return `405 Method Not Allowed` with the `Allow` header.
 - Defining both `page.tsx` and `route.ts` at the same URL path produces a compile-time error.
+- Calling `invalidate(tag)` inside API route handlers (`app/**/route.ts`) or `app/middleware.ts` automatically flushes both server cache tags/keys and `PlatformAdapter.purgeCdnTags` after execution.
+- Session lookups are evaluated lazily on API routes: unauthenticated endpoints like `GET /api/health` incur zero `getSessionUser` overhead, while authenticated handlers can resolve sessions on demand via `await getRequestContext()?.resolveSessionUserAsync?.()` (or read a value already populated by `app/middleware.ts` via `getSessionUser()`).
+
+---
+
+## Navigation Guards (`useBlocker`) & Scroll Restoration
+
+`RouterRoot` configures `window.history.scrollRestoration = 'manual'` while mounted, automatically persists per-history-entry scroll coordinates in `sessionStorage`, and restores them across `popstate` back/forward transitions. To guard unsaved changes across `<Link>`, `navigate()`, browser back/forward (`popstate`), and `beforeunload` tab closes (while preserving `{ replace }` options when proceeding), use `useBlocker`:
+
+```tsx
+import { useBlocker } from 'reknew';
+
+export function EditorForm({ isDirty }: { isDirty: boolean }) {
+  const blocker = useBlocker(isDirty);
+
+  if (blocker.state === 'blocked') {
+    return (
+      <div>
+        <p>Discard unsaved changes to navigate to {blocker.nextLocation}?</p>
+        <button type="button" onClick={blocker.proceed}>Leave</button>
+        <button type="button" onClick={blocker.reset}>Stay</button>
+      </div>
+    );
+  }
+  return null;
+}
+```
 
 ---
 
@@ -320,14 +348,21 @@ export const config = {
 
 export default async function middleware(
   request: Request,
-  { next, setSessionUser, set, requestId }: MiddlewareContext,
+  { next, rewrite, resolveSessionUser, setSessionUser, set, requestId }: MiddlewareContext,
 ) {
-  const user = await verifySessionCookie(request);
-  if (!user && new URL(request.url).pathname.startsWith('/dashboard')) {
-    return Response.redirect(new URL('/login', request.url), 302);
+  const pathname = new URL(request.url).pathname;
+  if (pathname === '/promo') {
+    return rewrite('/articles/special?src=promo');
   }
 
-  setSessionUser(user);
+  if (pathname.startsWith('/dashboard')) {
+    const user = await resolveSessionUser();
+    if (!user) {
+      return Response.redirect(new URL('/login', request.url), 302);
+    }
+    setSessionUser(user);
+  }
+
   set('startedAt', Date.now());
 
   const response = await next();
@@ -341,7 +376,7 @@ export default async function middleware(
 }
 ```
 
-Routes excluded from `config.matcher` bypass middleware completely, preserving zero-overhead `STATIC` cache hits.
+Routes excluded from `config.matcher` bypass middleware completely, preserving zero-overhead `STATIC` cache hits. Use `resolveSessionUser()` instead of resolving sessions eagerly so routes that do not read authentication never trigger unnecessary database or session lookups, and use `rewrite(target)` to dispatch internally without sending a `302` redirect.
 
 ---
 
@@ -353,7 +388,7 @@ Routes excluded from `config.matcher` bypass middleware completely, preserving z
 
 | Mode | Condition | Behavior |
 | :--- | :--- | :--- |
-| **`STATIC`** | All loaders are `scope: 'public'` (or route has no loaders) | Caches full HTML under `shell:<path>` with per-request CSP nonce substitution, `ETag`, `Cache-Control: public, max-age=0, s-maxage=...`, and `Cache-Tag`. |
+| **`STATIC`** | All loaders are `scope: 'public'` (or route has no loaders) | Caches full HTML under `shell:<path>` with per-request CSP nonce substitution, `ETag`, `Cache-Control: public, max-age=0, s-maxage=..., stale-while-revalidate=...` (configurable via `ssr.staleWhileRevalidateMs` / `serverSwrTime`), and `Cache-Tag` (plus `PlatformAdapter.formatCdnHeaders`). |
 | **`SHELL`** | Route combines `scope: 'public'` loaders and `<Suspense>`-wrapped `scope: 'private'` loaders | Serves the cached public HTML shell immediately (`X-Reknew-Shell: 1`) and streams per-user private data via `window.__REKNEW_PUSH__` in the same HTTP response. |
 | **`DYNAMIC`** | Pure `scope: 'private'` route (or `shellCache: 'off'` / route-boundary suspension fallback) | Streams fresh personalized HTML per request with `Cache-Control: private, no-store, no-cache, no-transform`. |
 
@@ -382,11 +417,11 @@ Subsequent `public` loader requests matching those tags attach `&rev=<token>` to
 
 ## 4. Security Boundaries
 
-- **Compile-Time Client Boundary Guard:** Importing `*.server.*`, Node.js built-ins (`node:fs`, `node:crypto`, etc.), `reknew/server`, `reknew/vite`, `virtual:reknew/server-manifest`, or packages listed in `security.serverOnlyPackages` into client code fails the build immediately.
+- **Compile-Time Client Boundary Guard & `.server.*` Non-RPC Stripping:** Importing `*.server.*` (unless only consuming `serverLoader`/`serverAction` RPC exports), non-RPC exports from mixed `*.server.*` files, Node.js built-ins (`node:fs`, `node:crypto`, etc.), `reknew/server`, `reknew/vite`, `virtual:reknew/server-manifest`, or packages listed in `security.serverOnlyPackages` into client code fails the build immediately. All non-RPC exports in `*.server.*` files are automatically stripped from client bundles.
 - **Runtime `PublicLoaderSecurityError`:** Inside a `scope: 'public'` loader, calling `ctx.getCookies()`, `ctx.getHeaders()`, `ctx.getSessionUser()`, `ctx.setCookie()`, `ctx.setResponseHeader()`, calling a `scope: 'private'` loader, or sending sensitive credentials (`Authorization`, `Cookie`, `X-Api-Key`, etc.) via `ctx.fetch()` throws `PublicLoaderSecurityError` to prevent private data leakage into shared caches.
-- **Per-Request CSP Nonces & XSS Escaping:** Every SSR response generates a cryptographic 16-byte nonce applied to `Content-Security-Policy` and all inline `<script>` tags. All serialized JSON passes through `safeJsonSerialize` to escape `<`, `>`, `&`, `\u2028`, and `\u2029`.
+- **Per-Request CSP Nonces, Declarative `security.csp`, `ssr.document` & XSS Escaping:** Every SSR response generates a cryptographic 16-byte nonce applied to `Content-Security-Policy` and all inline `<script>` tags. Customize CSP directives declaratively via `security.csp` (`buildCspHeader`, preserving default nonces while adding `imgSrc`, `connectSrc`, etc.) and sanitize `<html>` / `<body>` attributes via `ssr.document`. Route-boundary render errors automatically return HTTP `500` with `Cache-Control: no-store` and skip static shell caching. All serialized JSON passes through `safeJsonSerialize` to escape `<`, `>`, `&`, `\u2028`, and `\u2029`.
 - **Multi-Tab Auth Isolation (`userScope`):** When `userScope` changes (e.g., login or logout), all `private` entries are purged immediately and synchronized across open tabs via `BroadcastChannel('__reknew_auth__')` (with `localStorage` fallback).
-- **CSRF, Body Limits & Version Skew:** All `POST` RPC endpoints verify `Origin`/`Host` and `X-Reknew-Request: 1`, enforce incremental streaming body byte limits (`64KB` for `private-batch`, configurable `maxBodyBytes` default `1MB` for actions), and return `X-Reload-Required: true` on `buildId` mismatch so the next navigation performs a clean hard reload.
+- **CSRF, Body Limits, Query Guards & Version Skew:** All `POST` RPC endpoints verify `Origin`/`Host` and `X-Reknew-Request: 1`, enforce incremental streaming body byte limits (`64KB` for `private-batch`, configurable `maxBodyBytes` default `1MB` for actions) and `public` loader `?args=` limits (`security.maxPublicLoaderArgsLength`, default `1024` bytes returning `414`), and return `X-Reload-Required: true` on `buildId` mismatch so the next navigation performs a clean hard reload.
 
 ---
 
@@ -461,9 +496,83 @@ createServer((req, res) => {
 }).listen(3000);
 ```
 
+### Static Asset Caching & Compression (`createNodeHandler`)
+
+`createNodeHandler` serves `clientDistDir` automatically with:
+- Weak `ETag` (`W/"<size>-<mtime>"`) negotiation returning `304 Not Modified` on `If-None-Match`.
+- Immutable caching for `/assets/*` (`public, max-age=31536000, immutable`), PWA-safe `no-cache, must-revalidate` for `/sw.js`, and `.webmanifest` / `.xml` MIME support.
+- Streaming Brotli (`br`) and Gzip (`gzip`) compression on compressible assets `>= 1024` bytes.
+
 ---
 
-## 2. Edge Runtimes (Cloudflare Workers, Bun, Deno)
+## 2. Vercel Zero-Config Deployment (Build Output API v3)
+
+`reknew build` automatically emits a Vercel Build Output API v3 bundle (`.vercel/output`) when `VERCEL=1` is set in the environment or when `--adapter vercel` is passed:
+
+```sh
+reknew build --adapter vercel
+```
+
+This generates:
+- `.vercel/output/static/`: Client assets (excluding `.vite` metadata).
+- `.vercel/output/functions/__reknew.func/`: Serverless Node.js handler (`index.mjs` with `createVercelPlatformAdapter()` enabled by default, `@vercel/nft`-traced `node_modules`, and `.vc-config.json` with `supportsResponseStreaming: true`).
+- `.vercel/output/config.json`: Build Output v3 routes for `/assets/*`, `/sw.js`, filesystem assets, and catch-all SSR fallback.
+
+Customize function options in `reknew.config.ts`:
+
+```ts
+import type { ReknewConfig } from 'reknew/types';
+
+export default {
+  mode: 'serverless',
+  vercel: {
+    runtime: 'nodejs22.x',
+    regions: ['iad1'],
+    maxDuration: 30,
+    memory: 1024,
+    nativeCache: true,
+  },
+  security: { secrets: [process.env.REKNEW_SECRET!] },
+} satisfies ReknewConfig;
+```
+
+For `nativeCache: true` (default) on Vercel, install optional `@vercel/functions` so `createVercelPlatformAdapter()` connects `Vercel Runtime Cache`, `Vercel-CDN-Cache-Control`, `Vercel-Cache-Tag`, `invalidateByTag`, and `waitUntil` automatically.
+
+### Built-in Vercel Git Integration (Zero CI YAML)
+
+For most teams, you do not need any custom GitHub Actions workflow:
+
+1. Connect your Git repository in Vercel, select **Framework Preset: Other**, and leave **Output Directory** empty (Vercel automatically reads `.vercel/output` when present).
+2. Add `.vercel` to your `.gitignore`.
+3. Push to Git: Vercel automatically sets `VERCEL=1`, runs `reknew build`, emits `.vercel/output` (v3), and deploys Preview and Production branches with zero CI YAML.
+
+> **Note on static images:** Because `.vercel/output/static` is served directly by Vercel's Edge CDN outside the serverless `__reknew.func` filesystem bundle, configure an external image CDN via `configureImages({ loader })` in shared code or reference static images directly from `public/` rather than relying on local `/_reknew/image` disk lookups.
+
+### Vercel CI/CD Example (`.github/workflows/deploy-vercel.yml`)
+
+```yaml
+name: Deploy to Vercel
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm reknew build --adapter vercel
+      - run: npx vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
+```
+
+---
+
+## 3. Edge Runtimes & `PlatformAdapter` (Cloudflare Workers, Bun, Deno)
 
 Use `createEdgeHandler` from `reknew/server` (pure Web Standards `fetch(request)` export):
 
@@ -486,33 +595,38 @@ export default createEdgeHandler({
 
 ---
 
-## 3. External Shared Cache (`ServerCacheStoreAdapter`)
+## 4. Distributed KV & Platform Caching (`createKvCacheAdapter` / `ServerCacheStoreAdapter`)
 
-In multi-instance or serverless deployments, plug in Redis, Upstash, or Cloudflare KV by implementing `ServerCacheStoreAdapter` in `reknew.config.ts`:
+In multi-instance or serverless deployments, connect Redis, Upstash, or Cloudflare KV in O(1) without scanning keys using `createKvCacheAdapter` from `reknew/server` (or pass a custom `ServerCacheStoreAdapter` / `PlatformAdapter`):
 
 ```ts
-import type { ReknewConfig, ServerCacheStoreAdapter } from 'reknew/types';
+import { createKvCacheAdapter } from 'reknew/server';
+import type { KvCacheBackend, ReknewConfig } from 'reknew/types';
 
-const redisAdapter: ServerCacheStoreAdapter = {
-  async get(key) {
-    return null;
-  },
-  async set(key, entry) {},
-  async delete(key) {},
-  async deleteByPrefix(prefix) {},
-  async invalidateTags(tags) {},
+const redisBackend: KvCacheBackend = {
+  get: async (key) => null,
+  set: async (key, value, ttlSeconds) => {},
+  del: async (key) => {},
+  incr: async (key) => 1,
+  mget: async (keys) => keys.map(() => null),
 };
 
 export default {
   mode: 'serverless',
-  cache: { storeAdapter: redisAdapter },
+  cache: {
+    storeAdapter: createKvCacheAdapter(redisBackend, { keyPrefix: 'myapp:' }),
+  },
   security: { secrets: [process.env.REKNEW_SECRET!] },
 } satisfies ReknewConfig;
 ```
 
+When deploying to another platform, provide `platform?: PlatformAdapter` (`cacheStore`, `formatCdnHeaders`, `purgeCdnTags`, `waitUntil`) to integrate native CDN cache headers and on-demand tag purging automatically across `STATIC` SSR, `public` loaders, API routes, middleware, and `serverAction`.
+
+> **Redis Eviction Policy Tip:** When backing `createKvCacheAdapter` with Redis, configure `maxmemory-policy volatile-lru` (never `allkeys-lru`). Cached data entries carry a `ttlSeconds` expiration, whereas O(1) tag-version (`*:tv:*`) and prefix-version (`*:pv:*`) counter keys are stored without a TTL so version counters are never evicted prematurely under memory pressure.
+
 ---
 
-## 4. Built-In Image Optimization (`/_reknew/image`)
+## 5. Built-In Image Optimization (`/_reknew/image`)
 
 - **Node.js (`stateful` & Node `serverless`):** Install optional `sharp` (`pnpm add sharp`) to enable automatic AVIF/WebP conversion and resizing at `/_reknew/image`.
 - **Remote Images:** Allowlist trusted hosts via `images.remoteDomains` to prevent SSRF.

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createHead, renderHeadElements } from '../../packages/reknew/src/runtime/react/head';
+import {
+  createHead,
+  mergeHeadMetadata,
+  renderHeadElements,
+} from '../../packages/reknew/src/runtime/react/head';
 import { __createLoaderProxy } from '../../packages/reknew/src/runtime/react/use-loader-data';
 import { serverLoader } from '../../packages/reknew/src/server/loader-action';
 
@@ -283,5 +287,91 @@ describe('createHead and renderHeadElements', () => {
     expect(html).toContain('href="https://example.com/ok"');
     expect(html).toContain('href="mailto:admin@example.com"');
     expect(html).toContain('href="/posts/12:30"');
+  });
+
+  it('merges multi-layer HeadMetadata with titleTemplate, links deduplication, and multi-entry same-layer og:image', () => {
+    const merged = mergeHeadMetadata([
+      {
+        title: 'Site Home',
+        titleTemplate: '%s | Chobozipsa',
+        meta: [
+          { name: 'description', content: 'Layout desc' },
+          { property: 'og:image', content: 'https://example.com/default.png' },
+        ],
+        links: [
+          { rel: 'manifest', href: '/site.webmanifest' },
+          { rel: 'icon', href: '/favicon.ico' },
+          { rel: 'preconnect', href: 'https://cdn.example.com' },
+          { rel: 'canonical', href: 'https://example.com/' },
+        ],
+        scripts: [{ id: 'org-ld', type: 'application/ld+json', json: { '@type': 'Organization' } }],
+      },
+      {
+        title: 'About',
+        meta: [
+          { name: 'description', content: 'About page' },
+          { property: 'og:image', content: 'https://example.com/a.png' },
+          { property: 'og:image', content: 'https://example.com/b.png' },
+        ],
+        links: [{ rel: 'canonical', href: 'https://example.com/about' }],
+        scripts: [{ id: 'org-ld', type: 'application/ld+json', json: { '@type': 'WebPage' } }],
+      },
+    ]);
+
+    expect(merged.title).toBe('About | Chobozipsa');
+    expect(merged.meta).toEqual([
+      { name: 'description', content: 'About page' },
+      { property: 'og:image', content: 'https://example.com/a.png' },
+      { property: 'og:image', content: 'https://example.com/b.png' },
+    ]);
+    expect(merged.links).toEqual([
+      { rel: 'manifest', href: '/site.webmanifest' },
+      { rel: 'icon', href: '/favicon.ico' },
+      { rel: 'preconnect', href: 'https://cdn.example.com' },
+      { rel: 'canonical', href: 'https://example.com/about' },
+    ]);
+    expect(merged.scripts).toEqual([
+      { id: 'org-ld', type: 'application/ld+json', json: { '@type': 'WebPage' } },
+    ]);
+  });
+
+  it('renders JSON-LD safely and injects nonce into external and inline scripts while blocking javascript src', () => {
+    const html = renderHeadElements(
+      {
+        title: 'Scripts Test',
+        scripts: [
+          {
+            id: 'ld-post',
+            type: 'application/ld+json',
+            json: { '@context': 'https://schema.org', text: '</script><script>alert(1)</script>' },
+          },
+          {
+            id: 'sdk',
+            src: 'https://cdn.example.com/sdk.js',
+            async: true,
+            defer: true,
+          },
+          {
+            src: 'javascript:alert(2)',
+          },
+          {
+            id: 'boot',
+            inline: 'window.__OK__ = 1;</script>',
+          },
+        ],
+      },
+      { nonce: 'abc123' },
+    );
+
+    expect(html).toContain('<script type="application/ld+json" id="ld-post">');
+    expect(html).not.toContain('</script><script>alert(1)');
+    expect(html).toContain('\\u003c/script');
+    expect(html).toContain(
+      '<script src="https://cdn.example.com/sdk.js" async defer nonce="abc123" id="sdk"></script>',
+    );
+    expect(html).not.toContain('javascript:alert(2)');
+    expect(html).toContain(
+      '<script nonce="abc123" id="boot">window.__OK__ = 1;<\\/script></script>',
+    );
   });
 });

@@ -1,11 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
-import { getRequestContext, handleApiRoute } from '../../packages/reknew/src/server';
+import {
+  createServerMemoryCache,
+  createTag,
+  getRequestContext,
+  handleApiRoute,
+  invalidate,
+  serverLoader,
+} from '../../packages/reknew/src/server';
 import type { MatchedApiRoute, RouteManifest } from '../../packages/reknew/src/types';
 
 const sessionPostHandler = () => {
   getRequestContext()?.setCookie?.('api_sid', 'v1', { httpOnly: true });
   return Response.redirect('https://example.com/done', 302);
 };
+
+const healthGetHandler = async () => Response.json({ ok: true });
+
+const profileGetHandler = async () => {
+  const user = await getRequestContext()?.resolveSessionUserAsync?.();
+  return Response.json({ user: user ?? null });
+};
+
+function createRevalidateHandler(
+  tagFactory: () => string,
+  loader: ReturnType<typeof serverLoader>,
+) {
+  return async () => {
+    invalidate(tagFactory());
+    invalidate(loader);
+    return Response.json({ revalidated: true });
+  };
+}
 
 function createApiTestManifest(): RouteManifest {
   return {
@@ -147,5 +172,108 @@ describe('handleApiRoute Web Standards API dispatcher', () => {
     } finally {
       appendSpy.mockRestore();
     }
+  });
+
+  it('flushes invalidate(tag) and invalidate(loader) calls into memoryCache after API route execution', async () => {
+    const ArticlesTag = createTag(() => 'articles');
+    const articlesLoader = serverLoader(async () => ({ items: [] }), {
+      id: 'articlesLoader',
+      scope: 'public',
+    });
+    const memoryCache = createServerMemoryCache();
+    await memoryCache.set('tagged:{}', {
+      jsonPayload: '{"ok":1}',
+      etag: 'W/"1"',
+      tags: ['articles'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await memoryCache.set('articlesLoader:{"page":1}', {
+      jsonPayload: '{"page":1}',
+      etag: 'W/"2"',
+      tags: ['unrelated'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+    await memoryCache.set('__html:/articles', {
+      jsonPayload: '<html></html>',
+      etag: 'W/"3"',
+      tags: ['__rk_loader:articlesLoader'],
+      createdAt: Date.now(),
+      ttlMs: 60_000,
+    });
+
+    const route = {
+      id: 'api-revalidate',
+      pattern: '/api/revalidate',
+      handlers: {
+        POST: createRevalidateHandler(ArticlesTag, articlesLoader),
+      },
+    };
+    const manifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      apiRoutes: [route],
+      matchApi: (pathname): MatchedApiRoute | null =>
+        pathname === '/api/revalidate' ? { ...route, params: {} } : null,
+    };
+
+    const res = await handleApiRoute(
+      new Request('https://example.com/api/revalidate', { method: 'POST' }),
+      { manifest, memoryCache },
+    );
+
+    expect(res?.status).toBe(200);
+    await expect(res?.json()).resolves.toEqual({ revalidated: true });
+    expect(await memoryCache.get('tagged:{}')).toBeNull();
+    expect(await memoryCache.get('articlesLoader:{"page":1}')).toBeNull();
+    expect(await memoryCache.get('__html:/articles')).toBeNull();
+  });
+
+  it('defers getSessionUser in API routes unless resolveSessionUserAsync is invoked', async () => {
+    const getSessionUserSpy = vi.fn(async () => ({ id: 'api-user-1' }));
+    const healthRoute = {
+      id: 'api-health',
+      pattern: '/api/health',
+      handlers: {
+        GET: healthGetHandler,
+      },
+    };
+    const profileRoute = {
+      id: 'api-profile',
+      pattern: '/api/profile',
+      handlers: {
+        GET: profileGetHandler,
+      },
+    };
+    const manifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      apiRoutes: [healthRoute, profileRoute],
+      matchApi: (pathname): MatchedApiRoute | null => {
+        if (pathname === '/api/health') {
+          return { ...healthRoute, params: {} };
+        }
+        if (pathname === '/api/profile') {
+          return { ...profileRoute, params: {} };
+        }
+        return null;
+      },
+    };
+
+    const healthRes = await handleApiRoute(new Request('https://example.com/api/health'), {
+      manifest,
+      getSessionUser: getSessionUserSpy,
+    });
+    expect(healthRes?.status).toBe(200);
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(0);
+
+    const profileRes = await handleApiRoute(new Request('https://example.com/api/profile'), {
+      manifest,
+      getSessionUser: getSessionUserSpy,
+    });
+    expect(profileRes?.status).toBe(200);
+    await expect(profileRes?.json()).resolves.toEqual({ user: { id: 'api-user-1' } });
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
   });
 });

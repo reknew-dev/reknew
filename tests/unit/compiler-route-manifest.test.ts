@@ -30,9 +30,25 @@ describe('Route Manifest generator & URL matching', () => {
     mkdirSync(join(appDir, 'posts', '[id]'), { recursive: true });
 
     writeFileSync(
+      join(appDir, 'loaders.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const globalUserLoader = serverLoader(async () => ({ name: 'Alice' }), { scope: 'private' });
+`,
+    );
+
+    writeFileSync(
+      join(appDir, 'posts', '[id]', 'loaders.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const postDetailLoader = serverLoader(async () => ({ title: 'Post' }), { scope: 'public' });
+`,
+    );
+
+    writeFileSync(
       join(appDir, 'layout.tsx'),
       `
-import { globalUserLoader } from './loaders';
+import { globalUserLoader } from './loaders.server';
 export default function Layout() {
   const user = globalUserLoader.read();
   return <div>{user.name}</div>;
@@ -53,7 +69,7 @@ export default function HomePage() {
       join(appDir, 'posts', '[id]', 'page.tsx'),
       `
 import { createHead } from 'reknew';
-import { postDetailLoader } from './loaders';
+import { postDetailLoader } from './loaders.server';
 
 export const head = createHead(async ({ params }) => ({
   title: 'Post ' + params.id,
@@ -91,8 +107,18 @@ export default function PostPage({ params }: { params: { id: string } }) {
   it('traverses static relative imports from app/page.tsx into src/pages/* slices to collect hoisted loaders', () => {
     const appDir = join(tempDir, 'app');
     const fsdPageDir = join(tempDir, 'src', 'pages', 'catalog', 'ui');
+    const entitiesDir = join(tempDir, 'src', 'entities');
     mkdirSync(appDir, { recursive: true });
     mkdirSync(fsdPageDir, { recursive: true });
+    mkdirSync(entitiesDir, { recursive: true });
+
+    writeFileSync(
+      join(entitiesDir, 'catalog.server.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const catalogItemsLoader = serverLoader(async () => [], { scope: 'public' });
+`,
+    );
 
     writeFileSync(
       join(fsdPageDir, 'CatalogView.tsx'),
@@ -217,6 +243,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     );
 
     writeFileSync(
+      join(appDir, 'dashboard', 'loaders.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const categoryLoader = serverLoader(async () => [], { scope: 'public' });
+`,
+    );
+
+    writeFileSync(
       join(appDir, 'dashboard', 'page.tsx'),
       `
 import { categoryLoader } from './loaders';
@@ -244,6 +278,14 @@ export default function DashboardPage() {
   it('deduplicates hoisted loader calls when literal argument keys differ only in ordering', () => {
     const appDir = join(tempDir, 'app');
     mkdirSync(join(appDir, 'catalog'), { recursive: true });
+
+    writeFileSync(
+      join(appDir, 'catalog', 'loaders.ts'),
+      `
+import { serverLoader } from 'reknew';
+export const filterLoader = serverLoader(async () => ({ count: 0 }), { scope: 'public' });
+`,
+    );
 
     writeFileSync(
       join(appDir, 'catalog', 'page.tsx'),
@@ -717,5 +759,54 @@ export default function DocsPage() {
     expect(route).toBeDefined();
     expect(route?.hoistedLoaders).toHaveLength(1);
     expect(route?.hoistedLoaders[0]?.loaderName).toBe('articleLoader');
+  });
+
+  it('ignores plain *Loader() function calls, skips import type recursion, and excludes unresolved imports from hoistedLoaders', () => {
+    const appDir = join(tempDir, 'app');
+    const srcDir = join(tempDir, 'src');
+    mkdirSync(join(appDir, 'clean-hoist'), { recursive: true });
+    mkdirSync(join(srcDir, 'lib'), { recursive: true });
+
+    writeFileSync(
+      join(srcDir, 'lib', 'real-loader.server.ts'),
+      [
+        "import { serverLoader } from 'reknew';",
+        "export const realLoader = serverLoader(async () => ({ ok: true }), { scope: 'public' });",
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(srcDir, 'lib', 'type-only-target.tsx'),
+      [
+        "import { realLoader } from './real-loader.server';",
+        'export type TargetType = { label: string };',
+        'export function TargetView() {',
+        '  const d = realLoader.read();',
+        '  return <span>{String(d.ok)}</span>;',
+        '}',
+      ].join('\n'),
+    );
+
+    writeFileSync(
+      join(appDir, 'clean-hoist', 'page.tsx'),
+      [
+        "import type { SomeType } from '../src/non-existent-type';",
+        "import type { TargetType } from '../../src/lib/type-only-target';",
+        "import { type TargetView } from '../../src/lib/type-only-target';",
+        "import { imageLoader } from './missing-image-loader';",
+        "import { fakeLoader } from './does-not-exist';",
+        'export default function CleanHoistPage() {',
+        '  const img = imageLoader({ src: "/a.jpg", width: 400 });',
+        '  const fake = fakeLoader.read();',
+        '  const t: SomeType | TargetType | typeof TargetView | null = null;',
+        '  return <div>{String(img)}{String(fake)}{String(t)}</div>;',
+        '}',
+      ].join('\n'),
+    );
+
+    const manifest = generateRouteManifest(appDir, tempDir);
+    const route = manifest.routes.find((r) => r.path === '/clean-hoist');
+    expect(route).toBeDefined();
+    expect(route?.hoistedLoaders).toEqual([]);
   });
 });

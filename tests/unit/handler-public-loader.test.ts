@@ -913,4 +913,97 @@ describe('Public Loader GET handler (GET /_reknew/loader/:loaderId)', () => {
     expect(afterRes.status).toBe(200);
     expect(((await afterRes.json()) as { data: { count: number } }).data).toEqual({ count: 2 });
   });
+
+  it('handles omitted args query parameter via empty-object fallback and optional schema parsing', async () => {
+    const optionalStringSchema: Schema<string | undefined> = {
+      parse: (raw: unknown) => {
+        if (raw !== undefined && typeof raw !== 'string') {
+          throw new Error('Expected string or undefined');
+        }
+        return raw ?? 'default';
+      },
+    };
+    const optionalStringLoader = serverLoader(
+      async (input: string | undefined) => ({ value: input }),
+      {
+        id: 'optionalStringPublicLoader',
+        scope: 'public',
+        schema: optionalStringSchema,
+      },
+    );
+
+    const objectOnlySchema: Schema<{ page: number }> = {
+      parse: (raw: unknown) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('Expected object');
+        }
+        const rec = raw as { page?: number };
+        return { page: typeof rec.page === 'number' ? rec.page : 1 };
+      },
+    };
+    const objectOnlyLoader = serverLoader(
+      async (input: { page: number }) => ({ page: input.page }),
+      {
+        id: 'objectOnlyPublicLoader',
+        scope: 'public',
+        schema: objectOnlySchema,
+      },
+    );
+
+    const resOptional = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/optionalStringPublicLoader'),
+      { loaders: { optionalStringPublicLoader: optionalStringLoader } },
+    );
+    expect(resOptional.status).toBe(200);
+    await expect(resOptional.json()).resolves.toMatchObject({ data: { value: 'default' } });
+
+    const resObject = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/objectOnlyPublicLoader'),
+      { loaders: { objectOnlyPublicLoader: objectOnlyLoader } },
+    );
+    expect(resObject.status).toBe(200);
+    await expect(resObject.json()).resolves.toMatchObject({ data: { page: 1 } });
+  });
+
+  it('supports configurable maxArgsLength while keeping 1024 default threshold', async () => {
+    const payload = JSON.stringify({ id: 'x'.repeat(1500) });
+
+    const defaultRes = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(payload)}`,
+      ),
+      options,
+    );
+    expect(defaultRes.status).toBe(414);
+
+    const customRes = await handlePublicLoader(
+      new Request(
+        `https://example.com/_reknew/loader/articleLoader?args=${encodeURIComponent(payload)}`,
+      ),
+      {
+        ...options,
+        maxArgsLength: 4096,
+      },
+    );
+    expect(customRes.status).toBe(200);
+  });
+
+  it('emits stale-while-revalidate in Cache-Control when serverSwrTime is configured on a public loader', async () => {
+    const swrLoader = serverLoader(async () => ({ items: [1, 2, 3] }), {
+      id: 'swrPublicLoader',
+      scope: 'public',
+      serverStaleTime: 300_000,
+      serverSwrTime: 120_000,
+    });
+
+    const res = await handlePublicLoader(
+      new Request('https://example.com/_reknew/loader/swrPublicLoader'),
+      { loaders: { swrPublicLoader: swrLoader } },
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe(
+      'public, max-age=0, s-maxage=300, stale-while-revalidate=120',
+    );
+  });
 });

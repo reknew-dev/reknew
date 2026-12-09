@@ -70,6 +70,7 @@ export interface RequestContextOptions {
   cookies?: Record<string, string>;
   headers?: Headers;
   sessionUser?: unknown;
+  resolveSessionUser?: () => Promise<unknown> | unknown;
   locals?: Map<string, unknown>;
   invalidatedTags?: Set<string>;
   invalidatedKeys?: Set<string>;
@@ -85,6 +86,8 @@ export interface RequestContextData {
   getCookies(): Record<string, string>;
   getHeaders(): Headers;
   getSessionUser<T = unknown>(): T | undefined;
+  hasExplicitSessionUser?(): boolean;
+  resolveSessionUserAsync?<T = unknown>(): Promise<T | undefined>;
   /** Updates the authenticated session user for the current private request context. */
   setSessionUser?(user: unknown): void;
   /** Stores a request-scoped local value inside the current private request context. */
@@ -215,6 +218,10 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   const cookies = init?.cookies ?? {};
   const headers = init?.headers ?? new Headers();
   let sessionUser = init?.sessionUser;
+  let sessionUserExplicitlySet =
+    init !== undefined && 'sessionUser' in init && init.sessionUser !== undefined;
+  let sessionUserResolved = sessionUserExplicitlySet;
+  let sessionUserPromise: Promise<unknown> | null = null;
   const locals = init?.locals ?? new Map<string, unknown>();
   const invalidatedTags = init?.invalidatedTags ?? new Set<string>();
   const invalidatedKeys = init?.invalidatedKeys ?? new Set<string>();
@@ -413,9 +420,44 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     return sessionUser as T | undefined;
   }
 
+  function hasExplicitSessionUser(): boolean {
+    assertCanAccessPrivate('session user');
+    return sessionUserExplicitlySet;
+  }
+
   function setSessionUser(user: unknown): void {
     assertCanAccessPrivate('session user');
     sessionUser = user;
+    sessionUserExplicitlySet = true;
+    sessionUserResolved = true;
+    sessionUserPromise = null;
+  }
+
+  async function resolveSessionUserAsync<T = unknown>(): Promise<T | undefined> {
+    assertCanAccessPrivate('session user');
+    if (sessionUserResolved) {
+      return sessionUser as T | undefined;
+    }
+    if (!init?.resolveSessionUser) {
+      sessionUserResolved = true;
+      return sessionUser as T | undefined;
+    }
+    if (!sessionUserPromise) {
+      sessionUserPromise = Promise.resolve(init.resolveSessionUser()).then(
+        (resolved) => {
+          if (!sessionUserExplicitlySet) {
+            sessionUser = resolved;
+            sessionUserResolved = true;
+          }
+          return sessionUser;
+        },
+        (err) => {
+          sessionUserPromise = null;
+          throw err;
+        },
+      );
+    }
+    return (await sessionUserPromise) as T | undefined;
   }
 
   function set<T = unknown>(key: string, value: T): void {
@@ -479,6 +521,8 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
     getCookies,
     getHeaders,
     getSessionUser,
+    hasExplicitSessionUser,
+    resolveSessionUserAsync,
     setSessionUser,
     set,
     get,
@@ -498,36 +542,4 @@ export function createRequestContext(init?: RequestContextOptions): RequestConte
   };
 }
 
-const PROTECTED_RESPONSE_HEADERS = new Set([
-  'set-cookie',
-  'content-type',
-  'content-length',
-  'transfer-encoding',
-  'cache-control',
-  'content-security-policy',
-  'etag',
-  'x-reknew-shell',
-  'x-reload-required',
-]);
-
-export function mergeContextResponseHeaders(target: Headers, ctx: RequestContextData): void {
-  const source = ctx.getResponseHeaders?.();
-  if (!source) {
-    return;
-  }
-  const cookies = typeof source.getSetCookie === 'function' ? source.getSetCookie() : [];
-  for (const cookie of cookies) {
-    target.append('Set-Cookie', cookie);
-  }
-  const appendedNames = ctx.getAppendedResponseHeaderNames?.();
-  source.forEach((value, key) => {
-    const lower = key.toLowerCase();
-    if (!PROTECTED_RESPONSE_HEADERS.has(lower)) {
-      if (appendedNames?.has(lower)) {
-        target.append(key, value);
-      } else {
-        target.set(key, value);
-      }
-    }
-  });
-}
+export { mergeContextResponseHeaders } from './response-headers';

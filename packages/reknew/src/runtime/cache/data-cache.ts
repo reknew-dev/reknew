@@ -15,6 +15,7 @@ import type {
 
 export type { DataCache } from '../../types';
 
+import { isControlEnvelope } from '../../shared/envelopes';
 import { checkReloadRequiredHeader, getClientBuildId } from '../version-skew';
 import { createBatchScheduler } from './batch-scheduler';
 import { canonicalJson, isFullCacheKey, parseCacheKey } from './canonical-json';
@@ -100,14 +101,6 @@ async function defaultPublicFetcher(
     serverRemainingTtlMs: computeRemainingTtlFromHeaders(response.headers, payload.serverStaleTime),
     status: 200,
   };
-}
-
-function isControlEnvelope(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const envelopeType = (value as Record<string, unknown>).$type;
-  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
 }
 
 export function createDataCache(options: DataCacheOptions = {}): DataCache {

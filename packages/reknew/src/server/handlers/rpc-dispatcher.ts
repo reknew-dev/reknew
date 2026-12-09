@@ -1,4 +1,4 @@
-import type { DebugLogEvent, ReknewDebugOptions } from '../../types';
+import type { DebugLogEvent, PlatformAdapter, ReknewDebugOptions } from '../../types';
 import type { ServerMemoryCache } from '../memory-cache';
 import type { RequestContextOptions } from '../request-context';
 import { type ActionHandlerOptions, type AnyServerAction, handleAction } from './action-handler';
@@ -15,11 +15,13 @@ export interface RpcDispatcherOptions {
   buildId?: string;
   userScope?: string;
   memoryCache?: ServerMemoryCache;
+  platform?: PlatformAdapter;
   contextInit?: RequestContextOptions;
   secrets?: [string, ...string[]];
   preventCrossSite?: boolean;
   requireReknewRequest?: boolean;
   maxBodyBytes?: number;
+  maxPublicLoaderArgsLength?: number;
   resolvePostActionContext?: ActionHandlerOptions['resolvePostActionContext'];
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
@@ -41,6 +43,8 @@ export async function handleRpcRequest(
       secrets: options.secrets,
       preventCrossSite: options.preventCrossSite,
       requireReknewRequest: options.requireReknewRequest,
+      maxArgsLength: options.maxPublicLoaderArgsLength,
+      platform: options.platform,
     };
     return handlePublicLoader(request, loaderOptions);
   }
@@ -62,6 +66,7 @@ export async function handleRpcRequest(
       buildId: options.buildId,
       userScope: options.userScope,
       memoryCache: options.memoryCache,
+      platform: options.platform,
       contextInit: options.contextInit,
       secrets: options.secrets,
       maxBodyBytes: options.maxBodyBytes,

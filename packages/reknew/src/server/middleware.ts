@@ -1,21 +1,12 @@
-import type { MiddlewareContext, MiddlewareDefinition } from '../types';
+import type { MiddlewareContext, MiddlewareDefinition, PlatformAdapter } from '../types';
+import { flushContextInvalidations } from './cache-invalidation';
+import type { ServerMemoryCache } from './memory-cache';
 import {
   type RequestContextData,
   runWithRequestContext,
   type SetCookieOptions,
 } from './request-context';
-
-const PROTECTED_RESPONSE_HEADERS = new Set([
-  'set-cookie',
-  'content-type',
-  'content-length',
-  'transfer-encoding',
-  'cache-control',
-  'content-security-policy',
-  'etag',
-  'x-reknew-shell',
-  'x-reload-required',
-]);
+import { mergePendingContextHeaders } from './response-headers';
 
 const compiledMatcherCache = new Map<string, RegExp>();
 
@@ -79,73 +70,6 @@ export function matchesMiddlewarePattern(pathname: string, matcher?: string | st
   return false;
 }
 
-function mergePendingContextHeaders(rawResponse: Response, ctx: RequestContextData): Response {
-  const ctxHeaders = ctx.getResponseHeaders?.();
-  if (!ctxHeaders) {
-    return rawResponse;
-  }
-
-  const resCookies =
-    typeof rawResponse.headers.getSetCookie === 'function'
-      ? rawResponse.headers.getSetCookie()
-      : [];
-  const existingCookieCounts = new Map<string, number>();
-  for (const cookie of resCookies) {
-    existingCookieCounts.set(cookie, (existingCookieCounts.get(cookie) ?? 0) + 1);
-  }
-
-  const ctxCookies = typeof ctxHeaders.getSetCookie === 'function' ? ctxHeaders.getSetCookie() : [];
-  const pendingCookies: string[] = [];
-  for (const cookie of ctxCookies) {
-    const remaining = existingCookieCounts.get(cookie) ?? 0;
-    if (remaining > 0) {
-      existingCookieCounts.set(cookie, remaining - 1);
-    } else {
-      pendingCookies.push(cookie);
-    }
-  }
-
-  const appendedNames = ctx.getAppendedResponseHeaderNames?.();
-  const pendingHeaders: Array<{ key: string; value: string; append: boolean }> = [];
-  ctxHeaders.forEach((value, key) => {
-    const lower = key.toLowerCase();
-    if (PROTECTED_RESPONSE_HEADERS.has(lower)) {
-      return;
-    }
-    const isAppended = Boolean(appendedNames?.has(lower));
-    const currentValue = rawResponse.headers.get(key);
-    if (isAppended) {
-      if (!currentValue?.includes(value)) {
-        pendingHeaders.push({ key, value, append: true });
-      }
-    } else if (currentValue !== value) {
-      pendingHeaders.push({ key, value, append: false });
-    }
-  });
-
-  if (pendingCookies.length === 0 && pendingHeaders.length === 0) {
-    return rawResponse;
-  }
-
-  const finalHeaders = new Headers(rawResponse.headers);
-  for (const cookie of pendingCookies) {
-    finalHeaders.append('Set-Cookie', cookie);
-  }
-  for (const entry of pendingHeaders) {
-    if (entry.append) {
-      finalHeaders.append(entry.key, entry.value);
-    } else {
-      finalHeaders.set(entry.key, entry.value);
-    }
-  }
-
-  return new Response(rawResponse.body, {
-    status: rawResponse.status,
-    statusText: rawResponse.statusText,
-    headers: finalHeaders,
-  });
-}
-
 /**
  * Executes an HTTP middleware definition around a downstream Web Standards handler
  * inside the active RequestContext when the request pathname matches the configured pattern.
@@ -154,7 +78,9 @@ export async function runMiddleware(
   request: Request,
   middlewareDef: MiddlewareDefinition,
   ctx: RequestContextData,
-  downstream: () => Promise<Response>,
+  downstream: (rewrittenRequest?: Request) => Promise<Response>,
+  memoryCache?: ServerMemoryCache,
+  platform?: PlatformAdapter,
 ): Promise<Response> {
   const url = new URL(request.url);
   if (!matchesMiddlewarePattern(url.pathname, middlewareDef.config?.matcher)) {
@@ -169,9 +95,23 @@ export async function runMiddleware(
       }
       return nextPromise;
     },
+    rewrite: (target: string | URL) => {
+      const rewrittenUrl = new URL(target, request.url);
+      const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+      const rewrittenReq = new Request(rewrittenUrl.href, {
+        method: request.method,
+        headers: new Headers(request.headers),
+        ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+      } as RequestInit);
+      return downstream(rewrittenReq);
+    },
     requestId: ctx.requestId,
     getCookies: () => ctx.getCookies(),
     getSessionUser: <T = unknown>() => ctx.getSessionUser<T>(),
+    resolveSessionUser: <T = unknown>() =>
+      ctx.resolveSessionUserAsync
+        ? ctx.resolveSessionUserAsync<T>()
+        : Promise.resolve(ctx.getSessionUser<T>()),
     setSessionUser: (user: unknown) => {
       ctx.setSessionUser?.(user);
     },
@@ -196,6 +136,13 @@ export async function runMiddleware(
   const rawResponse = await runWithRequestContext(ctx, () =>
     middlewareDef.handler(request, middlewareContext),
   );
+
+  if (ctx.invalidatedTags.size > 0 || ctx.invalidatedKeys.size > 0) {
+    await flushContextInvalidations(ctx, memoryCache, {
+      clearAfterFlush: true,
+      platform,
+    });
+  }
 
   return mergePendingContextHeaders(rawResponse, ctx);
 }

@@ -1,10 +1,13 @@
 import type {
+  AnyHeadDefinition,
   HeadDefinition,
   HeadMetadata,
+  HeadScriptEntry,
   InferRouteParams,
   Loader,
   ServerLoader,
 } from '../../types';
+import { safeJsonSerialize } from '../cache/canonical-json';
 
 export function escapeHtml(str: string): string {
   return str
@@ -100,8 +103,163 @@ function formatAttributes(item: Record<string, unknown>): string {
     .join(' ');
 }
 
-export function renderHeadElements(metadata: HeadMetadata): string {
+export function getRouteHeads(
+  route:
+    | { head?: AnyHeadDefinition | null; heads?: ReadonlyArray<AnyHeadDefinition> }
+    | null
+    | undefined,
+): AnyHeadDefinition[] {
+  if (!route) {
+    return [];
+  }
+  if (route.heads && route.heads.length > 0) {
+    return [...route.heads];
+  }
+  return route.head ? [route.head] : [];
+}
+
+function getMetaEntryKey(item: Record<string, string | undefined>): string {
+  if (typeof item.name === 'string' && item.name.length > 0) {
+    return `n:${item.name}`;
+  }
+  if (typeof item.property === 'string' && item.property.length > 0) {
+    return `p:${item.property}`;
+  }
+  return '';
+}
+
+function getLinkDedupeKey(item: Record<string, string | undefined>): string {
+  return `${item.rel ?? ''}|${item.href ?? ''}|${item.as ?? ''}`;
+}
+
+/**
+ * Merges ordered hierarchical head metadata layers (root layout to leaf page) into a single metadata object.
+ */
+export function mergeHeadMetadata(
+  layers: ReadonlyArray<HeadMetadata | null | undefined>,
+): HeadMetadata {
+  let lastTitle: string | undefined;
+  let lastTitleLayerIdx = -1;
+  let lastTemplate: string | undefined;
+  let lastTemplateLayerIdx = -1;
+
+  let mergedMeta: Array<Record<string, string | undefined>> = [];
+  let mergedLinks: Array<Record<string, string | undefined>> = [];
+  const preloadSet = new Set<string>();
+  const mergedScripts: HeadScriptEntry[] = [];
+
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    if (!layer) {
+      continue;
+    }
+
+    if (layer.titleTemplate !== undefined) {
+      lastTemplate = layer.titleTemplate;
+      lastTemplateLayerIdx = i;
+    }
+    if (layer.title !== undefined) {
+      lastTitle = layer.title;
+      lastTitleLayerIdx = i;
+    }
+
+    if (layer.meta && layer.meta.length > 0) {
+      const childKeys = new Set<string>();
+      for (const item of layer.meta) {
+        const key = getMetaEntryKey(item);
+        if (key) {
+          childKeys.add(key);
+        }
+      }
+      if (childKeys.size > 0) {
+        mergedMeta = mergedMeta.filter((existing) => !childKeys.has(getMetaEntryKey(existing)));
+      }
+      for (const item of layer.meta) {
+        mergedMeta.push({ ...item });
+      }
+    }
+
+    if (layer.links && layer.links.length > 0) {
+      const childSingletonRels = new Set<string>();
+      for (const item of layer.links) {
+        if (item.rel === 'canonical' || item.rel === 'manifest') {
+          childSingletonRels.add(item.rel);
+        }
+      }
+      if (childSingletonRels.size > 0) {
+        mergedLinks = mergedLinks.filter(
+          (existing) => !(existing.rel && childSingletonRels.has(existing.rel)),
+        );
+      }
+      const existingLinkKeys = new Set(mergedLinks.map(getLinkDedupeKey));
+      for (const item of layer.links) {
+        const key = getLinkDedupeKey(item);
+        if (!existingLinkKeys.has(key)) {
+          existingLinkKeys.add(key);
+          mergedLinks.push({ ...item });
+        }
+      }
+    }
+
+    if (layer.preloadImages) {
+      for (const img of layer.preloadImages) {
+        if (img) {
+          preloadSet.add(img);
+        }
+      }
+    }
+
+    if (layer.scripts) {
+      for (const script of layer.scripts) {
+        if (script.id) {
+          const idx = mergedScripts.findIndex((s) => s.id === script.id);
+          if (idx !== -1) {
+            mergedScripts[idx] = { ...script };
+          } else {
+            mergedScripts.push({ ...script });
+          }
+        } else {
+          mergedScripts.push({ ...script });
+        }
+      }
+    }
+  }
+
+  let resolvedTitle = lastTitle;
+  if (
+    resolvedTitle !== undefined &&
+    lastTemplate !== undefined &&
+    lastTitleLayerIdx > lastTemplateLayerIdx &&
+    lastTemplate.includes('%s')
+  ) {
+    resolvedTitle = lastTemplate.replace('%s', resolvedTitle);
+  }
+
+  const result: HeadMetadata = {};
+  if (resolvedTitle !== undefined) {
+    result.title = resolvedTitle;
+  }
+  if (lastTemplate !== undefined) {
+    result.titleTemplate = lastTemplate;
+  }
+  if (mergedMeta.length > 0) {
+    result.meta = mergedMeta;
+  }
+  if (mergedLinks.length > 0) {
+    result.links = mergedLinks;
+  }
+  if (preloadSet.size > 0) {
+    result.preloadImages = Array.from(preloadSet);
+  }
+  if (mergedScripts.length > 0) {
+    result.scripts = mergedScripts;
+  }
+  return result;
+}
+
+export function renderHeadElements(metadata: HeadMetadata, options?: { nonce?: string }): string {
   const parts: string[] = [];
+  const nonceAttr = options?.nonce ? ` nonce="${escapeHtml(options.nonce)}"` : '';
 
   if (metadata.title) {
     parts.push(`<title>${escapeHtml(metadata.title)}</title>`);
@@ -134,6 +292,28 @@ export function renderHeadElements(metadata: HeadMetadata): string {
         parts.push(
           `<link rel="preload" as="image" href="${escapeHtml(url)}" fetchpriority="high"/>`,
         );
+      }
+    }
+  }
+
+  if (metadata.scripts) {
+    for (const item of metadata.scripts) {
+      const idAttr = item.id ? ` id="${escapeHtml(item.id)}"` : '';
+      if ('json' in item && item.type === 'application/ld+json') {
+        parts.push(
+          `<script type="application/ld+json"${idAttr}>${safeJsonSerialize(item.json)}</script>`,
+        );
+      } else if ('src' in item) {
+        if (typeof item.src === 'string' && item.src.length > 0 && isSafeUrlScheme(item.src)) {
+          const asyncAttr = item.async ? ' async' : '';
+          const deferAttr = item.defer ? ' defer' : '';
+          parts.push(
+            `<script src="${escapeHtml(item.src)}"${asyncAttr}${deferAttr}${nonceAttr}${idAttr}></script>`,
+          );
+        }
+      } else if ('inline' in item && typeof item.inline === 'string') {
+        const safeInline = item.inline.replace(/<\/script/gi, '<\\/script');
+        parts.push(`<script${nonceAttr}${idAttr}>${safeInline}</script>`);
       }
     }
   }

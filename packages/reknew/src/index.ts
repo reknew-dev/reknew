@@ -25,6 +25,7 @@ export { Form, type FormProps } from './runtime/react/form';
 export {
   createHead,
   escapeHtml,
+  mergeHeadMetadata,
   renderHeadElements,
 } from './runtime/react/head';
 export {
@@ -49,12 +50,14 @@ export {
   isReloadRequired,
   Link,
   type LinkProps,
+  type NavigationBlocker,
   type PrefetchStrategy,
   type RouterContextValue,
   RouterRoot,
   type RouterRootProps,
   type SearchParamsUpdater,
   setReloadRequired,
+  useBlocker,
   useParams,
   useRouter,
   useSearchParams,

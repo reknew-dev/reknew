@@ -1,15 +1,18 @@
 import {
   assertJsonSerializable,
   canonicalJson,
-  isFullCacheKey,
   normalizeLoaderData,
 } from '../../runtime/cache/canonical-json';
+import { isControlEnvelope } from '../../shared/envelopes';
 import type {
   DebugActionLogEvent,
   DebugLoaderLogEntry,
   DebugLogEvent,
+  PlatformAdapter,
   ReknewDebugOptions,
 } from '../../types';
+import { flushContextInvalidations } from '../cache-invalidation';
+import { validateMutationCsrf } from '../csrf';
 import { createDebugLogger } from '../debug-logger';
 import { generateWeakEtag } from '../etag';
 import { invokeValidatedAction, invokeValidatedLoader, type ServerAction } from '../loader-action';
@@ -40,6 +43,7 @@ export interface ActionHandlerOptions {
   buildId?: string;
   userScope?: string;
   memoryCache?: ServerMemoryCache;
+  platform?: PlatformAdapter;
   contextInit?: RequestContextOptions;
   debug?: boolean | ReknewDebugOptions;
   onLog?: (event: DebugLogEvent) => void;
@@ -63,23 +67,9 @@ export async function handleAction(
     return new Response('Method Not Allowed', { status: 405 });
   }
 
-  if (request.headers.get('x-reknew-request') !== '1') {
-    return new Response('Forbidden: Missing X-Reknew-Request header', {
-      status: 403,
-    });
-  }
-
-  const origin = request.headers.get('origin');
-  const expectedHost = request.headers.get('host') ?? new URL(request.url).host;
-  if (origin && expectedHost) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost !== expectedHost) {
-        return new Response('Forbidden: Origin mismatch', { status: 403 });
-      }
-    } catch {
-      return new Response('Forbidden: Invalid Origin', { status: 403 });
-    }
+  const csrfError = validateMutationCsrf(request);
+  if (csrfError) {
+    return csrfError;
   }
 
   const url = new URL(request.url);
@@ -213,27 +203,11 @@ export async function handleAction(
   const effectiveUserScope = postActionCtx?.userScope ?? options.userScope ?? 'guest';
   const effectiveContextInit = postActionCtx?.contextInit ?? options.contextInit;
 
-  const invalidatedTags = Array.from(ctx.invalidatedTags);
-  const invalidatedKeys = Array.from(ctx.invalidatedKeys);
-
-  if (options.memoryCache) {
-    if (invalidatedTags.length > 0) {
-      await options.memoryCache.invalidateTags(invalidatedTags);
-    }
-    for (const key of invalidatedKeys) {
-      if (isFullCacheKey(key)) {
-        await options.memoryCache.delete(key);
-      } else {
-        await options.memoryCache.deleteByPrefix(`${key}:`);
-      }
-    }
-    if (invalidatedKeys.length > 0) {
-      const syntheticTags = invalidatedKeys.map((key) =>
-        isFullCacheKey(key) ? `__rk_key:${key}` : `__rk_loader:${key}`,
-      );
-      await options.memoryCache.invalidateTags(syntheticTags);
-    }
-  }
+  const { invalidatedTags, invalidatedKeys } = await flushContextInvalidations(
+    ctx,
+    options.memoryCache,
+    { platform: options.platform },
+  );
 
   const updatedLoaders: Record<
     string,
@@ -255,13 +229,6 @@ export async function handleAction(
       locals: effectiveContextInit?.locals ?? inheritedPrivateCtx?.getLocalsMap?.(),
       currentScope: 'private',
     });
-    const isControlEnvelope = (value: unknown): boolean => {
-      if (typeof value !== 'object' || value === null) {
-        return false;
-      }
-      const envelopeType = (value as Record<string, unknown>).$type;
-      return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
-    };
     const tagSet = new Set(invalidatedTags);
     const keySet = new Set(invalidatedKeys);
     const scheduledKeys = new Set<string>();

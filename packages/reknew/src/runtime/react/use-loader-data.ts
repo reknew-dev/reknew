@@ -7,19 +7,12 @@ import {
   useRef,
   useSyncExternalStore,
 } from 'react';
+import { isControlEnvelope } from '../../shared/envelopes';
 import type { ClientLoaderMeta, LoaderClientProxy, OptionalArgsTuple } from '../../types';
 import { DataCacheContext } from './context';
 import { useCache } from './use-cache';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
-
-function isControlEnvelope(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const envelopeType = (value as Record<string, unknown>).$type;
-  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
-}
 
 export function __createLoaderProxy<TArgs, TData>(
   id: string,

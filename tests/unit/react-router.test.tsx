@@ -9,6 +9,7 @@ import { DataCacheProvider } from '../../packages/reknew/src/runtime/react/provi
 import {
   RouterRoot,
   setReloadRequired,
+  useBlocker,
   useParams,
   useRouter,
   useSearchParams,
@@ -2122,6 +2123,360 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
     });
     expect(window.location.pathname + window.location.search).toBe('/raw-search?mode=compact');
   });
+
+  it('merges hierarchical layout-to-page heads[] and updates application/ld+json scripts across CSR navigation', async () => {
+    const layoutHead = createHead(() => ({
+      titleTemplate: '%s | Site',
+      meta: [{ name: 'theme-color', content: '#111111' }],
+    }));
+    const homeHead = createHead(() => ({
+      title: 'Home',
+      scripts: [{ type: 'application/ld+json', json: { '@type': 'WebSite' } }],
+    }));
+    const postsHead = createHead(() => ({
+      title: 'Posts',
+      scripts: [{ type: 'application/ld+json', json: { '@type': 'CollectionPage' } }],
+    }));
+
+    const headsManifest: RouteManifest = {
+      routes: [
+        {
+          id: 'home',
+          pattern: '/',
+          component: HierarchicalHeadHomePage,
+          head: homeHead,
+          heads: [layoutHead, homeHead],
+        },
+        {
+          id: 'posts',
+          pattern: '/posts',
+          component: HierarchicalHeadPostsPage,
+          head: postsHead,
+          heads: [layoutHead, postsHead],
+        },
+      ],
+      match: (p) => {
+        if (p === '/') {
+          return {
+            id: 'home',
+            pattern: '/',
+            params: {},
+            component: HierarchicalHeadHomePage,
+            head: homeHead,
+            heads: [layoutHead, homeHead],
+          };
+        }
+        if (p === '/posts') {
+          return {
+            id: 'posts',
+            pattern: '/posts',
+            params: {},
+            component: HierarchicalHeadPostsPage,
+            head: postsHead,
+            heads: [layoutHead, postsHead],
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/" manifest={headsManifest} />);
+
+    await waitFor(() => {
+      expect(document.title).toBe('Home | Site');
+    });
+    expect(document.head.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
+      '#111111',
+    );
+    expect(
+      document.head.querySelector('script[type="application/ld+json"]')?.textContent,
+    ).toContain('"@type":"WebSite"');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('to-posts-head'));
+    });
+
+    await waitFor(() => {
+      expect(document.title).toBe('Posts | Site');
+    });
+    expect(document.head.querySelector('meta[name="theme-color"]')?.getAttribute('content')).toBe(
+      '#111111',
+    );
+    const ldScripts = document.head.querySelectorAll('script[type="application/ld+json"]');
+    expect(ldScripts).toHaveLength(1);
+    expect(ldScripts[0]?.textContent).toContain('"@type":"CollectionPage"');
+    expect(ldScripts[0]?.textContent).not.toContain('WebSite');
+  });
+
+  it('saves scroll position before navigate and restores saved coordinates on popstate', async () => {
+    window.sessionStorage?.clear();
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const originalScrollXDesc = Object.getOwnPropertyDescriptor(window, 'scrollX');
+    const originalScrollYDesc = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    let currentScrollY = 420;
+    Object.defineProperty(window, 'scrollX', { configurable: true, get: () => 0 });
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => currentScrollY });
+
+    const holder: { navigate?: (to: string) => void } = {};
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'home',
+            pattern: '^/$',
+            params: {},
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        if (pathname === '/users/gemini') {
+          return {
+            id: 'user-detail',
+            pattern: '^/users/gemini$',
+            params: {},
+            component: () => <SameRouteProbe holder={holder} />,
+          };
+        }
+        return null;
+      },
+    };
+
+    try {
+      render(<RouterRoot manifest={manifest} initialPath="/" />);
+      const initialState = window.history.state;
+
+      await act(async () => {
+        holder.navigate?.('/users/gemini');
+      });
+
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      currentScrollY = 0;
+      scrollToSpy.mockClear();
+
+      await act(async () => {
+        window.history.replaceState(initialState, '', '/');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+
+      await waitFor(() => {
+        expect(scrollToSpy).toHaveBeenCalledWith(0, 420);
+      });
+    } finally {
+      scrollToSpy.mockRestore();
+      if (originalScrollXDesc) {
+        Object.defineProperty(window, 'scrollX', originalScrollXDesc);
+      }
+      if (originalScrollYDesc) {
+        Object.defineProperty(window, 'scrollY', originalScrollYDesc);
+      }
+    }
+  });
+
+  it('blocks navigation when useBlocker(true) is active and supports reset() and proceed()', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'blocker-edit',
+            pattern: '^/$',
+            params: {} as Record<string, string>,
+            component: BlockerEditPage,
+          };
+        }
+        if (pathname === '/users/gemini') {
+          return {
+            id: 'user-detail',
+            pattern: '^/users/gemini$',
+            params: { username: 'gemini' },
+            component: TestProfilePage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/" manifest={manifest} />);
+
+    expect(screen.getByTestId('blocker-state').textContent).toBe('unblocked');
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+
+    const unloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('try-nav'));
+    });
+
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+    expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+    expect(screen.getByTestId('blocker-next').textContent).toBe('/users/gemini');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('blocker-reset'));
+    });
+
+    expect(screen.getByTestId('blocker-state').textContent).toBe('unblocked');
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+    expect(screen.getByTestId('blocker-next').textContent).toBe('');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('try-nav'));
+    });
+
+    expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('blocker-proceed'));
+    });
+
+    expect(screen.getByTestId('profile-page').textContent).toBe('User: gemini');
+  });
+
+  it('guards popstate transitions in useBlocker and preserves replace option on proceed()', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'blocker-edit',
+            pattern: '^/$',
+            params: {} as Record<string, string>,
+            component: BlockerEditPage,
+          };
+        }
+        if (pathname === '/users/gemini') {
+          return {
+            id: 'user-detail',
+            pattern: '^/users/gemini$',
+            params: { username: 'gemini' },
+            component: TestProfilePage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/" manifest={manifest} />);
+
+    await act(async () => {
+      window.history.replaceState({}, '', '/users/gemini');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+    expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+    expect(screen.getByTestId('blocker-next').textContent).toBe('/users/gemini');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('blocker-reset'));
+    });
+
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('try-nav-replace'));
+      });
+
+      expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+      replaceStateSpy.mockClear();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('blocker-proceed'));
+      });
+
+      expect(screen.getByTestId('profile-page').textContent).toBe('User: gemini');
+      expect(replaceStateSpy).toHaveBeenCalledWith(expect.anything(), '', '/users/gemini');
+    } finally {
+      replaceStateSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates pre-existing SSR link tags during client head synchronization', async () => {
+    const manifestLink = document.createElement('link');
+    manifestLink.setAttribute('rel', 'manifest');
+    manifestLink.setAttribute('href', '/manifest.webmanifest');
+    const iconLink = document.createElement('link');
+    iconLink.setAttribute('rel', 'icon');
+    iconLink.setAttribute('href', '/favicon.ico');
+    document.head.appendChild(manifestLink);
+    document.head.appendChild(iconLink);
+
+    const headDef = {
+      resolve: () => ({
+        links: [
+          { rel: 'manifest', href: '/manifest.webmanifest' },
+          { rel: 'icon', href: '/favicon.ico' },
+        ],
+      }),
+    };
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) =>
+        pathname === '/'
+          ? {
+              id: 'home-links',
+              pattern: '^/$',
+              params: {} as Record<string, string>,
+              component: Matched404HomePage,
+              head: headDef as never,
+            }
+          : null,
+    };
+
+    try {
+      render(<RouterRoot initialPath="/" manifest={manifest} />);
+
+      await waitFor(() => {
+        expect(document.head.querySelectorAll('link[data-reknew-head="1"]').length).toBe(2);
+      });
+
+      expect(document.head.querySelectorAll('link[rel="manifest"]').length).toBe(1);
+      expect(document.head.querySelectorAll('link[rel="icon"]').length).toBe(1);
+    } finally {
+      for (const el of document.head.querySelectorAll('link[rel="manifest"], link[rel="icon"]')) {
+        el.remove();
+      }
+    }
+  });
+
+  it('sets history.scrollRestoration to manual while RouterRoot is mounted and restores it on unmount', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window.history, 'scrollRestoration');
+    let scrollRestorationVal: ScrollRestoration = 'auto';
+    Object.defineProperty(window.history, 'scrollRestoration', {
+      configurable: true,
+      get: () => scrollRestorationVal,
+      set: (val: ScrollRestoration) => {
+        scrollRestorationVal = val;
+      },
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: () => ({
+        id: 'home',
+        pattern: '^/$',
+        params: {} as Record<string, string>,
+        component: Matched404HomePage,
+      }),
+    };
+
+    try {
+      const { unmount } = render(<RouterRoot initialPath="/" manifest={manifest} />);
+      expect(window.history.scrollRestoration).toBe('manual');
+      unmount();
+      expect(window.history.scrollRestoration).toBe('auto');
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window.history, 'scrollRestoration', originalDescriptor);
+      } else {
+        delete (window.history as unknown as { scrollRestoration?: unknown }).scrollRestoration;
+      }
+    }
+  });
 });
 
 function SameRouteProbe({
@@ -2285,6 +2640,39 @@ function RawSearchPage() {
         data-testid="raw-set-usp"
         onClick={() => setSearchParams(new URLSearchParams({ mode: 'compact' }))}
       />
+    </div>
+  );
+}
+
+function HierarchicalHeadHomePage() {
+  const { navigate } = useRouter();
+  return (
+    <button type="button" data-testid="to-posts-head" onClick={() => navigate('/posts')}>
+      Go Posts
+    </button>
+  );
+}
+
+function HierarchicalHeadPostsPage() {
+  return <div data-testid="posts-head-page">Posts</div>;
+}
+
+function BlockerEditPage() {
+  const { pathname, navigate } = useRouter();
+  const blocker = useBlocker(true);
+  return (
+    <div>
+      <div data-testid="blocker-path">{pathname}</div>
+      <div data-testid="blocker-state">{blocker.state}</div>
+      <div data-testid="blocker-next">{blocker.nextLocation ?? ''}</div>
+      <button type="button" data-testid="try-nav" onClick={() => navigate('/users/gemini')} />
+      <button
+        type="button"
+        data-testid="try-nav-replace"
+        onClick={() => navigate('/users/gemini', { replace: true })}
+      />
+      <button type="button" data-testid="blocker-reset" onClick={() => blocker.reset()} />
+      <button type="button" data-testid="blocker-proceed" onClick={() => blocker.proceed()} />
     </div>
   );
 }

@@ -998,7 +998,81 @@ describe('Full-Page HTML ISR caching and on-demand invalidation', () => {
     expect(html).not.toContain('utm_source');
     expect(memoryCache.get('shell:/search-all?q=react')).toBeDefined();
   });
+
+  it('supports serverSwrTime on route loaders and ssr.staleWhileRevalidateMs on SSR Cache-Control', async () => {
+    const swrCache = createServerMemoryCache();
+
+    const swrManifest: RouteManifest = {
+      routes: [],
+      match(pathname: string) {
+        if (pathname === '/swr-3600') {
+          return {
+            id: 'swr-3600',
+            pattern: '/swr-3600',
+            params: {},
+            component: HighSwrConfiguredPage,
+            loaders: [highSwrConfiguredLoader],
+          };
+        }
+        if (pathname === '/swr-zero') {
+          return {
+            id: 'swr-zero',
+            pattern: '/swr-zero',
+            params: {},
+            component: NoSwrConfiguredPage,
+            loaders: [noSwrConfiguredLoader],
+          };
+        }
+        return null;
+      },
+    };
+
+    const missRes = await handleSsr(new Request('https://example.com/swr-3600'), {
+      manifest: swrManifest,
+      serverMemoryCache: swrCache,
+    });
+    expect(missRes.status).toBe(200);
+    expect(missRes.headers.get('cache-control')).toContain('stale-while-revalidate=3600');
+
+    const hitRes = await handleSsr(new Request('https://example.com/swr-3600'), {
+      manifest: swrManifest,
+      serverMemoryCache: swrCache,
+    });
+    expect(hitRes.status).toBe(200);
+    expect(hitRes.headers.get('cache-control')).toContain('stale-while-revalidate=3600');
+
+    const zeroSwrRes = await handleSsr(new Request('https://example.com/swr-zero'), {
+      manifest: swrManifest,
+      serverMemoryCache: swrCache,
+      staleWhileRevalidateMs: 0,
+    });
+    expect(zeroSwrRes.status).toBe(200);
+    expect(zeroSwrRes.headers.get('cache-control')).not.toContain('stale-while-revalidate');
+  });
 });
+
+const highSwrConfiguredLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'highSwrPublicLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+  serverSwrTime: 3600_000,
+});
+
+function HighSwrConfiguredPage() {
+  const d = highSwrConfiguredLoader.read();
+  return <div>SWR 3600: {String(d.ok)}</div>;
+}
+
+const noSwrConfiguredLoader = serverLoader(async () => ({ ok: true }), {
+  id: 'noSwrDefaultPublicLoader',
+  scope: 'public',
+  serverStaleTime: 60_000,
+});
+
+function NoSwrConfiguredPage() {
+  const d = noSwrConfiguredLoader.read();
+  return <div>SWR Default: {String(d.ok)}</div>;
+}
 
 function QueryParamsEchoPage({ searchParams }: { searchParams: URLSearchParams }) {
   return <div data-testid="qs-echo">{searchParams.toString()}</div>;

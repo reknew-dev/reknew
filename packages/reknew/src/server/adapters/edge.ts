@@ -1,18 +1,24 @@
 import type {
+  CspDirectives,
   DebugLogEvent,
+  DocumentShellConfig,
+  PlatformAdapter,
   ReknewConfig,
   ReknewDebugOptions,
   RouteManifest,
   SsrShellCacheMode,
 } from '../../types';
+import { detectRuntimeMode, resolveServerRuntimeConfig } from '../config';
+import { parseCookieHeader } from '../cookies';
 import type { ActionHandlerOptions, AnyServerAction } from '../handlers/action-handler';
 import { handleApiRoute } from '../handlers/api-handler';
 import { handleImageRequest, type ImageHandlerOptions } from '../handlers/image-handler';
 import type { AnyServerLoader } from '../handlers/public-loader';
 import { handleRpcRequest } from '../handlers/rpc-dispatcher';
+import { resolveEffectiveSessionUser } from '../handlers/ssr/resolve-loaders';
 import { handleSsr } from '../handlers/ssr-handler';
 import { getAllServerActions, getAllServerLoaders } from '../loader-action';
-import { createServerMemoryCache, type ServerMemoryCache } from '../memory-cache';
+import type { ServerMemoryCache } from '../memory-cache';
 import { matchesMiddlewarePattern, runMiddleware } from '../middleware';
 import {
   createRequestContext,
@@ -43,6 +49,8 @@ export interface ReknewServerOptions {
   secrets?: [string, ...string[]];
   /** Deployment mode controlling default in-memory caching ('stateful' enables, 'serverless' disables). */
   mode?: 'stateful' | 'serverless';
+  /** Cache sizing and external store adapter options (supports storeAdapter in serverless mode). */
+  cache?: ReknewConfig['cache'];
   /** Optional external or pre-configured ServerMemoryCache instance. */
   memoryCache?: ServerMemoryCache;
   /** Optional Vite production manifest.json object for automatic JS/CSS asset resolution. */
@@ -59,6 +67,10 @@ export interface ReknewServerOptions {
   rootId?: string;
   /** Custom Content-Security-Policy header template containing `{nonce}` placeholder. */
   cspTemplate?: string;
+  /** Declarative Content-Security-Policy directives merged onto Reknew defaults. */
+  cspDirectives?: CspDirectives;
+  /** Custom attributes applied to <html> and <body> elements during SSR. */
+  document?: DocumentShellConfig;
   /** Custom cookie extractor for incoming requests. */
   getCookies?: (req: Request) => Record<string, string>;
   /** Custom headers extractor for incoming requests. */
@@ -71,12 +83,16 @@ export interface ReknewServerOptions {
   resolvePostActionContext?: ActionHandlerOptions['resolvePostActionContext'];
   /** Maximum request body size in bytes accepted by action handlers. */
   maxBodyBytes?: number;
+  /** Maximum decoded args query string length accepted by public loader GET requests. */
+  maxPublicLoaderArgsLength?: number;
   /** Maximum wait time in milliseconds for SHELL rendering before falling back to DYNAMIC SSR. */
   shellTimeoutMs?: number;
   /** Optional allowlist of query parameter keys included in SSR shell cache keys. */
   cacheQueryAllowlist?: string[];
   /** Optional list of query parameter keys excluded from SSR shell cache keys. */
   cacheQueryIgnore?: string[];
+  /** Default CDN stale-while-revalidate window in milliseconds for STATIC SSR HTML. */
+  staleWhileRevalidateMs?: number;
   /** Enforces same-origin checks on RPC/loader endpoints. */
   preventCrossSite?: boolean;
   /** Requires `X-Reknew-Request: 1` header on RPC endpoints. */
@@ -85,12 +101,31 @@ export interface ReknewServerOptions {
   shellCache?: SsrShellCacheMode;
   /** Enables structured debug logging or configures debug log options. */
   debug?: boolean | ReknewDebugOptions;
+  /** Platform integration hooks for distributed cache, CDN headers, tag purging, and waitUntil. */
+  platform?: PlatformAdapter;
   /** Callback invoked with structured debug log events. */
   onLog?: (event: DebugLogEvent) => void;
   /** Configuration and hooks for the built-in `/_reknew/image` optimization endpoint. */
   images?: ReknewConfig['images'] & {
     loadLocalAsset?: ImageHandlerOptions['loadLocalAsset'];
     transformImage?: ImageHandlerOptions['transformImage'];
+  };
+  /** Optional per-request manifest resolver (used by dev runtimes for dynamic route reloading). */
+  resolveManifest?: (request: Request) => Promise<RouteManifest> | RouteManifest;
+  /** Optional per-request loader registry resolver. */
+  resolveLoaders?: (
+    request: Request,
+  ) => Promise<Record<string, AnyServerLoader>> | Record<string, AnyServerLoader>;
+  /** Optional per-request action registry resolver. */
+  resolveActions?: (
+    request: Request,
+  ) => Promise<Record<string, AnyServerAction>> | Record<string, AnyServerAction>;
+  /** Optional handler overrides for dev runtime module-graph delegation. */
+  handlers?: {
+    handleRpcRequest?: typeof handleRpcRequest;
+    handleApiRoute?: typeof handleApiRoute;
+    handleSsr?: typeof handleSsr;
+    handleImageRequest?: typeof handleImageRequest;
   };
 }
 
@@ -148,31 +183,6 @@ export function resolveBootstrapAssets(
   return { bootstrapModules, stylesheets };
 }
 
-function parseCookies(cookieHeader: string | null): Record<string, string> {
-  const result: Record<string, string> = Object.create(null);
-  if (!cookieHeader) {
-    return result;
-  }
-  const pairs = cookieHeader.split(';');
-  for (const pair of pairs) {
-    const eqIdx = pair.indexOf('=');
-    if (eqIdx <= 0) {
-      continue;
-    }
-    const rawKey = pair.slice(0, eqIdx).trim();
-    const rawVal = pair.slice(eqIdx + 1).trim();
-    if (!rawKey || rawKey in result) {
-      continue;
-    }
-    try {
-      result[rawKey] = decodeURIComponent(rawVal);
-    } catch {
-      result[rawKey] = rawVal;
-    }
-  }
-  return result;
-}
-
 function mergeRegistries<T>(
   explicit: Record<string, T> | undefined,
   globalMap: Map<string, T>,
@@ -189,29 +199,7 @@ function mergeRegistries<T>(
   return merged;
 }
 
-/**
- * Detects whether the active server environment should run in `'stateful'` or `'serverless'` mode.
- */
-export function detectRuntimeMode(): 'stateful' | 'serverless' {
-  const proc = typeof process !== 'undefined' ? process : undefined;
-  const env = proc?.env;
-  if (env?.REKNEW_MODE === 'stateful' || env?.REKNEW_MODE === 'serverless') {
-    return env.REKNEW_MODE;
-  }
-  if (
-    env?.VERCEL ||
-    env?.AWS_LAMBDA_FUNCTION_NAME ||
-    env?.NETLIFY ||
-    env?.CF_PAGES ||
-    env?.DENO_DEPLOYMENT_ID
-  ) {
-    return 'serverless';
-  }
-  if (typeof process === 'undefined' && typeof caches !== 'undefined') {
-    return 'serverless';
-  }
-  return 'stateful';
-}
+export { detectRuntimeMode };
 
 /**
  * Creates a pure Web Standards `(request: Request) => Promise<Response>` handler for Reknew SSR and RPC endpoints.
@@ -219,6 +207,7 @@ export function detectRuntimeMode(): 'stateful' | 'serverless' {
 export function createRequestHandler(
   options: ReknewServerOptions,
 ): (request: Request) => Promise<Response> {
+  const resolved = resolveServerRuntimeConfig(options);
   const resolvedAssets = options.viteManifest
     ? resolveBootstrapAssets(
         options.viteManifest,
@@ -229,36 +218,29 @@ export function createRequestHandler(
   const bootstrapModules = options.bootstrapModules ?? resolvedAssets.bootstrapModules;
   const stylesheets = options.stylesheets ?? resolvedAssets.stylesheets;
 
-  const effectiveMode = options.mode ?? detectRuntimeMode();
-  const effectiveMemoryCache =
-    options.memoryCache ?? (effectiveMode === 'serverless' ? undefined : createServerMemoryCache());
-  const effectiveSecrets =
-    options.secrets ??
-    (typeof process !== 'undefined' && process.env?.REKNEW_SECRET
-      ? [process.env.REKNEW_SECRET]
-      : undefined);
+  const effectiveMemoryCache = resolved.memoryCache;
+  const effectiveSecrets = resolved.secrets;
 
   const getCookies =
-    options.getCookies ?? ((req: Request) => parseCookies(req.headers.get('cookie')));
-  const getHeaders = options.getHeaders ?? ((req: Request) => req.headers);
+    resolved.getCookies ?? ((req: Request) => parseCookieHeader(req.headers.get('cookie')));
+  const getHeaders = resolved.getHeaders ?? ((req: Request) => req.headers);
 
-  const dispatchInner = async (request: Request): Promise<Response> => {
-    const loaders = mergeRegistries(
-      options.loaders,
-      getAllServerLoaders() as Map<string, AnyServerLoader>,
-    );
-    const actions = mergeRegistries(
-      options.actions,
-      getAllServerActions() as Map<string, AnyServerAction>,
-    );
+  const effectiveHandleRpcRequest = options.handlers?.handleRpcRequest ?? handleRpcRequest;
+  const effectiveHandleApiRoute = options.handlers?.handleApiRoute ?? handleApiRoute;
+  const effectiveHandleSsr = options.handlers?.handleSsr ?? handleSsr;
+  const effectiveHandleImageRequest = options.handlers?.handleImageRequest ?? handleImageRequest;
 
+  const dispatchInner = async (
+    request: Request,
+    activeManifest: RouteManifest,
+  ): Promise<Response> => {
     const url = new URL(request.url);
     if (url.pathname === '/_reknew/image') {
-      return await handleImageRequest(request, {
-        allowedWidths: options.images?.breakpoints,
-        remoteDomains: options.images?.remoteDomains,
-        loadLocalAsset: options.images?.loadLocalAsset,
-        transformImage: options.images?.transformImage,
+      return await effectiveHandleImageRequest(request, {
+        allowedWidths: resolved.images?.breakpoints,
+        remoteDomains: resolved.images?.remoteDomains,
+        loadLocalAsset: resolved.images?.loadLocalAsset,
+        transformImage: resolved.images?.transformImage,
       });
     }
 
@@ -268,22 +250,23 @@ export function createRequestHandler(
       url.pathname.startsWith('/_reknew/action/');
 
     if (isRpcPath) {
+      const loaders = options.resolveLoaders
+        ? await options.resolveLoaders(request)
+        : mergeRegistries(options.loaders, getAllServerLoaders() as Map<string, AnyServerLoader>);
+      const actions = options.resolveActions
+        ? await options.resolveActions(request)
+        : mergeRegistries(options.actions, getAllServerActions() as Map<string, AnyServerAction>);
       const isPublicLoaderPath = url.pathname.startsWith('/_reknew/loader/');
       const cookies = isPublicLoaderPath ? {} : getCookies(request);
       const headers = getHeaders(request);
-      const activeUser = !isPublicLoaderPath ? getRequestContext()?.getSessionUser() : undefined;
       const sessionUser = !isPublicLoaderPath
-        ? activeUser !== undefined
-          ? activeUser
-          : options.getSessionUser
-            ? await options.getSessionUser(request)
-            : undefined
+        ? await resolveEffectiveSessionUser(request, { getSessionUser: resolved.getSessionUser })
         : undefined;
       const userScope = isPublicLoaderPath
         ? undefined
         : await deriveUserScope({
             request,
-            resolveUserScope: options.resolveUserScope,
+            resolveUserScope: resolved.resolveUserScope,
             sessionUser,
             userScopeSecret: effectiveSecrets?.[0],
           });
@@ -296,20 +279,22 @@ export function createRequestHandler(
         locals: !isPublicLoaderPath ? activeCtx?.getLocalsMap?.() : undefined,
       };
 
-      const rpcResponse = await handleRpcRequest(request, {
+      const rpcResponse = await effectiveHandleRpcRequest(request, {
         loaders,
         actions,
-        buildId: options.buildId,
+        buildId: resolved.buildId,
         userScope,
         memoryCache: effectiveMemoryCache,
+        platform: resolved.platform,
         contextInit,
         secrets: effectiveSecrets,
-        preventCrossSite: options.preventCrossSite,
-        requireReknewRequest: options.requireReknewRequest,
-        maxBodyBytes: options.maxBodyBytes,
-        resolvePostActionContext: options.resolvePostActionContext,
-        debug: options.debug,
-        onLog: options.onLog,
+        preventCrossSite: resolved.preventCrossSite,
+        requireReknewRequest: resolved.requireReknewRequest,
+        maxBodyBytes: resolved.maxBodyBytes,
+        maxPublicLoaderArgsLength: resolved.maxPublicLoaderArgsLength,
+        resolvePostActionContext: resolved.resolvePostActionContext,
+        debug: resolved.debug,
+        onLog: resolved.onLog,
       });
 
       if (rpcResponse) {
@@ -317,59 +302,81 @@ export function createRequestHandler(
       }
     }
 
-    const apiResponse = await handleApiRoute(request, {
-      manifest: options.manifest,
+    const apiResponse = await effectiveHandleApiRoute(request, {
+      manifest: activeManifest,
+      memoryCache: effectiveMemoryCache,
+      platform: resolved.platform,
       getCookies,
       getHeaders,
-      getSessionUser: options.getSessionUser,
+      getSessionUser: resolved.getSessionUser,
     });
     if (apiResponse) {
       return apiResponse;
     }
 
-    return await handleSsr(request, {
-      manifest: options.manifest,
+    return await effectiveHandleSsr(request, {
+      manifest: activeManifest,
       bootstrapModules,
       stylesheets,
-      buildId: options.buildId,
-      lang: options.lang,
-      rootId: options.rootId,
-      cspTemplate: options.cspTemplate,
+      buildId: resolved.buildId,
+      lang: resolved.lang,
+      rootId: resolved.rootId,
+      cspTemplate: resolved.cspTemplate,
+      cspDirectives: resolved.cspDirectives,
+      document: resolved.document,
       getCookies,
       getHeaders,
-      getSessionUser: options.getSessionUser,
-      resolveUserScope: options.resolveUserScope,
+      getSessionUser: resolved.getSessionUser,
+      resolveUserScope: resolved.resolveUserScope,
       userScopeSecret: effectiveSecrets?.[0],
       serverMemoryCache: effectiveMemoryCache,
-      shellCache: options.shellCache,
-      shellTimeoutMs: options.shellTimeoutMs,
-      cacheQueryAllowlist: options.cacheQueryAllowlist,
-      cacheQueryIgnore: options.cacheQueryIgnore,
-      debug: options.debug,
-      onLog: options.onLog,
+      shellCache: resolved.shellCache,
+      shellTimeoutMs: resolved.shellTimeoutMs,
+      cacheQueryAllowlist: resolved.cacheQueryAllowlist,
+      cacheQueryIgnore: resolved.cacheQueryIgnore,
+      staleWhileRevalidateMs: resolved.staleWhileRevalidateMs,
+      platform: resolved.platform,
+      debug: resolved.debug,
+      onLog: resolved.onLog,
     });
   };
 
   return async (request: Request): Promise<Response> => {
     try {
-      const mwDef = options.manifest.middleware;
+      const activeManifest = options.resolveManifest
+        ? await options.resolveManifest(request)
+        : options.manifest;
+      const mwDef = activeManifest.middleware;
       if (mwDef) {
         const url = new URL(request.url);
         if (matchesMiddlewarePattern(url.pathname, mwDef.config?.matcher)) {
-          const initialSessionUser = options.getSessionUser
-            ? await options.getSessionUser(request)
-            : undefined;
           const mwCtx = createRequestContext({
             currentScope: 'private',
             cookies: getCookies(request),
             headers: getHeaders(request),
-            sessionUser: initialSessionUser,
+            resolveSessionUser: resolved.getSessionUser
+              ? () => resolved.getSessionUser?.(request)
+              : undefined,
           });
-          return await runMiddleware(request, mwDef, mwCtx, () => dispatchInner(request));
+          return await runMiddleware(
+            request,
+            mwDef,
+            mwCtx,
+            async (rewrittenReq) => {
+              const targetReq = rewrittenReq ?? request;
+              const targetManifest =
+                rewrittenReq && options.resolveManifest
+                  ? await options.resolveManifest(rewrittenReq)
+                  : activeManifest;
+              return dispatchInner(targetReq, targetManifest);
+            },
+            effectiveMemoryCache,
+            resolved.platform,
+          );
         }
       }
 
-      return await dispatchInner(request);
+      return await dispatchInner(request, activeManifest);
     } catch {
       return new Response('Internal Server Error', {
         status: 500,

@@ -18,16 +18,15 @@ import React, {
   useState,
 } from 'react';
 import { preload } from 'react-dom';
+import { isErrorEnvelope, isNotFoundEnvelope, isRedirectEnvelope } from '../../shared/envelopes';
 import type {
   AnyServerLoader,
   AppRoutePath,
   DataCache,
   DebugLoaderLogEntry,
   DebugLoaderStatus,
-  ErrorEnvelope,
   HeadMetadata,
-  NotFoundEnvelope,
-  RedirectEnvelope,
+  NavigationBlocker,
   ReknewRouteMap,
   RouteManifest,
   RoutePreloadFunction,
@@ -43,7 +42,13 @@ import {
   partitionChunks,
 } from './client-telemetry';
 import { DataCacheContext } from './context';
-import { isSafeUrlScheme, isUnsafeMetaRefresh, sanitizeHeadAttributes } from './head';
+import {
+  getRouteHeads,
+  isSafeUrlScheme,
+  isUnsafeMetaRefresh,
+  mergeHeadMetadata,
+  sanitizeHeadAttributes,
+} from './head';
 import { createPrefetchQueue } from './prefetch-queue';
 
 export type PrefetchStrategy = 'public' | 'all' | 'intent' | 'none';
@@ -84,9 +89,10 @@ export interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>,
 export interface RouterContextValue {
   pathname: string;
   searchParams: URLSearchParams;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
+  navigate: (to: string, options?: { replace?: boolean; bypassBlocker?: boolean }) => void;
   isNavigating: boolean;
   manifest?: RouteManifest;
+  registerBlocker?: (fn: (nextTo: string, opts?: { replace?: boolean }) => boolean) => () => void;
 }
 
 export const RouterContext = createContext<RouterContextValue | null>(null);
@@ -95,6 +101,85 @@ export const ParamsContext = createContext<Record<string, string>>({});
 export { isReloadRequired, setReloadRequired };
 
 const ZERO_STALE_PREFETCH_COOLDOWN_MS = 2_000;
+const SCROLL_STORAGE_KEY = '__reknew_scroll_positions__';
+const MAX_SCROLL_POSITIONS = 50;
+
+function generateNavId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `nav_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function extractNavIdFromState(state: unknown): string | null {
+  if (state && typeof state === 'object') {
+    const candidate = (state as Record<string, unknown>).__reknewNavId;
+    if (typeof candidate === 'string' && candidate.length > 0) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function readScrollPositions(): Array<[string, { x: number; y: number }]> {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+  try {
+    const raw = window.sessionStorage?.getItem(SCROLL_STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const result: Array<[string, { x: number; y: number }]> = [];
+    for (const item of parsed) {
+      if (
+        Array.isArray(item) &&
+        typeof item[0] === 'string' &&
+        item[1] &&
+        typeof item[1] === 'object' &&
+        typeof (item[1] as Record<string, unknown>).x === 'number' &&
+        typeof (item[1] as Record<string, unknown>).y === 'number'
+      ) {
+        const coords = item[1] as { x: number; y: number };
+        result.push([item[0], { x: coords.x, y: coords.y }]);
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function saveScrollPosition(navId: string, x: number, y: number): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    const filtered = readScrollPositions().filter(([id]) => id !== navId);
+    filtered.push([navId, { x, y }]);
+    const trimmed =
+      filtered.length > MAX_SCROLL_POSITIONS
+        ? filtered.slice(filtered.length - MAX_SCROLL_POSITIONS)
+        : filtered;
+    window.sessionStorage?.setItem(SCROLL_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {}
+}
+
+function getSavedScrollPosition(navId: string): { x: number; y: number } | undefined {
+  const entries = readScrollPositions();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i];
+    if (item && item[0] === navId) {
+      return item[1];
+    }
+  }
+  return undefined;
+}
+
 const zeroStalePrefetchHistory = new WeakMap<
   DataCache,
   Map<string, { at: number; revision: number }>
@@ -244,31 +329,6 @@ export function useSearchParams<TOutput extends Record<string, unknown>, TInput 
   return [parsedValue, setSearchParams];
 }
 
-function isRedirectEnvelope(value: unknown): value is RedirectEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'redirect' &&
-    typeof (value as Record<string, unknown>).location === 'string'
-  );
-}
-
-function isNotFoundEnvelope(value: unknown): value is NotFoundEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'notFound'
-  );
-}
-
-function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as Record<string, unknown>).$type === 'error'
-  );
-}
-
 export { resolveLoaderArgs };
 
 interface RouteErrorBoundaryProps {
@@ -276,6 +336,7 @@ interface RouteErrorBoundaryProps {
   onRedirect: (location: string) => void;
   onNotFound: () => void;
   onError?: (error: unknown) => void;
+  onRenderError?: (error: unknown) => void;
   onReset?: () => void;
   loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
@@ -290,6 +351,8 @@ interface RouteErrorBoundaryState {
 }
 
 class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteErrorBoundaryState> {
+  static displayName = 'RouteErrorBoundary';
+
   constructor(props: RouteErrorBoundaryProps) {
     super(props);
     this.state = { hasError: false, error: null, prevResetKey: props.resetKey };
@@ -346,6 +409,8 @@ class RouteErrorBoundary extends React.Component<RouteErrorBoundaryProps, RouteE
         );
       }
 
+      this.props.onRenderError?.(this.state.error);
+
       if (this.props.errorComponent) {
         const ErrorComponent = this.props.errorComponent;
         return (
@@ -390,6 +455,7 @@ export interface RouterRootProps {
   loadingComponent?: ComponentType<unknown>;
   notFoundComponent?: ComponentType<unknown>;
   errorComponent?: ComponentType<{ error: unknown; reset: () => void }>;
+  onRouteError?: (error: unknown) => void;
   /** Internal flag enabled during static shell rendering to detect route-level suspension. */
   shellMode?: boolean;
   children?: ReactNode;
@@ -458,13 +524,38 @@ function syncHeadTags(meta: HeadMetadata): void {
       if (attrs.length === 0) {
         continue;
       }
-      const isCanonical = attrs.some(([k, v]) => k.toLowerCase() === 'rel' && v === 'canonical');
-      if (isCanonical) {
+      let relVal: string | undefined;
+      let hrefVal: string | undefined;
+      let asVal: string | undefined;
+      for (const [k, v] of attrs) {
+        const lower = k.toLowerCase();
+        if (lower === 'rel') {
+          relVal = v;
+        } else if (lower === 'href') {
+          hrefVal = v;
+        } else if (lower === 'as') {
+          asVal = v;
+        }
+      }
+      if (relVal === 'canonical' || relVal === 'manifest') {
         for (const existing of document.head.querySelectorAll('link')) {
           if (existing.getAttribute('data-reknew-head') === '1') {
             continue;
           }
-          if (existing.getAttribute('rel') === 'canonical') {
+          if (existing.getAttribute('rel') === relVal) {
+            existing.remove();
+          }
+        }
+      } else if (relVal && hrefVal) {
+        for (const existing of document.head.querySelectorAll('link')) {
+          if (existing.getAttribute('data-reknew-head') === '1') {
+            continue;
+          }
+          if (
+            existing.getAttribute('rel') === relVal &&
+            existing.getAttribute('href') === hrefVal &&
+            (asVal === undefined || existing.getAttribute('as') === asVal)
+          ) {
             existing.remove();
           }
         }
@@ -477,6 +568,31 @@ function syncHeadTags(meta: HeadMetadata): void {
       document.head.appendChild(el);
     }
   }
+  if (meta.scripts) {
+    const hasLdJson = meta.scripts.some(
+      (item) => 'json' in item && item.type === 'application/ld+json',
+    );
+    if (hasLdJson) {
+      for (const existing of document.head.querySelectorAll('script[type="application/ld+json"]')) {
+        if (existing.getAttribute('data-reknew-head') === '1') {
+          continue;
+        }
+        existing.remove();
+      }
+    }
+    for (const item of meta.scripts) {
+      if ('json' in item && item.type === 'application/ld+json') {
+        const el = document.createElement('script');
+        el.type = 'application/ld+json';
+        el.setAttribute('data-reknew-head', '1');
+        if (item.id) {
+          el.id = item.id;
+        }
+        el.textContent = JSON.stringify(item.json);
+        document.head.appendChild(el);
+      }
+    }
+  }
 }
 
 export function RouterRoot({
@@ -486,6 +602,7 @@ export function RouterRoot({
   loadingComponent,
   notFoundComponent,
   errorComponent,
+  onRouteError,
   shellMode,
   children,
 }: RouterRootProps) {
@@ -519,13 +636,63 @@ export function RouterRoot({
   const navStartTimeRef = useRef<number | null>(null);
   const initialTitleRef = useRef<string | null>(null);
   const pendingHashRef = useRef<string | null>(null);
+  const currentNavIdRef = useRef<string | null>(null);
+  const pendingScrollRestoreRef = useRef<{ x: number; y: number } | null>(null);
+  const blockersRef = useRef<Set<(nextTo: string, opts?: { replace?: boolean }) => boolean>>(
+    new Set(),
+  );
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+
+  const registerBlocker = useCallback(
+    (fn: (nextTo: string, opts?: { replace?: boolean }) => boolean) => {
+      blockersRef.current.add(fn);
+      return () => {
+        blockersRef.current.delete(fn);
+      };
+    },
+    [],
+  );
 
   useEffect(() => {
     if (typeof document !== 'undefined' && initialTitleRef.current === null) {
       initialTitleRef.current = document.title;
     }
+    let prevScrollRestoration: ScrollRestoration | null = null;
+    if (typeof window !== 'undefined') {
+      if (currentNavIdRef.current === null) {
+        const existingState =
+          window.history.state && typeof window.history.state === 'object'
+            ? (window.history.state as Record<string, unknown>)
+            : null;
+        const existingId = extractNavIdFromState(existingState);
+        const navId = existingId ?? generateNavId();
+        currentNavIdRef.current = navId;
+        if (!existingId) {
+          try {
+            const currentHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+            window.history.replaceState(
+              { ...(existingState ?? {}), __reknewNavId: navId },
+              '',
+              currentHref,
+            );
+          } catch {}
+        }
+      }
+      if ('scrollRestoration' in window.history) {
+        prevScrollRestoration = window.history.scrollRestoration;
+        window.history.scrollRestoration = 'manual';
+      }
+    }
+    return () => {
+      if (
+        prevScrollRestoration !== null &&
+        typeof window !== 'undefined' &&
+        'scrollRestoration' in window.history
+      ) {
+        window.history.scrollRestoration = prevScrollRestoration;
+      }
+    };
   }, []);
   const searchParamsKeyRef = useRef(searchParams.toString());
   searchParamsKeyRef.current = searchParams.toString();
@@ -565,6 +732,11 @@ export function RouterRoot({
       try {
         document.getElementById(decodeURIComponent(hashId))?.scrollIntoView?.();
       } catch {}
+    }
+    if (pendingScrollRestoreRef.current !== null && typeof window !== 'undefined') {
+      const pos = pendingScrollRestoreRef.current;
+      pendingScrollRestoreRef.current = null;
+      window.scrollTo?.(pos.x, pos.y);
     }
     if (
       navStartTimeRef.current !== null &&
@@ -677,15 +849,44 @@ export function RouterRoot({
         window.location.reload();
         return;
       }
+      const nextPathname = window.location.pathname;
+      const nextSearch = window.location.search;
+      const nextHash = window.location.hash;
+      const nextFullPath = `${nextPathname}${nextSearch}${nextHash}`;
+      const nextSearchParams = new URLSearchParams(nextSearch);
+      const isSameRoute =
+        nextPathname === pathnameRef.current &&
+        nextSearchParams.toString() === searchParamsKeyRef.current;
+      if (!isSameRoute && blockersRef.current.size > 0) {
+        let blocked = false;
+        for (const fn of blockersRef.current) {
+          if (fn(nextFullPath, { replace: false })) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) {
+          const prevUrl = `${pathnameRef.current}${searchParamsKeyRef.current ? `?${searchParamsKeyRef.current}` : ''}`;
+          window.history.pushState(
+            { __reknewNavId: currentNavIdRef.current ?? generateNavId() },
+            '',
+            prevUrl,
+          );
+          return;
+        }
+      }
       if (typeof window !== 'undefined' && window.__REKNEW_SHELL__) {
         window.__REKNEW_SHELL__ = false;
         cacheContext?.cache?.setSuspendOnMissing(false, { flushPending: true });
       }
-      const nextPathname = window.location.pathname;
-      const nextSearchParams = new URLSearchParams(window.location.search);
-      const isSameRoute =
-        nextPathname === pathnameRef.current &&
-        nextSearchParams.toString() === searchParamsKeyRef.current;
+      if (currentNavIdRef.current) {
+        saveScrollPosition(currentNavIdRef.current, window.scrollX, window.scrollY);
+      }
+      const targetNavId = extractNavIdFromState(window.history.state);
+      pendingScrollRestoreRef.current = targetNavId
+        ? (getSavedScrollPosition(targetNavId) ?? null)
+        : null;
+      currentNavIdRef.current = targetNavId ?? generateNavId();
       cacheContext?.cache.clearInitialRevalidateSkips();
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
       if (manifest) {
@@ -713,10 +914,45 @@ export function RouterRoot({
   }, [cacheContext, manifest, syncHoistedKeysForRoute]);
 
   const navigate = useCallback(
-    (to: string, options?: { replace?: boolean }) => {
+    (to: string, options?: { replace?: boolean; bypassBlocker?: boolean }) => {
       if (typeof window === 'undefined') return;
       if (!isSafeUrlScheme(to)) {
         return;
+      }
+
+      const currentQueryStr = searchParams.toString();
+      const currentRouteBase = `${pathname}${currentQueryStr ? `?${currentQueryStr}` : ''}`;
+      let parsed: { url: URL; isExternal: boolean; isNonHttp: boolean };
+      try {
+        parsed = parseNavigationUrl(to, currentRouteBase);
+      } catch {
+        if (options?.bypassBlocker !== true && blockersRef.current.size > 0) {
+          for (const fn of blockersRef.current) {
+            if (fn(to, { replace: options?.replace })) {
+              return;
+            }
+          }
+        }
+        if (isReloadRequired()) {
+          window.location.href = to;
+          return;
+        }
+        window.location.assign(to);
+        return;
+      }
+
+      const isSameRoute =
+        !parsed.isNonHttp &&
+        !parsed.isExternal &&
+        parsed.url.pathname === pathname &&
+        parsed.url.searchParams.toString() === currentQueryStr;
+
+      if (!isSameRoute && options?.bypassBlocker !== true && blockersRef.current.size > 0) {
+        for (const fn of blockersRef.current) {
+          if (fn(to, { replace: options?.replace })) {
+            return;
+          }
+        }
       }
 
       if (isReloadRequired()) {
@@ -727,16 +963,6 @@ export function RouterRoot({
       if (typeof window !== 'undefined' && window.__REKNEW_SHELL__) {
         window.__REKNEW_SHELL__ = false;
         cacheContext?.cache?.setSuspendOnMissing(false, { flushPending: true });
-      }
-
-      const currentQueryStr = searchParams.toString();
-      const currentRouteBase = `${pathname}${currentQueryStr ? `?${currentQueryStr}` : ''}`;
-      let parsed: { url: URL; isExternal: boolean; isNonHttp: boolean };
-      try {
-        parsed = parseNavigationUrl(to, currentRouteBase);
-      } catch {
-        window.location.assign(to);
-        return;
       }
 
       if (parsed.isNonHttp || parsed.isExternal) {
@@ -753,9 +979,6 @@ export function RouterRoot({
 
       const internalTarget = `${parsed.url.pathname}${parsed.url.search}${parsed.url.hash}`;
 
-      const isSameRoute =
-        parsed.url.pathname === pathname && parsed.url.searchParams.toString() === currentQueryStr;
-
       cacheContext?.cache.clearInitialRevalidateSkips();
       navStartTimeRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
       if (manifest) {
@@ -764,10 +987,19 @@ export function RouterRoot({
       setNotFoundMode('none');
       setIsNavigating(isSameRoute ? false : Boolean(manifest));
 
+      pendingScrollRestoreRef.current = null;
+      if (currentNavIdRef.current) {
+        saveScrollPosition(currentNavIdRef.current, window.scrollX, window.scrollY);
+      }
+
       if (options?.replace) {
-        window.history.replaceState(null, '', internalTarget);
+        const replaceNavId = currentNavIdRef.current ?? generateNavId();
+        currentNavIdRef.current = replaceNavId;
+        window.history.replaceState({ __reknewNavId: replaceNavId }, '', internalTarget);
       } else {
-        window.history.pushState(null, '', internalTarget);
+        const nextNavId = generateNavId();
+        window.history.pushState({ __reknewNavId: nextNavId }, '', internalTarget);
+        currentNavIdRef.current = nextNavId;
       }
 
       syncHoistedKeysForRoute(parsed.url.pathname, parsed.url.searchParams);
@@ -800,7 +1032,8 @@ export function RouterRoot({
     if (resolvedVersion < 0 || typeof document === 'undefined') {
       return;
     }
-    if (!matched?.head) {
+    const routeHeads = getRouteHeads(matched);
+    if (routeHeads.length === 0) {
       clearManagedHeadTags();
       if (initialTitleRef.current !== null && document.title !== initialTitleRef.current) {
         document.title = initialTitleRef.current;
@@ -809,61 +1042,85 @@ export function RouterRoot({
     }
     let cancelled = false;
     let latestCallId = 0;
-    let fetchedHeadLoader = false;
-    const headDef = matched.head;
+    const fetchedHeadLoaders = new Set<object>();
     const effectiveSearchParams = new URLSearchParams(searchParamsKey);
-    const headArgs = headDef.loader
-      ? headDef.getArgs
-        ? headDef.getArgs({ params: currentParams, searchParams: effectiveSearchParams })
-        : currentParams
-      : undefined;
+    const headEntries = routeHeads.map((headDef) => ({
+      headDef,
+      headArgs: headDef.loader
+        ? headDef.getArgs
+          ? headDef.getArgs({ params: currentParams, searchParams: effectiveSearchParams })
+          : currentParams
+        : undefined,
+    }));
 
     const updateHead = () => {
-      let headData: unknown;
-      if (headDef.loader && cacheContext) {
-        headData = cacheContext.cache.getData(headDef.loader, headArgs);
-        if (headData === undefined) {
-          if (!fetchedHeadLoader) {
-            fetchedHeadLoader = true;
-            void cacheContext.cache.fetch(headDef.loader, headArgs).catch(() => {});
+      const headDatas: unknown[] = [];
+      for (const { headDef, headArgs } of headEntries) {
+        let headData: unknown;
+        if (headDef.loader && cacheContext) {
+          headData = cacheContext.cache.getData(headDef.loader, headArgs);
+          if (headData === undefined) {
+            if (!fetchedHeadLoaders.has(headDef.loader)) {
+              fetchedHeadLoaders.add(headDef.loader);
+              void cacheContext.cache.fetch(headDef.loader, headArgs).catch(() => {});
+            }
+            return;
           }
-          return;
+          if (isRedirectEnvelope(headData) || isNotFoundEnvelope(headData)) {
+            return;
+          }
         }
-        if (isRedirectEnvelope(headData) || isNotFoundEnvelope(headData)) {
-          return;
-        }
+        headDatas.push(headData);
       }
       const callId = ++latestCallId;
-      let resolvedMetaPromise: Promise<HeadMetadata>;
+      let resolvedMetasPromise: Promise<HeadMetadata[]>;
       try {
-        resolvedMetaPromise = Promise.resolve(
-          headDef.resolve({
-            data: headData,
-            params: currentParams,
-            searchParams: effectiveSearchParams,
-          }),
+        resolvedMetasPromise = Promise.all(
+          headEntries.map(({ headDef }, idx) =>
+            Promise.resolve(
+              headDef.resolve({
+                data: headDatas[idx],
+                params: currentParams,
+                searchParams: effectiveSearchParams,
+              }),
+            ),
+          ),
         );
       } catch {
         return;
       }
-      resolvedMetaPromise
-        .then((meta) => {
-          if (!cancelled && callId === latestCallId && meta) {
-            syncHeadTags(meta);
+      resolvedMetasPromise
+        .then((metas) => {
+          if (!cancelled && callId === latestCallId) {
+            const merged = mergeHeadMetadata(metas);
+            if (
+              !merged.title &&
+              initialTitleRef.current !== null &&
+              document.title !== initialTitleRef.current
+            ) {
+              document.title = initialTitleRef.current;
+            }
+            syncHeadTags(merged);
           }
         })
         .catch(() => {});
     };
 
     updateHead();
-    const unsubscribe =
-      headDef.loader && cacheContext?.cache?.subscribe
-        ? cacheContext.cache.subscribe(headDef.loader, headArgs, updateHead)
-        : undefined;
+    const unsubscribers: Array<() => void> = [];
+    if (cacheContext?.cache?.subscribe) {
+      for (const { headDef, headArgs } of headEntries) {
+        if (headDef.loader) {
+          unsubscribers.push(cacheContext.cache.subscribe(headDef.loader, headArgs, updateHead));
+        }
+      }
+    }
 
     return () => {
       cancelled = true;
-      unsubscribe?.();
+      for (const unsub of unsubscribers) {
+        unsub();
+      }
     };
   }, [matched, currentParams, searchParamsKey, cacheContext, resolvedVersion]);
 
@@ -916,6 +1173,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundMode('root')}
           onError={() => setIsNavigating(false)}
+          onRenderError={onRouteError}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
@@ -940,6 +1198,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => {}}
           onError={() => setIsNavigating(false)}
+          onRenderError={onRouteError}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
@@ -977,6 +1236,7 @@ export function RouterRoot({
           onRedirect={(location) => navigate(location, { replace: true })}
           onNotFound={() => setNotFoundMode('root')}
           onError={() => setIsNavigating(false)}
+          onRenderError={onRouteError}
           onReset={() => cacheContext?.cache?.clearErrorEntries?.()}
           loadingComponent={EffectiveLoading}
           notFoundComponent={EffectiveNotFound}
@@ -1005,8 +1265,9 @@ export function RouterRoot({
       navigate,
       isNavigating,
       manifest,
+      registerBlocker,
     }),
-    [pathname, searchParams, navigate, isNavigating, manifest],
+    [pathname, searchParams, navigate, isNavigating, manifest, registerBlocker],
   );
 
   return (
@@ -1292,29 +1553,35 @@ export function Link({
             if (loaderTasks.length > 0) {
               await Promise.allSettled(loaderTasks);
             }
-            const head = matched.head;
-            if (!head) {
+            const routeHeads = getRouteHeads(matched);
+            if (routeHeads.length === 0) {
               return;
             }
             try {
               const targetSearchParams = new URLSearchParams(targetQuery);
-              let headData: unknown;
-              if (head.loader && cacheContext) {
-                const headArgs = head.getArgs
-                  ? head.getArgs({ params: matched.params, searchParams: targetSearchParams })
-                  : matched.params;
-                headData = cacheContext.cache.getData(head.loader, headArgs);
-                if (headData === undefined) {
-                  return;
+              const metas: HeadMetadata[] = [];
+              for (const head of routeHeads) {
+                let headData: unknown;
+                if (head.loader && cacheContext) {
+                  const headArgs = head.getArgs
+                    ? head.getArgs({ params: matched.params, searchParams: targetSearchParams })
+                    : matched.params;
+                  headData = cacheContext.cache.getData(head.loader, headArgs);
+                  if (headData === undefined) {
+                    return;
+                  }
                 }
+                metas.push(
+                  await head.resolve({
+                    data: headData,
+                    params: matched.params,
+                    searchParams: targetSearchParams,
+                  }),
+                );
               }
-              const meta = await head.resolve({
-                data: headData,
-                params: matched.params,
-                searchParams: targetSearchParams,
-              });
-              if (meta?.preloadImages) {
-                for (const imgUrl of meta.preloadImages) {
+              const merged = mergeHeadMetadata(metas);
+              if (merged.preloadImages) {
+                for (const imgUrl of merged.preloadImages) {
                   if (typeof imgUrl === 'string' && isSafeUrlScheme(imgUrl)) {
                     preload(imgUrl, { as: 'image' });
                   }
@@ -1464,4 +1731,76 @@ export function Link({
       {children}
     </a>
   );
+}
+
+export type { NavigationBlocker };
+
+/**
+ * Intercepts CSR route transitions and browser tab unloads while `shouldBlock` evaluates truthy.
+ */
+export function useBlocker(
+  shouldBlock: boolean | ((nextTo: string) => boolean),
+): NavigationBlocker {
+  const { navigate, registerBlocker } = useRouter();
+  const [blockedState, setBlockedState] = useState<{ location: string; replace?: boolean } | null>(
+    null,
+  );
+  const shouldBlockRef = useRef(shouldBlock);
+  shouldBlockRef.current = shouldBlock;
+
+  useEffect(() => {
+    if (!registerBlocker) {
+      return;
+    }
+    return registerBlocker((nextTo: string, opts?: { replace?: boolean }) => {
+      const active =
+        typeof shouldBlockRef.current === 'function'
+          ? shouldBlockRef.current(nextTo)
+          : shouldBlockRef.current;
+      if (active) {
+        setBlockedState({ location: nextTo, replace: opts?.replace });
+        return true;
+      }
+      return false;
+    });
+  }, [registerBlocker]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !shouldBlock) {
+      return;
+    }
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const active =
+        typeof shouldBlockRef.current === 'function'
+          ? shouldBlockRef.current('')
+          : shouldBlockRef.current;
+      if (active) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [shouldBlock]);
+
+  const reset = useCallback(() => {
+    setBlockedState(null);
+  }, []);
+
+  const proceed = useCallback(() => {
+    const target = blockedState;
+    setBlockedState(null);
+    if (target !== null) {
+      navigate(target.location, { replace: target.replace, bypassBlocker: true });
+    }
+  }, [blockedState, navigate]);
+
+  return {
+    state: blockedState !== null ? 'blocked' : 'unblocked',
+    nextLocation: blockedState?.location,
+    proceed,
+    reset,
+  };
 }

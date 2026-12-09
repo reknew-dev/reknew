@@ -55,6 +55,20 @@ export interface ServerCacheStoreAdapter {
   invalidateTags(tags: string[]): Promise<void>;
 }
 
+/** Minimal key-value storage backend required by createKvCacheAdapter. */
+export interface KvCacheBackend {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, ttlSeconds?: number): Promise<void>;
+  del(key: string): Promise<void>;
+  incr(key: string): Promise<number>;
+  mget?(keys: string[]): Promise<Array<string | null>>;
+}
+
+/** Options for createKvCacheAdapter. */
+export interface KvCacheAdapterOptions {
+  keyPrefix?: string;
+}
+
 /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
 export type SsrShellCacheMode = 'all' | 'static-only' | 'off';
 
@@ -66,12 +80,20 @@ export interface ReknewConfig {
     storeAdapter?: ServerCacheStoreAdapter;
     enableLocalCache?: boolean;
   };
+  /** Platform integration hooks for distributed cache storage, CDN headers, tag purging, and waitUntil. */
+  platform?: PlatformAdapter;
+  /** Vercel Build Output API v3 deployment configuration. */
+  vercel?: VercelAdapterConfig;
   security: {
     secrets: [string, ...string[]];
     serverOnlyPackages?: string[];
     preventPublicLoaderCrossSite?: boolean;
     requireReknewRequest?: boolean;
     maxActionBodyBytes?: number;
+    /** Maximum decoded args query string length for public loader GET requests. Default: 1024. */
+    maxPublicLoaderArgsLength?: number;
+    /** Declarative CSP directives merged onto Reknew defaults. */
+    csp?: CspDirectives;
   };
   ssr?: {
     shellTimeoutMs?: number;
@@ -79,6 +101,10 @@ export interface ReknewConfig {
     cacheQueryIgnore?: string[];
     /** Controls SSR shell caching behavior: 'all' (STATIC + SHELL), 'static-only' (STATIC only), or 'off' (disabled). Default: 'all'. */
     shellCache?: SsrShellCacheMode;
+    /** Default CDN stale-while-revalidate window in milliseconds for STATIC SSR HTML. Default: 60000. */
+    staleWhileRevalidateMs?: number;
+    /** Custom attributes applied to <html> and <body> elements during SSR. */
+    document?: DocumentShellConfig;
   };
   images?: {
     breakpoints?: number[];
@@ -107,11 +133,65 @@ export interface ReknewConfig {
   };
 }
 
+/** Declarative Content-Security-Policy directives merged onto Reknew defaults. */
+export interface CspDirectives {
+  defaultSrc?: string[];
+  scriptSrc?: string[];
+  styleSrc?: string[];
+  imgSrc?: string[];
+  fontSrc?: string[];
+  connectSrc?: string[];
+  frameSrc?: string[];
+  mediaSrc?: string[];
+  workerSrc?: string[];
+  manifestSrc?: string[];
+  objectSrc?: string[];
+  baseUri?: string[];
+}
+
+/** Custom attributes applied to <html> and <body> elements during SSR. */
+export interface DocumentShellConfig {
+  htmlAttributes?: Record<string, string>;
+  bodyAttributes?: Record<string, string>;
+}
+
+/** Platform-native integration hooks for distributed caching, CDN headers, tag purging, and background tasks. */
+export interface PlatformAdapter {
+  readonly name: string;
+  cacheStore?: ServerCacheStoreAdapter;
+  formatCdnHeaders?: (meta: {
+    sMaxAgeSeconds: number;
+    swrSeconds?: number;
+    tags: string[];
+  }) => Record<string, string>;
+  purgeCdnTags?: (tags: string[]) => Promise<void>;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+/** State and controls returned by useBlocker() to guard unsaved navigation transitions. */
+export interface NavigationBlocker {
+  readonly state: 'unblocked' | 'blocked';
+  readonly nextLocation: string | undefined;
+  proceed: () => void;
+  reset: () => void;
+}
+
+/** Configuration options for Vercel Build Output API v3 deployment output. */
+export interface VercelAdapterConfig {
+  runtime?: 'nodejs20.x' | 'nodejs22.x';
+  regions?: string[];
+  maxDuration?: number;
+  memory?: number;
+  nativeCache?: boolean;
+}
+
 export type PublicLoaderOptions<TOutput, TInput = TOutput> = {
   scope: 'public';
   schema?: Schema<TOutput, TInput>;
   cacheTag?: (args: TOutput) => CacheTag[];
   serverStaleTime?: number;
+  /** Optional CDN stale-while-revalidate window in milliseconds. */
+  serverSwrTime?: number;
   staleTime?: number;
   gcTime?: number;
   revalidateOnFocus?: boolean;
@@ -447,13 +527,35 @@ export interface BatchResponsePayload {
 }
 
 /**
+ * Script element entry declared in HeadMetadata.
+ */
+export type HeadScriptEntry =
+  | {
+      type: 'application/ld+json';
+      json: unknown;
+      id?: string;
+    }
+  | {
+      src: string;
+      async?: boolean;
+      defer?: boolean;
+      id?: string;
+    }
+  | {
+      inline: string;
+      id?: string;
+    };
+
+/**
  * Metadata tags for the document head.
  */
 export interface HeadMetadata {
   title?: string;
+  titleTemplate?: string;
   meta?: Array<Record<string, string | undefined>>;
   links?: Array<Record<string, string | undefined>>;
   preloadImages?: string[];
+  scripts?: HeadScriptEntry[];
 }
 
 /**
@@ -507,7 +609,9 @@ export interface MatchedRoute {
   error?: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
   notFound?: ComponentType<any>;
+  notFoundHead?: AnyHeadDefinition;
   head?: AnyHeadDefinition;
+  heads?: AnyHeadDefinition[];
   loaders?: AnyServerLoader[];
   preloadLoaders?: RoutePreloadFunction;
   preloadChunk?: () => Promise<unknown>;
@@ -553,9 +657,12 @@ export interface MiddlewareConfig {
 /** Context argument passed to app/middleware.ts. */
 export interface MiddlewareContext {
   next: () => Promise<Response>;
+  /** Rewrites the request internally to another pathname/URL without sending an HTTP redirect. */
+  rewrite: (target: string | URL) => Promise<Response>;
   requestId: string;
   getCookies: () => Record<string, string>;
   getSessionUser: <T = unknown>() => T | undefined;
+  resolveSessionUser: <T = unknown>() => Promise<T | undefined>;
   setSessionUser: (user: unknown) => void;
   set: <T = unknown>(key: string, value: T) => void;
   get: <T = unknown>(key: string) => T | undefined;
@@ -596,7 +703,9 @@ export interface RouteManifest {
     error?: ComponentType<any>;
     // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
     notFound?: ComponentType<any>;
+    notFoundHead?: AnyHeadDefinition;
     head?: AnyHeadDefinition;
+    heads?: AnyHeadDefinition[];
     loaders?: AnyServerLoader[];
     preloadLoaders?: RoutePreloadFunction;
     preloadChunk?: () => Promise<unknown>;
@@ -611,6 +720,7 @@ export interface RouteManifest {
   rootLayout?: ComponentType<any>;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root not-found component
   notFound?: ComponentType<any>;
+  notFoundHead?: AnyHeadDefinition;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root error component
   error?: ComponentType<any>;
 }

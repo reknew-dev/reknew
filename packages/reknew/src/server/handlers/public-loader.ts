@@ -1,7 +1,9 @@
 import { canonicalJson, normalizeLoaderData } from '../../runtime/cache/canonical-json';
-import type { ServerCacheEntry } from '../../types';
+import { isControlEnvelope } from '../../shared/envelopes';
+import type { PlatformAdapter, ServerCacheEntry } from '../../types';
 import { generateWeakEtag, matchesIfNoneMatch } from '../etag';
 import { invokeValidatedLoader, type ServerLoader } from '../loader-action';
+import { parseSchemaWithEmptyObjectFallback } from '../loader-key';
 import type { ServerMemoryCache } from '../memory-cache';
 import {
   createRequestContext,
@@ -9,19 +11,12 @@ import {
   runWithRequestContext,
 } from '../request-context';
 import { verifyRevisionToken } from '../revision-token';
+import { applyPublicCacheHeaders } from './ssr/html-document';
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous server loader registry
 export type AnyServerLoader = ServerLoader<any, any>;
 
 const CONTROL_ENVELOPE_SENTINEL = Symbol('reknewControlEnvelope');
-
-function isControlEnvelope(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const envelopeType = (value as Record<string, unknown>).$type;
-  return envelopeType === 'redirect' || envelopeType === 'notFound' || envelopeType === 'error';
-}
 
 function resolveCachedEntryState(cached: ServerCacheEntry): {
   data: unknown;
@@ -74,6 +69,9 @@ export interface PublicLoaderHandlerOptions {
   secrets?: [string, ...string[]];
   preventCrossSite?: boolean;
   requireReknewRequest?: boolean;
+  /** Maximum decoded args query string length accepted by this handler. Default: 1024. */
+  maxArgsLength?: number;
+  platform?: PlatformAdapter;
 }
 
 export async function handlePublicLoader(
@@ -109,12 +107,13 @@ export async function handlePublicLoader(
   const isReloadRequired =
     options.buildId !== undefined && clientBuildId !== null && clientBuildId !== options.buildId;
 
+  const maxArgsLength = options.maxArgsLength ?? 1024;
   const argsParam = url.searchParams.get('args');
-  if (argsParam && argsParam.length > 1024) {
+  if (argsParam && argsParam.length > maxArgsLength) {
     return new Response('URI Too Long', { status: 414 });
   }
 
-  let args: unknown = {};
+  let args: unknown;
   if (argsParam) {
     try {
       args = JSON.parse(argsParam);
@@ -132,10 +131,10 @@ export async function handlePublicLoader(
     return new Response('Loader is not public', { status: 403 });
   }
 
-  let validatedArgs = args;
+  let validatedArgs: unknown = args ?? {};
   if (loader.options.schema) {
     try {
-      validatedArgs = loader.options.schema.parse(args);
+      validatedArgs = parseSchemaWithEmptyObjectFallback(loader.options.schema, args);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return new Response(`Schema validation failed: ${message}`, {
@@ -146,6 +145,8 @@ export async function handlePublicLoader(
 
   const serverStaleTime = Math.max(0, loader.options.serverStaleTime ?? 300_000);
   const sMaxAge = Math.floor(serverStaleTime / 1000);
+  const rawSwr = (loader.options as { serverSwrTime?: number }).serverSwrTime;
+  const swrSeconds = rawSwr !== undefined ? Math.max(0, Math.floor(rawSwr / 1000)) : undefined;
   const ifNoneMatch = request.headers.get('if-none-match');
   const rev = url.searchParams.get('rev');
 
@@ -180,12 +181,14 @@ export async function handlePublicLoader(
     } else if (isControl) {
       headers.set('Cache-Control', 'private, no-store');
     } else {
-      headers.set('Cache-Control', `public, max-age=0, s-maxage=${sMaxAge}`);
+      applyPublicCacheHeaders(headers, {
+        sMaxAgeSeconds: sMaxAge,
+        swrSeconds,
+        tags,
+        platform: options.platform,
+      });
       if (ageSeconds !== undefined && ageSeconds >= 0) {
         headers.set('Age', String(ageSeconds));
-      }
-      if (tags.length > 0) {
-        headers.set('Cache-Tag', tags.join(', '));
       }
     }
     if (isReloadRequired) {
