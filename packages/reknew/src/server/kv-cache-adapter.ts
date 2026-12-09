@@ -1,3 +1,4 @@
+import { isFullCacheKey, parseCacheKey } from '../runtime/cache/canonical-json';
 import type {
   CacheKey,
   KvCacheAdapterOptions,
@@ -13,6 +14,10 @@ interface StoredKvPayload {
 }
 
 function extractLoaderPrefix(key: string): string | null {
+  if (isFullCacheKey(key)) {
+    const { loaderId } = parseCacheKey(key);
+    return loaderId.length > 0 ? `${loaderId}:` : null;
+  }
   const sepIdx = key.indexOf(':');
   return sepIdx > 0 ? key.slice(0, sepIdx + 1) : null;
 }

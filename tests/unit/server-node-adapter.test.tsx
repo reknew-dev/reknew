@@ -492,6 +492,11 @@ describe('Node.js production HTTP and static asset adapter', () => {
     expect(compressedRes.statusCode).toBe(200);
     expect(compressedRes.headers['content-encoding']).toBe('gzip');
     expect(compressedRes.headers.vary).toBe('Accept-Encoding');
+
+    const uncompressedRes = await sendHttpRequest(port, '/assets/bundle-2kb.js');
+    expect(uncompressedRes.statusCode).toBe(200);
+    expect(uncompressedRes.headers['content-encoding']).toBeUndefined();
+    expect(uncompressedRes.headers.vary).toBe('Accept-Encoding');
   });
 });
 

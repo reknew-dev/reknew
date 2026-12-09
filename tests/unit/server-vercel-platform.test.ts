@@ -163,4 +163,41 @@ describe('createVercelPlatformAdapter', () => {
       'Vercel-Cache-Tag': 'articles, home',
     });
   });
+
+  it('extracts canonical prefix tags for colon-containing loaderId values', async () => {
+    const cacheSetSpy = vi.fn(
+      async (_key: string, _entry: unknown, _opts?: { ttl?: number; tags?: string[] }) => {},
+    );
+    const expireTagSpy = vi.fn(async (_tags: string | string[]) => {});
+
+    const platform = createVercelPlatformAdapter({
+      vercelFunctions: {
+        getCache: () => ({
+          get: async () => null,
+          set: cacheSetSpy,
+          delete: async () => {},
+          expireTag: expireTagSpy,
+        }),
+      },
+    });
+
+    await platform.cacheStore?.set('ns:posts:{"id":"1"}', {
+      jsonPayload: '{"ok":true}',
+      etag: 'W/"1"',
+      tags: ['post:1'],
+      createdAt: Date.now(),
+      ttlMs: 10_000,
+    });
+
+    expect(cacheSetSpy).toHaveBeenCalledWith(
+      'ns:posts:{"id":"1"}',
+      expect.any(Object),
+      expect.objectContaining({
+        tags: expect.arrayContaining(['post:1', '__rk_prefix:ns:posts:']),
+      }),
+    );
+
+    await platform.cacheStore?.deleteByPrefix?.('ns:posts:');
+    expect(expireTagSpy).toHaveBeenCalledWith(['__rk_prefix:ns:posts:']);
+  });
 });
