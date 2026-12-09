@@ -1,5 +1,41 @@
 # reknew
 
+## 0.3.0
+
+### Minor Changes
+
+- 2951b01: Add `serverSwrTime` on public loaders and `ssr.staleWhileRevalidateMs` config to customize `stale-while-revalidate` in `Cache-Control` headers across SSR HTML and public loader RPC responses.
+- 58ca17b: Add declarative `CspDirectives` (`buildCspHeader` / `security.csp`) and `DocumentShellConfig` (`ssr.document.htmlAttributes` / `bodyAttributes`) for SSR HTML responses.
+- 48ac8dd: Extend `HeadMetadata` with `titleTemplate` and `scripts` (JSON-LD, external `src`, and CSP `nonce`-injected `inline` scripts), and export `mergeHeadMetadata()` for pure multi-layer metadata composition.
+- fc7676b: Wire hierarchical layout-to-page `heads[]` merging via `mergeHeadMetadata()` across Vite virtual manifests, SSR rendering, and CSR navigation with client JSON-LD `<script>` DOM synchronization.
+- 468ea1c: Add `createKvCacheAdapter`, `KvCacheBackend`, and `KvCacheAdapterOptions` in `reknew/server` and `reknew/types` for O(1) tag-versioned distributed caching across serverless instances.
+- af0341b: Evaluate `getSessionUser` lazily via `RequestContext.resolveSessionUserAsync` and expose `MiddlewareContext.resolveSessionUser()` to eliminate redundant session lookups on static routes.
+- 6a0c4c1: Add internal `rewrite(target)` support to `MiddlewareContext` so middleware can dispatch to an alternate route or query without issuing an HTTP redirect.
+- bd5a928: Add Weak ETag `304` negotiation, PWA-safe `Cache-Control` rules (`/sw.js`, `.webmanifest`), and on-the-fly Brotli/Gzip compression to Node.js static asset serving.
+- f10f201: Add the `PlatformAdapter` core abstraction (`cacheStore`, `formatCdnHeaders`, `purgeCdnTags`, `waitUntil`) across `ReknewConfig`, `ReknewServerOptions`, public loaders, SSR, API routes, server actions, and middleware.
+- 26522d0: Save per-history-entry scroll positions in `sessionStorage` before navigation and restore them upon `popstate` back/forward navigation.
+- ea5a643: Add the `useBlocker(shouldBlock)` hook and `NavigationBlocker` interface for intercepting CSR route transitions (`proceed()` / `reset()`) and protecting against accidental tab closes via `beforeunload`.
+- 5c2688d: Return HTTP 500 with `Cache-Control: private, no-store, no-cache` when SSR route boundaries catch fatal errors outside `<Suspense>`, render route/root `error.tsx` on server crashes, and support `notFoundHead` metadata on 404 responses with a `<meta name="robots" content="noindex"/>` default.
+- 6719882: Add the Vercel Build Output API v3 adapter (`emitVercelBuildOutput`, `VercelAdapterConfig`, `--adapter vercel`, and `VERCEL=1` auto-detection) with `@vercel/nft` dependency tracing and `supportsResponseStreaming`.
+- 8fc22e7: Add `createVercelPlatformAdapter` in `reknew/server` integrating `@vercel/functions` Runtime Cache (`getCache`), `Vercel-CDN-Cache-Control` / `Vercel-Cache-Tag` headers, `invalidateByTag`, and `waitUntil` with safe zero-dependency fallback.
+
+### Patch Changes
+
+- 1c9d818: Extract `flushContextInvalidations()` and flush `invalidate()` tags and loader keys automatically after `handleApiRoute` and `runMiddleware`.
+- 02abfac: Use canonical key parsing when extracting loader prefixes for `loaderId` values containing colons in `createKvCacheAdapter` and `createVercelPlatformAdapter`, and emit `Vary: Accept-Encoding` for compressible Node.js static assets even when served uncompressed.
+- 3ee94fc: Consolidate duplicated control-envelope guards, cookie header parsing, CSRF validation, and response header merging utilities into single-source internal modules.
+- ba1e13e: Re-resolve route manifests on middleware rewrites inside `createRequestHandler`, merge and forward `platform` adapters (including `platform.cacheStore`) in Vite dev server, and block client-side non-RPC or wildcard `.server` re-exports at compile time.
+- 5d090dd: Defer `getSessionUser` evaluation on pure-public SSR cache misses and API routes unless lazily requested, wrap 500 `error.tsx` renders in `<RouterRoot>`, isolate `SHELL` route `head.resolve` in `publicShellCtx`, and forward CSP nonces to 404 head scripts.
+- 8050ea4: Improve static loader hoisting accuracy in `manifest-generator.ts` by removing the `endsWith('Loader')` heuristic, skipping TypeScript type-only imports/exports during module traversal, and requiring resolved loader modules on disk.
+- f943a85: Refactor internal SSR handler helpers into dedicated `html-document`, `resolve-loaders`, and `render-not-found` modules.
+- a76180d: Use `parseSchemaWithEmptyObjectFallback` when `?args=` is omitted on public loader requests and add configurable `security.maxPublicLoaderArgsLength` (default: 1024).
+- feb8bfb: Intercept browser `popstate` navigations and preserve `{ replace }` options in `useBlocker`, deduplicate unmanaged SSR `<link>` elements during client head synchronization, and manage `window.history.scrollRestoration = 'manual'` while `RouterRoot` is mounted.
+- 464df97: Extract shared streaming Node-to-Web HTTP bridge utilities (`src/server/http-bridge.ts`) used by both the Node adapter and the Vite dev server plugin.
+- f6918b0: Strip non-RPC value exports from `.server.*` modules during client transforms and reject non-RPC client imports from server modules at compile time.
+- 16ad45e: Centralize server runtime configuration normalization in `src/server/config.ts` and support `cache.storeAdapter` in serverless `createEdgeHandler` / `createRequestHandler`.
+- ad6ab81: Preserve pnpm nested symlinks and monorepo workspace aliases during `@vercel/nft` dependency tracing in `emitVercelBuildOutput`, and enforce `mode: 'serverless'` after spreading user config in the generated Vercel handler entry.
+- 349ff57: Extend `createRequestHandler` with dynamic `resolveManifest`, `resolveLoaders`, `resolveActions`, and `handlers` hooks and delegate Vite dev middleware requests through `createRequestHandler`.
+
 ## 0.2.0
 
 ### Minor Changes
