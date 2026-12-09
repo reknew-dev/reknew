@@ -1391,7 +1391,129 @@ describe('handleSsr streaming SSR handler', () => {
     expect(html).toContain('<link rel="manifest" href="/manifest.json"/>');
     expect(html).toContain('<script type="application/ld+json">{"@type":"Article"}</script>');
   });
+
+  it('wraps error.tsx in RouterRoot during HTTP 500 SSR error responses so Link renders', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) =>
+        pathname === '/boom-link'
+          ? {
+              id: 'boom-link',
+              pattern: '/boom-link',
+              params: {},
+              component: PageUsingCrashingLoader,
+              error: ErrorWithLink,
+              loaders: [crashingRouterRootLoader],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/boom-link'), {
+      manifest,
+      shellCache: 'off',
+    });
+    expect(res.status).toBe(500);
+    const html = await res.text();
+    expect(html).toContain('Route failure');
+    expect(html).toContain('<a href="/">Back Home</a>');
+  });
+
+  it('attaches request CSP nonce to scripts rendered in notFoundHead on 404 responses', async () => {
+    const notFoundScriptHead = createHead(() => ({
+      title: 'Missing',
+      scripts: [{ inline: 'window.__NF__=1;' }],
+    }));
+    const manifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+      notFoundHead: notFoundScriptHead,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/missing-nonce'), { manifest });
+    expect(res.status).toBe(404);
+    const cspHeader = res.headers.get('Content-Security-Policy') ?? '';
+    const nonceMatch = cspHeader.match(/'nonce-([^']+)'/);
+    expect(nonceMatch).not.toBeNull();
+    const nonce = nonceMatch?.[1] ?? '';
+    const html = await res.text();
+    expect(html).toContain(`<script nonce="${nonce}">window.__NF__=1;</script>`);
+  });
+
+  it('isolates SHELL route head resolution from private request context', async () => {
+    const unsafeShellHead = createHead(() => {
+      getRequestContext()?.getSessionUser();
+      return { title: 'Unsafe Shell Head' };
+    });
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) =>
+        pathname === '/shell-head-guard'
+          ? {
+              id: 'shell-head-guard',
+              pattern: '/shell-head-guard',
+              params: {},
+              component: MixedShellHeadPage,
+              loaders: [shellHeadPubLoader, shellHeadPrivLoader],
+              heads: [unsafeShellHead],
+            }
+          : null,
+    };
+
+    await expect(
+      handleSsr(new Request('https://example.com/shell-head-guard'), {
+        manifest,
+        serverMemoryCache: createServerMemoryCache(),
+        getSessionUser: () => ({ id: 'u1' }),
+      }),
+    ).rejects.toThrow(/Public loader cannot access private resource "session user"/);
+  });
 });
+
+const crashingRouterRootLoader = serverLoader(
+  async () => {
+    throw new Error('Route failure');
+  },
+  { id: 'crashingRouterRootLoader', scope: 'private' },
+);
+
+function ErrorWithLink({ error }: { error: unknown }) {
+  return (
+    <div>
+      <p>{error instanceof Error ? error.message : String(error)}</p>
+      <Link to="/">Back Home</Link>
+    </div>
+  );
+}
+
+function PageUsingCrashingLoader() {
+  crashingRouterRootLoader.read({});
+  return <div>Never</div>;
+}
+
+const shellHeadPubLoader = serverLoader(async () => ({ title: 'Public' }), {
+  id: 'shellHeadPubLoader',
+  scope: 'public',
+});
+
+const shellHeadPrivLoader = serverLoader(async () => ({ user: 'priv' }), {
+  id: 'shellHeadPrivLoader',
+  scope: 'private',
+});
+
+function MixedShellHeadPage() {
+  shellHeadPubLoader.read({});
+  return (
+    <Suspense fallback={<span>Loading</span>}>
+      <UnhoistedPrivateChild loader={shellHeadPrivLoader} />
+    </Suspense>
+  );
+}
+
+function UnhoistedPrivateChild({ loader }: { loader: ReturnType<typeof serverLoader> }) {
+  const data = loader.read({}) as { user: string };
+  return <span>{data.user}</span>;
+}
 
 function TestRootNotFoundLayout({ children }: { children: React.ReactNode }) {
   return <div data-testid="root-layout">{children}</div>;
