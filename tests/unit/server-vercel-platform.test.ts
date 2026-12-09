@@ -109,10 +109,10 @@ describe('createVercelPlatformAdapter', () => {
     const firstRes = await handler.fetch(new Request('https://vercel.example.com/articles'));
     expect(firstRes.status).toBe(200);
     expect(firstRes.headers.get('Vercel-Cache-Tag')).toBe('articles');
-    expect(firstRes.headers.get('Vercel-CDN-Cache-Control')).toContain('s-maxage=60');
-    expect(firstRes.headers.get('Vercel-CDN-Cache-Control')).toContain(
-      'stale-while-revalidate=120',
+    expect(firstRes.headers.get('Vercel-CDN-Cache-Control')).toBe(
+      'public, s-maxage=60, stale-while-revalidate=120',
     );
+    expect(firstRes.headers.get('Cache-Control')).toContain('max-age=0');
     expect(cacheSetSpy).toHaveBeenCalled();
 
     const secondRes = await handler.fetch(new Request('https://vercel.example.com/articles'));
@@ -159,8 +159,27 @@ describe('createVercelPlatformAdapter', () => {
       tags: ['articles', 'home'],
     });
     expect(cdnHeaders).toEqual({
-      'Vercel-CDN-Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=30',
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=60, stale-while-revalidate=30',
       'Vercel-Cache-Tag': 'articles, home',
+    });
+
+    expect(
+      platform.formatCdnHeaders?.({
+        sMaxAgeSeconds: 60,
+        swrSeconds: 0,
+        tags: [],
+      }),
+    ).toEqual({
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=60',
+    });
+
+    expect(
+      platform.formatCdnHeaders?.({
+        sMaxAgeSeconds: 60,
+        tags: [],
+      }),
+    ).toEqual({
+      'Vercel-CDN-Cache-Control': 'public, s-maxage=60',
     });
   });
 
