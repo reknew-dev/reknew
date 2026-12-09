@@ -792,8 +792,11 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           acceptsHtml;
         const matchedApi =
           !isReknewRoute && currentManifest ? matchApiRoute(currentManifest, reqPath) : null;
+        const hasMiddlewareForDynamicPath = Boolean(
+          currentManifest?.middlewareFile && !hasStaticExt,
+        );
 
-        if (!isReknewRoute && !matchedApi && !isHtml) {
+        if (!isReknewRoute && !matchedApi && !isHtml && !hasMiddlewareForDynamicPath) {
           return next();
         }
 
