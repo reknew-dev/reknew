@@ -14,6 +14,13 @@ const sessionPostHandler = () => {
   return Response.redirect('https://example.com/done', 302);
 };
 
+const healthGetHandler = async () => Response.json({ ok: true });
+
+const profileGetHandler = async () => {
+  const user = await getRequestContext()?.resolveSessionUserAsync?.();
+  return Response.json({ user: user ?? null });
+};
+
 function createRevalidateHandler(
   tagFactory: () => string,
   loader: ReturnType<typeof serverLoader>,
@@ -221,5 +228,52 @@ describe('handleApiRoute Web Standards API dispatcher', () => {
     expect(await memoryCache.get('tagged:{}')).toBeNull();
     expect(await memoryCache.get('articlesLoader:{"page":1}')).toBeNull();
     expect(await memoryCache.get('__html:/articles')).toBeNull();
+  });
+
+  it('defers getSessionUser in API routes unless resolveSessionUserAsync is invoked', async () => {
+    const getSessionUserSpy = vi.fn(async () => ({ id: 'api-user-1' }));
+    const healthRoute = {
+      id: 'api-health',
+      pattern: '/api/health',
+      handlers: {
+        GET: healthGetHandler,
+      },
+    };
+    const profileRoute = {
+      id: 'api-profile',
+      pattern: '/api/profile',
+      handlers: {
+        GET: profileGetHandler,
+      },
+    };
+    const manifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      apiRoutes: [healthRoute, profileRoute],
+      matchApi: (pathname): MatchedApiRoute | null => {
+        if (pathname === '/api/health') {
+          return { ...healthRoute, params: {} };
+        }
+        if (pathname === '/api/profile') {
+          return { ...profileRoute, params: {} };
+        }
+        return null;
+      },
+    };
+
+    const healthRes = await handleApiRoute(new Request('https://example.com/api/health'), {
+      manifest,
+      getSessionUser: getSessionUserSpy,
+    });
+    expect(healthRes?.status).toBe(200);
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(0);
+
+    const profileRes = await handleApiRoute(new Request('https://example.com/api/profile'), {
+      manifest,
+      getSessionUser: getSessionUserSpy,
+    });
+    expect(profileRes?.status).toBe(200);
+    await expect(profileRes?.json()).resolves.toEqual({ user: { id: 'api-user-1' } });
+    expect(getSessionUserSpy).toHaveBeenCalledTimes(1);
   });
 });
