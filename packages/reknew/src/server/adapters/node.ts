@@ -158,14 +158,15 @@ function tryServeStaticAsset(
     res.statusCode = 200;
     res.setHeader('content-type', contentType);
 
-    const compression =
-      method === 'GET' && stat.size >= 1024 && COMPRESSIBLE_EXTS.has(ext)
-        ? negotiateCompression(req)
-        : null;
+    const isCompressible = stat.size >= 1024 && COMPRESSIBLE_EXTS.has(ext);
+    if (isCompressible) {
+      res.setHeader('vary', 'Accept-Encoding');
+    }
+
+    const compression = method === 'GET' && isCompressible ? negotiateCompression(req) : null;
 
     if (compression) {
       res.setHeader('content-encoding', compression);
-      res.setHeader('vary', 'Accept-Encoding');
 
       const stream = createReadStream(candidatePath);
       const compressor = compression === 'br' ? createBrotliCompress() : createGzip();
