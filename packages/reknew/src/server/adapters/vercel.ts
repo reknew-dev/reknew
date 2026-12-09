@@ -13,6 +13,11 @@ import {
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import type { VercelAdapterConfig } from '../../types';
 
+function importRuntimePackage<T>(segments: readonly string[]): Promise<T> {
+  const specifier = segments.join('/');
+  return import(/* @vite-ignore */ specifier) as Promise<T>;
+}
+
 /** Options for generating Vercel Build Output API v3 artifacts under `.vercel/output`. */
 export interface VercelBuildOutputOptions {
   /** Project root containing `dist/client` and `dist/server`. Default: `process.cwd()`. */
@@ -136,7 +141,10 @@ export async function emitVercelBuildOutput(options: VercelBuildOutputOptions = 
   const tracedFiles = options.traceFiles
     ? await options.traceFiles(traceEntries, traceBase)
     : await (async () => {
-        const { nodeFileTrace } = await import('@vercel/nft');
+        const { nodeFileTrace } = await importRuntimePackage<typeof import('@vercel/nft')>([
+          '@vercel',
+          'nft',
+        ]);
         const traced = await nodeFileTrace(traceEntries, { base: traceBase });
         return traced.fileList;
       })();

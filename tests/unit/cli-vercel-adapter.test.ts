@@ -175,6 +175,26 @@ describe('Vercel Build Output API v3 adapter', () => {
     expect(existsSync(join(funcDir, '.vc-config.json'))).toBe(true);
     expect(existsSync(join(tempDir, '.vercel', 'output', 'config.json'))).toBe(true);
 
+    const funcNodeModules = join(funcDir, 'node_modules');
+    const collectedPaths: string[] = [];
+    const collectPaths = (dir: string): void => {
+      if (!existsSync(dir)) {
+        return;
+      }
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name);
+        collectedPaths.push(fullPath);
+        if (entry.isDirectory()) {
+          collectPaths(fullPath);
+        }
+      }
+    };
+    collectPaths(funcNodeModules);
+    const nftFiles = collectedPaths.filter(
+      (p) => p.includes('@vercel/nft') || p.includes('@vercel+nft'),
+    );
+    expect(nftFiles).toEqual([]);
+
     const isolatedDir = mkdtempSync(join(tmpdir(), 'reknew-isolated-func-'));
     try {
       cpSync(funcDir, isolatedDir, { recursive: true, verbatimSymlinks: true });
