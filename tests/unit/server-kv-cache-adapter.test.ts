@@ -99,4 +99,19 @@ describe('createKvCacheAdapter', () => {
     expect(mgetSpy).toHaveBeenCalledTimes(1);
     expect(mgetSpy.mock.calls[0]?.[0]).toHaveLength(4);
   });
+
+  it('invalidates colon-containing loaderId entries via deleteByPrefix', async () => {
+    const { backend } = createMockKvBackend();
+    const cache = createServerMemoryCache({ storeAdapter: createKvCacheAdapter(backend) });
+
+    await cache.set('ns:posts:{"id":"1"}', makeEntry([], '{"id":"1"}'));
+    await cache.set('ns:other:{"id":"2"}', makeEntry([], '{"id":"2"}'));
+
+    await cache.deleteByPrefix('ns:posts:');
+
+    expect(await cache.get('ns:posts:{"id":"1"}')).toBeNull();
+    expect(await cache.get('ns:other:{"id":"2"}')).toEqual(
+      expect.objectContaining({ jsonPayload: '{"id":"2"}' }),
+    );
+  });
 });
