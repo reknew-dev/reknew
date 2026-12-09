@@ -235,6 +235,22 @@ describe('Environment boundary guard', () => {
           pageId,
         ),
       ).not.toThrow();
+
+      expect(() => runTransform("export { mockDb } from './article.server';", pageId)).toThrow(
+        /cannot re-export non-RPC export "mockDb" from server module/,
+      );
+
+      expect(() => runTransform("export * from './article.server';", pageId)).toThrow(
+        /cannot re-export "\*" from server module/,
+      );
+
+      expect(() =>
+        runTransform("export { articleLoader, ArticleTag } from './article.server';", pageId),
+      ).not.toThrow();
+
+      expect(() =>
+        runTransform("export type { Post } from './article.server';", pageId),
+      ).not.toThrow();
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
