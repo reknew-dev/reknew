@@ -2662,4 +2662,134 @@ export default function Home() { pageLoader.read({}); return 'home'; }`,
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('routes non-HTML POST dynamic paths through app/middleware.ts while skipping static asset requests', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-mw-post-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app', 'api', 'webhook'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'middleware.ts'),
+      'export default async function mw(req, ctx) { return ctx.next(); }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'api', 'webhook', 'route.ts'),
+      'export async function POST() { return new Response("ok"); }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'page.tsx'),
+      'export default function Home() { return "home"; }',
+    );
+
+    try {
+      const { handleApiRoute, handleRpcRequest, handleSsr } = await import(
+        '../../packages/reknew/src/server'
+      );
+      const webhookPost = async (req: Request) => {
+        const body = (await req.json()) as { event?: string };
+        return Response.json({ received: true, event: body.event ?? null });
+      };
+      const devMiddlewareMod = {
+        default: async (
+          req: Request,
+          mwCtx: {
+            rewrite: (path: string) => Promise<Response>;
+            next: () => Promise<Response>;
+          },
+        ) => {
+          if (new URL(req.url).pathname === '/legacy-webhook') {
+            return mwCtx.rewrite('/api/webhook');
+          }
+          return mwCtx.next();
+        },
+      };
+
+      const plugin = reknew();
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: {
+            url?: string;
+            method?: string;
+            headers: Record<string, string>;
+            [Symbol.asyncIterator]?: () => AsyncIterator<Buffer>;
+          },
+          res: ReturnType<typeof createMockMiddlewareResponse>['res'],
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const ssrLoadModuleSpy = vi.fn(async (id: string) => {
+        if (id === 'reknew/server') {
+          return {
+            handleApiRoute,
+            handleRpcRequest,
+            handleSsr,
+            getAllServerLoaders: () => new Map(),
+            getAllServerActions: () => new Map(),
+          };
+        }
+        if (id.endsWith('app/middleware.ts')) {
+          return devMiddlewareMod;
+        }
+        if (id.endsWith('app/api/webhook/route.ts')) {
+          return { POST: webhookPost };
+        }
+        return { default: () => 'home' };
+      });
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        ssrLoadModule: ssrLoadModuleSpy,
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const staticMock = createMockMiddlewareResponse();
+      const staticNext = vi.fn();
+      await middleware?.(
+        {
+          url: '/assets/app.js',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: '*/*' },
+        },
+        staticMock.res,
+        staticNext,
+      );
+      expect(staticNext).toHaveBeenCalledTimes(1);
+      expect(ssrLoadModuleSpy).not.toHaveBeenCalled();
+
+      const postMock = createMockMiddlewareResponse();
+      const postNext = vi.fn();
+      const payload = Buffer.from(JSON.stringify({ event: 'invoice.paid' }), 'utf8');
+      await middleware?.(
+        {
+          url: '/legacy-webhook',
+          method: 'POST',
+          headers: {
+            host: 'localhost:5173',
+            accept: 'application/json',
+            'content-type': 'application/json',
+          },
+          async *[Symbol.asyncIterator]() {
+            yield payload;
+          },
+        },
+        postMock.res,
+        postNext,
+      );
+      expect(postNext).not.toHaveBeenCalled();
+      expect(postMock.res.statusCode).toBe(200);
+      expect(JSON.parse(postMock.text())).toEqual({
+        received: true,
+        event: 'invoice.paid',
+      });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
