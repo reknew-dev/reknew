@@ -157,6 +157,8 @@ describe('virtual:reknew/routes preloadable lazy and manifest generation', () =>
     expect(serverManifestCode).toContain('"/app/not-found.tsx"');
     expect(serverManifestCode).toContain('"/app/error.tsx"');
     expect(serverManifestCode).toContain('rootLayout:');
+    expect(serverManifestCode).toContain('rootLayoutHead:');
+    expect(serverManifestCode).toContain('layoutHeads:');
     expect(serverManifestCode).toContain('notFound:');
     expect(serverManifestCode).toContain('error:');
 
