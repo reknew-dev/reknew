@@ -1468,6 +1468,96 @@ describe('handleSsr streaming SSR handler', () => {
       }),
     ).rejects.toThrow(/Public loader cannot access private resource "session user"/);
   });
+
+  it('merges rootLayoutHead with notFoundHead and falls back to noindex on unmatched 404 responses', async () => {
+    const rootHead = createHead(() => ({
+      titleTemplate: '%s | Site',
+      links: [{ rel: 'manifest', href: '/manifest.webmanifest' }],
+    }));
+    const nfHead = createHead(() => ({
+      title: 'Not Found',
+    }));
+
+    const withBothManifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+      rootLayout: TestRootNotFoundLayout,
+      rootLayoutHead: rootHead,
+      notFoundHead: nfHead,
+    };
+
+    const resBoth = await handleSsr(new Request('https://example.com/missing-merged'), {
+      manifest: withBothManifest,
+    });
+    expect(resBoth.status).toBe(404);
+    const htmlBoth = await resBoth.text();
+    expect(htmlBoth).toContain('<title>Not Found | Site</title>');
+    expect(htmlBoth).toContain('<link rel="manifest" href="/manifest.webmanifest"/>');
+
+    const rootOnlyManifest: RouteManifest = {
+      routes: [],
+      match: () => null,
+      notFound: TestRootNotFoundView,
+      rootLayout: TestRootNotFoundLayout,
+      rootLayoutHead: rootHead,
+    };
+
+    const resRootOnly = await handleSsr(new Request('https://example.com/missing-root-only'), {
+      manifest: rootOnlyManifest,
+    });
+    expect(resRootOnly.status).toBe(404);
+    const htmlRootOnly = await resRootOnly.text();
+    expect(htmlRootOnly).toContain('<link rel="manifest" href="/manifest.webmanifest"/>');
+    expect(htmlRootOnly).toContain('<meta name="robots" content="noindex"/>');
+  });
+
+  it('merges matchedRoute.layoutHeads when a matched route loader returns notFound()', async () => {
+    const rootHead = createHead(() => ({
+      titleTemplate: '%s | Blog',
+      links: [{ rel: 'manifest', href: '/app.webmanifest' }],
+    }));
+    const sectionHead = createHead(() => ({
+      meta: [{ name: 'section', content: 'posts' }],
+    }));
+    const postNfHead = createHead(() => ({
+      title: 'Post Missing',
+    }));
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname: string) =>
+        pathname === '/posts/unknown-id'
+          ? {
+              id: 'post-detail',
+              pattern: '/posts/unknown-id',
+              params: {},
+              component: TestNeverRenderedPage,
+              layouts: [TestRootNotFoundLayout, TestRouteNotFoundLayout],
+              layoutHeads: [rootHead, sectionHead],
+              notFound: TestRouteNotFoundView,
+              notFoundHead: postNfHead,
+              loaders: [headMergeMissingLoader],
+            }
+          : null,
+    };
+
+    const res = await handleSsr(new Request('https://example.com/posts/unknown-id'), {
+      manifest,
+      shellCache: 'off',
+    });
+    expect(res.status).toBe(404);
+    const html = await res.text();
+    expect(html).toContain('<title>Post Missing | Blog</title>');
+    expect(html).toContain('<link rel="manifest" href="/app.webmanifest"/>');
+    expect(html).toContain('<meta name="section" content="posts"/>');
+  });
+});
+
+const headMergeMissingLoader = serverLoader(async () => notFound(), {
+  id: 'headMergeMissingLoader',
+  scope: 'public',
+  staleTime: 60_000,
 });
 
 const crashingRouterRootLoader = serverLoader(

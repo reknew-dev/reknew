@@ -131,6 +131,12 @@ function renderMatchedRouteNotFound(
     ? (matchedRoute.notFoundHead ?? options.manifest.notFoundHead)
     : options.manifest.notFoundHead;
   const layouts = matchedRoute.layouts ?? (matchedRoute.layout ? [matchedRoute.layout] : []);
+  const resolvedLayoutHeads =
+    matchedRoute.layoutHeads && matchedRoute.layoutHeads.length > 0
+      ? matchedRoute.layoutHeads
+      : options.manifest.rootLayoutHead
+        ? [options.manifest.rootLayoutHead]
+        : [];
   return renderNotFoundHtmlResponse(
     request,
     options,
@@ -139,6 +145,7 @@ function renderMatchedRouteNotFound(
     requestContext,
     matchedRoute.params,
     resolvedNotFoundHead,
+    resolvedLayoutHeads,
   );
 }
 
@@ -255,9 +262,16 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
   const rawMatchedRoute = options.manifest.match(url.pathname);
 
   if (!rawMatchedRoute) {
-    return renderNotFoundHtmlResponse(request, options, options.manifest.notFound, [
-      options.manifest.rootLayout,
-    ]);
+    return renderNotFoundHtmlResponse(
+      request,
+      options,
+      options.manifest.notFound,
+      [options.manifest.rootLayout],
+      undefined,
+      {},
+      options.manifest.notFoundHead,
+      options.manifest.rootLayoutHead ? [options.manifest.rootLayoutHead] : [],
+    );
   }
 
   const shellCacheMode = options.shellCache ?? 'all';
