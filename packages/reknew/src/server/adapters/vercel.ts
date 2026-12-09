@@ -2,10 +2,12 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
@@ -41,8 +43,8 @@ function buildVercelEntrySource(nativeCache: boolean): string {
     "const viteManifest = JSON.parse(readFileSync(join(funcDir, 'manifest.json'), 'utf8'));",
     `const defaultNativeCache = ${nativeCache ? 'true' : 'false'};`,
     'const resolved = resolveServerRuntimeConfig({',
-    "  mode: 'serverless',",
     '  ...config,',
+    "  mode: 'serverless',",
     '  platform:',
     '    config?.platform ??',
     '    (defaultNativeCache && config?.vercel?.nativeCache !== false',
@@ -141,35 +143,119 @@ export async function emitVercelBuildOutput(options: VercelBuildOutputOptions = 
 
   const nodeModulesSegment = `${sep}node_modules${sep}`;
   const posixNodeModulesPrefix = 'node_modules/';
+  const realFuncDir = existsSync(funcDir) ? realpathSync(funcDir) : funcDir;
+
+  const internalSymlinks: Array<{
+    destLinkPath: string;
+    destTargetPath: string;
+    isDir: boolean;
+  }> = [];
+  const externalDirAliases: Array<{ realDir: string; destDir: string }> = [];
+  const regularFiles: Array<{ raw: string; srcAbs: string }> = [];
 
   for (const tracedItem of tracedFiles) {
     const normalizedItem = String(tracedItem);
     const srcAbs = isAbsolute(normalizedItem) ? normalizedItem : resolve(traceBase, normalizedItem);
-    if (srcAbs.startsWith(funcDir)) {
-      continue;
-    }
-
     if (
-      normalizedItem.startsWith(posixNodeModulesPrefix) ||
-      normalizedItem.startsWith('node_modules\\')
+      srcAbs === funcDir ||
+      srcAbs.startsWith(`${funcDir}${sep}`) ||
+      srcAbs === realFuncDir ||
+      srcAbs.startsWith(`${realFuncDir}${sep}`)
     ) {
-      copyTracedFile(srcAbs, join(funcDir, normalizedItem));
       continue;
     }
 
-    const nmIndex = srcAbs.indexOf(nodeModulesSegment);
-    if (nmIndex !== -1) {
-      const relFromNm = srcAbs.slice(nmIndex + 1);
-      copyTracedFile(srcAbs, join(funcDir, relFromNm));
+    let lst: ReturnType<typeof lstatSync>;
+    try {
+      lst = lstatSync(srcAbs);
+    } catch {
       continue;
     }
 
-    if (options.traceBase && srcAbs.startsWith(traceBase)) {
+    if (lst.isSymbolicLink()) {
+      let realTarget: string;
+      let targetIsDir: boolean;
+      try {
+        realTarget = realpathSync(srcAbs);
+        targetIsDir = statSync(realTarget).isDirectory();
+      } catch {
+        continue;
+      }
+      const nmIdx = srcAbs.indexOf(nodeModulesSegment);
+      if (nmIdx !== -1) {
+        const destLinkPath = join(funcDir, srcAbs.slice(nmIdx + 1));
+        const targetNmIdx = realTarget.indexOf(nodeModulesSegment);
+        if (targetNmIdx !== -1) {
+          const destTargetPath = join(funcDir, realTarget.slice(targetNmIdx + 1));
+          internalSymlinks.push({
+            destLinkPath,
+            destTargetPath,
+            isDir: targetIsDir,
+          });
+        } else if (targetIsDir) {
+          externalDirAliases.push({ realDir: realTarget, destDir: destLinkPath });
+        } else {
+          copyTracedFile(realTarget, destLinkPath);
+        }
+      }
+      continue;
+    }
+
+    if (lst.isFile()) {
+      regularFiles.push({ raw: normalizedItem, srcAbs });
+    }
+  }
+
+  externalDirAliases.sort((a, b) => b.realDir.length - a.realDir.length);
+
+  for (const { raw, srcAbs } of regularFiles) {
+    let copied = false;
+    if (raw.startsWith(posixNodeModulesPrefix) || raw.startsWith('node_modules\\')) {
+      copyTracedFile(srcAbs, join(funcDir, raw));
+      copied = true;
+    } else {
+      const nmIndex = srcAbs.indexOf(nodeModulesSegment);
+      if (nmIndex !== -1) {
+        const relFromNm = srcAbs.slice(nmIndex + 1);
+        copyTracedFile(srcAbs, join(funcDir, relFromNm));
+        copied = true;
+      }
+    }
+
+    for (const alias of externalDirAliases) {
+      if (srcAbs.startsWith(`${alias.realDir}${sep}`)) {
+        copyTracedFile(srcAbs, join(alias.destDir, relative(alias.realDir, srcAbs)));
+        copied = true;
+      }
+    }
+
+    if (!copied && options.traceBase && srcAbs.startsWith(traceBase)) {
       const relPath = relative(traceBase, srcAbs);
       if (relPath && !relPath.startsWith('..') && !isAbsolute(relPath)) {
         copyTracedFile(srcAbs, join(funcDir, relPath));
       }
     }
+  }
+
+  for (const { destLinkPath, destTargetPath, isDir } of internalSymlinks) {
+    mkdirSync(dirname(destLinkPath), { recursive: true });
+    mkdirSync(dirname(destTargetPath), { recursive: true });
+    let linkExists = false;
+    try {
+      lstatSync(destLinkPath);
+      linkExists = true;
+    } catch {
+      linkExists = false;
+    }
+    if (linkExists) {
+      continue;
+    }
+    const relTarget = relative(dirname(destLinkPath), destTargetPath);
+    symlinkSync(
+      relTarget,
+      destLinkPath,
+      isDir ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file',
+    );
   }
 
   const vcConfig: Record<string, unknown> = {

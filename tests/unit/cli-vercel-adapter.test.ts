@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -105,6 +107,10 @@ describe('Vercel Build Output API v3 adapter', () => {
     expect(indexMjs).toContain('createVercelPlatformAdapter');
     expect(indexMjs).toContain('createRequestHandler');
     expect(indexMjs).not.toContain('clientDistDir');
+    const configSpreadIdx = indexMjs.indexOf('...config,');
+    const serverlessModeIdx = indexMjs.indexOf("mode: 'serverless'");
+    expect(configSpreadIdx).toBeGreaterThan(-1);
+    expect(serverlessModeIdx).toBeGreaterThan(configSpreadIdx);
 
     const vcConfig = JSON.parse(readFileSync(join(funcDir, '.vc-config.json'), 'utf8'));
     expect(vcConfig).toMatchObject({
@@ -165,11 +171,66 @@ describe('Vercel Build Output API v3 adapter', () => {
 
     await cliModule.runCli(['build'], tempDir);
 
-    expect(
-      existsSync(
-        join(tempDir, '.vercel', 'output', 'functions', '__reknew.func', '.vc-config.json'),
-      ),
-    ).toBe(true);
+    const funcDir = join(tempDir, '.vercel', 'output', 'functions', '__reknew.func');
+    expect(existsSync(join(funcDir, '.vc-config.json'))).toBe(true);
     expect(existsSync(join(tempDir, '.vercel', 'output', 'config.json'))).toBe(true);
+
+    const isolatedDir = mkdtempSync(join(tmpdir(), 'reknew-isolated-func-'));
+    try {
+      cpSync(funcDir, isolatedDir, { recursive: true, verbatimSymlinks: true });
+      const output = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          'import handler from "./index.mjs"; console.log(typeof handler);',
+        ],
+        { cwd: isolatedDir, encoding: 'utf8' },
+      );
+      expect(output.trim()).toBe('function');
+    } finally {
+      rmSync(isolatedDir, { recursive: true, force: true });
+    }
   }, 20_000);
+
+  it('preserves pnpm nested symlinks when restoring @vercel/nft traced dependencies', async () => {
+    const serverDir = join(tempDir, 'dist', 'server');
+    const pnpmTargetDir = join(
+      tempDir,
+      'node_modules',
+      '.pnpm',
+      'pkg-a@1.0.0',
+      'node_modules',
+      'pkg-a',
+    );
+    mkdirSync(serverDir, { recursive: true });
+    mkdirSync(pnpmTargetDir, { recursive: true });
+    writeFileSync(
+      join(serverDir, 'entry.js'),
+      'export const manifest = { routes: [], match: () => null }; export const getLoaders = () => ({}); export const getActions = () => ({});\n',
+      'utf8',
+    );
+    writeFileSync(join(pnpmTargetDir, 'index.js'), 'export const pkgA = "ok";\n', 'utf8');
+    symlinkSync('.pnpm/pkg-a@1.0.0/node_modules/pkg-a', join(tempDir, 'node_modules', 'pkg-a'));
+
+    const emitFn = (
+      serverModule as unknown as {
+        emitVercelBuildOutput?: (options: Record<string, unknown>) => Promise<void>;
+      }
+    ).emitVercelBuildOutput;
+
+    await emitFn?.({
+      cwd: tempDir,
+      traceFiles: async () => [
+        'node_modules/pkg-a',
+        'node_modules/.pnpm/pkg-a@1.0.0/node_modules/pkg-a/index.js',
+      ],
+      traceBase: tempDir,
+    });
+
+    const funcDir = join(tempDir, '.vercel', 'output', 'functions', '__reknew.func');
+    const destLink = join(funcDir, 'node_modules', 'pkg-a');
+    expect(lstatSync(destLink).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(destLink, 'index.js'), 'utf8')).toBe('export const pkgA = "ok";\n');
+  });
 });
