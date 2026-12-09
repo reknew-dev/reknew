@@ -179,6 +179,8 @@ async function renderRouteErrorHtmlResponse(
     return new Response(null, { status: 500, headers: errorHeaders });
   }
   try {
+    const reqUrl = new URL(request.url);
+    const initialPath = `${reqUrl.pathname}${reqUrl.search}`;
     const errorMessage = error instanceof Error ? error.message : String(error);
     const errorElement = ErrorComp
       ? React.createElement(ErrorComp, { error, reset: () => {} })
@@ -186,7 +188,7 @@ async function renderRouteErrorHtmlResponse(
     const errorTree = React.createElement(
       DataCacheProvider,
       { cache: createDataCache({ disableGc: true }) },
-      errorElement,
+      React.createElement(RouterRoot, { initialPath }, errorElement),
     );
     const errorStream = await renderToReadableStream(errorTree, {
       bootstrapModules: options.bootstrapModules,
@@ -215,7 +217,12 @@ async function renderRouteErrorHtmlResponse(
       htmlAttributes: options.document?.htmlAttributes,
       bodyAttributes: options.document?.bodyAttributes,
     });
-    return new Response(`${errorEarlyHead}${reactHtml}</div>\n</body>\n</html>`, {
+    const initialCacheJson = safeJsonSerialize({
+      ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
+    });
+    const cacheScriptTag = `<script type="application/json" id="__REKNEW_CACHE__">${initialCacheJson}</script>`;
+    const streamHeadHtml = injectCacheScriptIntoEarlyHead(errorEarlyHead, cacheScriptTag);
+    return new Response(`${streamHeadHtml}${reactHtml}</div>\n</body>\n</html>`, {
       status: 500,
       headers: errorHeaders,
     });
@@ -486,11 +493,13 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           }
 
           try {
-            const headMeta = await headDef.resolve({
-              data: headLoaderData,
-              params: matchedRoute.params,
-              searchParams: effectiveSearchParams,
-            });
+            const headMeta = await runWithRequestContext(publicShellCtx, () =>
+              headDef.resolve({
+                data: headLoaderData,
+                params: matchedRoute.params,
+                searchParams: effectiveSearchParams,
+              }),
+            );
             shellHeadMetas.push(headMeta);
           } catch (err) {
             if (isRedirectEnvelope(err)) {
@@ -957,23 +966,53 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
     template: options.cspTemplate,
     directives: options.cspDirectives,
   });
-  const sessionUser = await resolveEffectiveSessionUser(request, options);
-  const ssrUserScope = await deriveUserScope({
-    request,
-    resolveUserScope: options.resolveUserScope,
-    sessionUser,
-    userScopeSecret: options.userScopeSecret,
-  });
-
   const activeParentCtx = getRequestContext();
   const inheritedPrivateCtx =
     activeParentCtx && activeParentCtx.currentScope !== 'public' ? activeParentCtx : undefined;
+  const sessionUser = isPurePublic
+    ? undefined
+    : await resolveEffectiveSessionUser(request, options);
+  let cachedSsrUserScope: string | undefined = isPurePublic
+    ? undefined
+    : await deriveUserScope({
+        request,
+        resolveUserScope: options.resolveUserScope,
+        sessionUser,
+        userScopeSecret: options.userScopeSecret,
+      });
+  const resolveLazySsrUserScope = async (): Promise<string> => {
+    if (cachedSsrUserScope !== undefined) {
+      return cachedSsrUserScope;
+    }
+    const lazyUser = requestContext.resolveSessionUserAsync
+      ? await requestContext.resolveSessionUserAsync()
+      : await resolveEffectiveSessionUser(request, options);
+    cachedSsrUserScope = await deriveUserScope({
+      request,
+      resolveUserScope: options.resolveUserScope,
+      sessionUser: lazyUser,
+      userScopeSecret: options.userScopeSecret,
+    });
+    return cachedSsrUserScope;
+  };
   const requestContext = createRequestContext({
     requestId: inheritedPrivateCtx?.requestId ?? nonce,
     currentScope: 'private',
     cookies: options.getCookies ? options.getCookies(request) : {},
     headers: options.getHeaders ? options.getHeaders(request) : request.headers,
-    sessionUser,
+    ...(isPurePublic
+      ? {
+          resolveSessionUser: async () => {
+            if (inheritedPrivateCtx?.hasExplicitSessionUser?.()) {
+              return inheritedPrivateCtx.getSessionUser();
+            }
+            if (inheritedPrivateCtx?.resolveSessionUserAsync) {
+              return await inheritedPrivateCtx.resolveSessionUserAsync();
+            }
+            return options.getSessionUser ? await options.getSessionUser(request) : undefined;
+          },
+        }
+      : { sessionUser }),
     locals: inheritedPrivateCtx?.getLocalsMap?.(),
   });
 
@@ -1437,6 +1476,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
               return { status: 200, data: entry.data };
             }
 
+            await requestContext.resolveSessionUserAsync?.();
             const validatedUnhoistedArgs = l.options?.schema ? l.options.schema.parse(args) : args;
             const data = await runWithRequestContext(requestContext, () =>
               invokeValidatedLoader(l, validatedUnhoistedArgs),
@@ -1561,7 +1601,7 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
 
       const initialCacheJson = safeJsonSerialize({
         ...initialCache,
-        ...(!isPurePublic ? { userScope: ssrUserScope } : {}),
+        ...(!isPurePublic ? { userScope: cachedSsrUserScope } : {}),
         ...(options.buildId !== undefined ? { buildId: options.buildId } : {}),
       });
       const cacheScriptTag = `<script type="application/json" id="__REKNEW_CACHE__">${initialCacheJson}</script>`;
@@ -1591,9 +1631,12 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
           executedDuringRender.some((item) => item.scope === 'private' || item.isUnhoisted) ||
           resolvedUnhoistedEntries.length > 0;
         const effectiveIsPurePublic = isPurePublic && !hasUnhoistedNonPublicOrUntracked;
+        const lazyStaticUserScope = effectiveIsPurePublic
+          ? undefined
+          : await resolveLazySsrUserScope();
         const fullHtml = effectiveIsPurePublic
           ? `${streamHeadHtml}${reactHtml}</div>\n</body>\n</html>`
-          : `${streamHeadHtml}${reactHtml}</div>\n${generatePushScript(nonce, '__reknew_userScope__', ssrUserScope)}${resolvedUnhoistedEntries.map((item) => generatePushScript(nonce, item.key, item.entry)).join('')}</body>\n</html>`;
+          : `${streamHeadHtml}${reactHtml}</div>\n${generatePushScript(nonce, '__reknew_userScope__', lazyStaticUserScope)}${resolvedUnhoistedEntries.map((item) => generatePushScript(nonce, item.key, item.entry)).join('')}</body>\n</html>`;
 
         const headers = new Headers();
         headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -1765,9 +1808,10 @@ export async function handleSsr(request: Request, options: SsrHandlerOptions): P
             resolvedUnhoistedEntries.some((item) => item.entry.scope === 'private') ||
             (requestContext.getExecutedLoaders?.() ?? []).some((item) => item.scope === 'private');
           if (isPurePublic && hasUnhoistedPrivate) {
+            const finalUserScope = await resolveLazySsrUserScope();
             enqueueCombined(
               controller,
-              encoder.encode(generatePushScript(nonce, '__reknew_userScope__', ssrUserScope)),
+              encoder.encode(generatePushScript(nonce, '__reknew_userScope__', finalUserScope)),
             );
           }
 

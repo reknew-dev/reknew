@@ -188,7 +188,7 @@ export async function renderNotFoundHtmlResponse(
           searchParams: reqUrl.searchParams,
         }),
       );
-      headHtml = renderHeadElements(meta);
+      headHtml = renderHeadElements(meta, { nonce });
     } catch {
       headHtml = '<meta name="robots" content="noindex"/>';
     }

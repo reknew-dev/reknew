@@ -1466,7 +1466,7 @@ describe('handleSsr streaming SSR handler', () => {
         serverMemoryCache: createServerMemoryCache(),
         getSessionUser: () => ({ id: 'u1' }),
       }),
-    ).rejects.toThrow(/public.*cannot access session user/i);
+    ).rejects.toThrow(/Public loader cannot access private resource "session user"/);
   });
 });
 
