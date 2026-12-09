@@ -92,12 +92,13 @@ export async function DELETE(_request: Request, { params }: ApiRouteContext) {
 - Unsupported methods return `405 Method Not Allowed` with the `Allow` header.
 - Defining both `page.tsx` and `route.ts` at the same URL path produces a compile-time error.
 - Calling `invalidate(tag)` inside API route handlers (`app/**/route.ts`) or `app/middleware.ts` automatically flushes both server cache tags/keys and `PlatformAdapter.purgeCdnTags` after execution.
+- Session lookups are evaluated lazily on API routes: unauthenticated endpoints like `GET /api/health` incur zero `getSessionUser` overhead, while authenticated handlers can resolve sessions on demand via `await getRequestContext()?.resolveSessionUserAsync?.()` (or read a value already populated by `app/middleware.ts` via `getSessionUser()`).
 
 ---
 
 ## Navigation Guards (`useBlocker`) & Scroll Restoration
 
-`RouterRoot` automatically persists per-history-entry scroll coordinates in `sessionStorage` and restores them across `popstate` back/forward transitions. To guard unsaved changes during client navigation or tab closes, use `useBlocker`:
+`RouterRoot` configures `window.history.scrollRestoration = 'manual'` while mounted, automatically persists per-history-entry scroll coordinates in `sessionStorage`, and restores them across `popstate` back/forward transitions. To guard unsaved changes across `<Link>`, `navigate()`, browser back/forward (`popstate`), and `beforeunload` tab closes (while preserving `{ replace }` options when proceeding), use `useBlocker`:
 
 ```tsx
 import { useBlocker } from 'reknew';

@@ -258,7 +258,7 @@ export default async function middleware(
 }
 ```
 
-*Note:* Values set with `setSessionUser()` and `set()` propagate into downstream API routes, SSR private loaders, `private-batch`, and `serverAction` via `getRequestContext()`, while `scope: 'public'` loaders remain isolated. Calling `invalidate(tag)` inside API routes or middleware flushes both server caches and `PlatformAdapter.purgeCdnTags`.
+*Note:* Values set with `setSessionUser()` and `set()` propagate into downstream API routes, SSR private loaders, `private-batch`, and `serverAction` via `getRequestContext()`, while `scope: 'public'` loaders remain isolated. Inside API routes (`app/**/route.ts`), sessions are deferred lazily until `await getRequestContext()?.resolveSessionUserAsync?.()` is called. Calling `invalidate(tag)` inside API routes or middleware flushes both server caches and `PlatformAdapter.purgeCdnTags`. On the client, `useBlocker` intercepts `<Link>`, `navigate()`, browser Back/Forward (`popstate`), and `beforeunload` events while preserving `{ replace }` on `proceed()`.
 
 ### Pattern F: CLI & Deployment
 

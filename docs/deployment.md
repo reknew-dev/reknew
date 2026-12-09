@@ -111,6 +111,16 @@ export default {
 
 For `nativeCache: true` (default) on Vercel, install optional `@vercel/functions` so `createVercelPlatformAdapter()` connects `Vercel Runtime Cache`, `Vercel-CDN-Cache-Control`, `Vercel-Cache-Tag`, `invalidateByTag`, and `waitUntil` automatically.
 
+### Built-in Vercel Git Integration (Zero CI YAML)
+
+For most teams, you do not need any custom GitHub Actions workflow:
+
+1. Connect your Git repository in Vercel, select **Framework Preset: Other**, and leave **Output Directory** empty (Vercel automatically reads `.vercel/output` when present).
+2. Add `.vercel` to your `.gitignore`.
+3. Push to Git: Vercel automatically sets `VERCEL=1`, runs `reknew build`, emits `.vercel/output` (v3), and deploys Preview and Production branches with zero CI YAML.
+
+> **Note on static images:** Because `.vercel/output/static` is served directly by Vercel's Edge CDN outside the serverless `__reknew.func` filesystem bundle, configure an external image CDN via `configureImages({ loader })` in shared code or reference static images directly from `public/` rather than relying on local `/_reknew/image` disk lookups.
+
 ### Vercel CI/CD Example (`.github/workflows/deploy-vercel.yml`)
 
 ```yaml
@@ -184,6 +194,8 @@ export default {
 ```
 
 When deploying to another platform, provide `platform?: PlatformAdapter` (`cacheStore`, `formatCdnHeaders`, `purgeCdnTags`, `waitUntil`) to integrate native CDN cache headers and on-demand tag purging automatically across `STATIC` SSR, `public` loaders, API routes, middleware, and `serverAction`.
+
+> **Redis Eviction Policy Tip:** When backing `createKvCacheAdapter` with Redis, configure `maxmemory-policy volatile-lru` (never `allkeys-lru`). Cached data entries carry a `ttlSeconds` expiration, whereas O(1) tag-version (`*:tv:*`) and prefix-version (`*:pv:*`) counter keys are stored without a TTL so version counters are never evicted prematurely under memory pressure.
 
 ---
 
