@@ -2543,4 +2543,123 @@ export default function Home() { pageLoader.read({}); return 'home'; }`,
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it('re-resolves manifest on middleware rewrite and forwards platform.formatCdnHeaders in dev server', async () => {
+    const tempDir = join(tmpdir(), `reknew-dev-rewrite-plat-${Date.now()}`);
+    mkdirSync(join(tempDir, 'app', 'promo'), { recursive: true });
+    mkdirSync(join(tempDir, 'app', 'target'), { recursive: true });
+    writeFileSync(
+      join(tempDir, 'app', 'middleware.ts'),
+      'export default async function mw(req, ctx) { return ctx.next(); }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'promo', 'page.tsx'),
+      'export default function PromoPage() { return "Promo"; }',
+    );
+    writeFileSync(
+      join(tempDir, 'app', 'target', 'page.tsx'),
+      'export default function TargetPage() { return "Rewritten Target"; }',
+    );
+
+    try {
+      const { handleApiRoute, handleRpcRequest, handleSsr } = await import(
+        '../../packages/reknew/src/server'
+      );
+      const { serverLoader } = await import('../../packages/reknew/src/server/loader-action');
+      const devPlatPubLoader = serverLoader(async () => ({ items: [1] }), {
+        id: 'devPlatPubLoader',
+        scope: 'public',
+      });
+      const devMiddlewareMod = {
+        default: async (
+          req: Request,
+          mwCtx: {
+            rewrite: (path: string) => Promise<Response>;
+            next: () => Promise<Response>;
+          },
+        ) => {
+          if (new URL(req.url).pathname === '/promo') {
+            return mwCtx.rewrite('/target');
+          }
+          return mwCtx.next();
+        },
+      };
+
+      const plugin = reknew({
+        platform: {
+          name: 'dev-plat',
+          formatCdnHeaders: () => ({ 'X-Dev-Plat': '1' }),
+        },
+      } as Record<string, unknown>);
+      await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
+        root: tempDir,
+        mode: 'development',
+      });
+
+      const middlewares: Array<
+        (
+          req: { url?: string; method?: string; headers: Record<string, string> },
+          res: ReturnType<typeof createMockMiddlewareResponse>['res'],
+          next: (err?: unknown) => void,
+        ) => Promise<void> | void
+      > = [];
+
+      const mockServer = {
+        middlewares: { use: (fn: (typeof middlewares)[number]) => middlewares.push(fn) },
+        watcher: { on: () => {} },
+        ssrLoadModule: async (id: string) => {
+          if (id === 'reknew/server') {
+            return {
+              handleApiRoute,
+              handleRpcRequest,
+              handleSsr,
+              getAllServerLoaders: () => new Map([['devPlatPubLoader', devPlatPubLoader]]),
+              getAllServerActions: () => new Map(),
+            };
+          }
+          if (id.endsWith('app/middleware.ts')) {
+            return devMiddlewareMod;
+          }
+          if (id.endsWith('app/promo/page.tsx')) {
+            return { default: () => 'Promo' };
+          }
+          if (id.endsWith('app/target/page.tsx')) {
+            return { default: () => 'Rewritten Target' };
+          }
+          return { default: () => 'Fallback' };
+        },
+      };
+
+      await (plugin.configureServer as (s: unknown) => unknown)?.(mockServer);
+      const middleware = middlewares[0];
+
+      const rewriteMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: '/promo',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'text/html' },
+        },
+        rewriteMock.res,
+        () => {},
+      );
+      expect(rewriteMock.res.statusCode).toBe(200);
+      expect(rewriteMock.text()).toContain('Rewritten Target');
+
+      const pubLoaderMock = createMockMiddlewareResponse();
+      await middleware?.(
+        {
+          url: '/_reknew/loader/devPlatPubLoader?args=%7B%7D',
+          method: 'GET',
+          headers: { host: 'localhost:5173', accept: 'application/json' },
+        },
+        pubLoaderMock.res,
+        () => {},
+      );
+      expect(pubLoaderMock.res.statusCode).toBe(200);
+      expect(pubLoaderMock.res.headers['x-dev-plat']).toBe('1');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
