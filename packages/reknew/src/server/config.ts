@@ -129,6 +129,8 @@ export interface MergeableConfigSections {
   ssr?: ReknewConfig['ssr'];
   images?: ReknewConfig['images'];
   server?: ReknewConfig['server'];
+  platform?: ReknewConfig['platform'];
+  vercel?: ReknewConfig['vercel'];
 }
 
 /**
@@ -166,5 +168,7 @@ export function mergeReknewConfigs<T extends MergeableConfigSections>(
     ssr: base.ssr || override.ssr ? { ...base.ssr, ...override.ssr } : undefined,
     images: base.images || override.images ? { ...base.images, ...override.images } : undefined,
     server: base.server || override.server ? { ...base.server, ...override.server } : undefined,
+    platform: override.platform ?? base.platform,
+    vercel: base.vercel || override.vercel ? { ...base.vercel, ...override.vercel } : undefined,
   };
 }

@@ -2590,7 +2590,7 @@ export default function Home() { pageLoader.read({}); return 'home'; }`,
           name: 'dev-plat',
           formatCdnHeaders: () => ({ 'X-Dev-Plat': '1' }),
         },
-      } as Record<string, unknown>);
+      });
       await (plugin.configResolved as (config: { root: string; mode?: string }) => unknown)({
         root: tempDir,
         mode: 'development',
@@ -2657,7 +2657,7 @@ export default function Home() { pageLoader.read({}); return 'home'; }`,
         () => {},
       );
       expect(pubLoaderMock.res.statusCode).toBe(200);
-      expect(pubLoaderMock.res.headers['x-dev-plat']).toBe('1');
+      expect(pubLoaderMock.headers.get('x-dev-plat')).toBe('1');
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

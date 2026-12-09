@@ -362,7 +362,14 @@ export function createRequestHandler(
             request,
             mwDef,
             mwCtx,
-            (rewrittenReq) => dispatchInner(rewrittenReq ?? request, activeManifest),
+            async (rewrittenReq) => {
+              const targetReq = rewrittenReq ?? request;
+              const targetManifest =
+                rewrittenReq && options.resolveManifest
+                  ? await options.resolveManifest(rewrittenReq)
+                  : activeManifest;
+              return dispatchInner(targetReq, targetManifest);
+            },
             effectiveMemoryCache,
             resolved.platform,
           );

@@ -89,6 +89,7 @@ export interface ReknewPluginOptions {
   };
   server?: ReknewConfig['server'];
   images?: ReknewConfig['images'];
+  platform?: ReknewConfig['platform'];
 }
 
 export type ViteAliasConfig =
@@ -607,6 +608,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
   let resolvedDev = options.dev;
   let resolvedServer = options.server;
   let resolvedImages = options.images;
+  let resolvedPlatform = options.platform;
 
   let projectRoot = process.cwd();
   let appDir = resolve(projectRoot, 'app');
@@ -686,6 +688,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
           fileConfig.dev || options.dev ? { ...fileConfig.dev, ...options.dev } : undefined;
         resolvedServer = merged.server;
         resolvedImages = merged.images;
+        resolvedPlatform = merged.platform;
       }
       if (typeof resolvedImages?.loader === 'function') {
         console.warn(
@@ -702,12 +705,13 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
     configureServer(server) {
       syncManifestAndTypes();
       const srcDir = resolve(projectRoot, 'src');
+      const devStoreAdapter = resolvedCache.storeAdapter ?? resolvedPlatform?.cacheStore;
       const devMemoryCache =
-        resolvedMode === 'serverless' && !resolvedCache.storeAdapter
+        resolvedMode === 'serverless' && !devStoreAdapter
           ? undefined
           : createServerMemoryCache({
               maxMemoryBytes: resolvedCache.maxMemoryBytes,
-              storeAdapter: resolvedCache.storeAdapter,
+              storeAdapter: devStoreAdapter,
               enableLocalCache: resolvedCache.enableLocalCache,
             });
       let rpcRoutesLoaded = false;
@@ -874,6 +878,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
             | undefined,
           debug: extractDebugFlag(resolvedDebug),
           onLog: resolvedServer?.onLog,
+          platform: resolvedPlatform,
           images: {
             ...resolvedImages,
             loadLocalAsset: createLocalImageAssetLoader(resolve(projectRoot, 'public')),
@@ -931,7 +936,7 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               };
             }
 
-            if (!isHtml || isReknewRoute || targetPath.startsWith('/_reknew/')) {
+            if (targetPath.startsWith('/_reknew/')) {
               return {
                 routes: [],
                 match: () => null,
@@ -1803,6 +1808,65 @@ export default {
         const ast = parseModuleAst(code, cleanId);
         if (Array.isArray(ast?.program?.body)) {
           for (const stmt of ast.program.body) {
+            if (stmt.type === 'ExportAllDeclaration' && stmt.exportKind !== 'type') {
+              const sourceValue = typeof stmt.source?.value === 'string' ? stmt.source.value : '';
+              const cleanSource = stripQueryAndHash(sourceValue);
+              if (
+                SERVER_MODULE_REGEX.test(cleanSource) &&
+                resolveServerModuleFilePath(cleanSource, cleanId, projectRoot, resolvedAliases)
+              ) {
+                throw new Error(
+                  `[reknew] Client code in "${cleanId}" cannot re-export "*" from server module "${sourceValue}".`,
+                );
+              }
+              continue;
+            }
+            if (
+              stmt.type === 'ExportNamedDeclaration' &&
+              stmt.exportKind !== 'type' &&
+              stmt.source
+            ) {
+              const sourceValue = typeof stmt.source?.value === 'string' ? stmt.source.value : '';
+              const cleanSource = stripQueryAndHash(sourceValue);
+              if (!SERVER_MODULE_REGEX.test(cleanSource)) {
+                continue;
+              }
+              const targetFile = resolveServerModuleFilePath(
+                cleanSource,
+                cleanId,
+                projectRoot,
+                resolvedAliases,
+              );
+              if (!targetFile) {
+                continue;
+              }
+              const allowedExports = getAllowedServerExports(targetFile);
+              for (const spec of stmt.specifiers ?? []) {
+                if (spec.type === 'ExportNamespaceSpecifier') {
+                  throw new Error(
+                    `[reknew] Client code in "${cleanId}" cannot re-export "*" from server module "${sourceValue}".`,
+                  );
+                }
+                if (spec.type === 'ExportSpecifier') {
+                  if (spec.exportKind === 'type') {
+                    continue;
+                  }
+                  const localNode = spec.local as { type?: string; name?: string; value?: unknown };
+                  const localName =
+                    localNode?.type === 'Identifier'
+                      ? (localNode.name ?? '')
+                      : typeof localNode?.value === 'string'
+                        ? localNode.value
+                        : '';
+                  if (localName && !allowedExports.has(localName)) {
+                    throw new Error(
+                      `[reknew] Client code in "${cleanId}" cannot re-export non-RPC export "${localName}" from server module "${sourceValue}".`,
+                    );
+                  }
+                }
+              }
+              continue;
+            }
             if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') {
               continue;
             }
