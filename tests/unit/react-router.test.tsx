@@ -2333,6 +2333,150 @@ describe('Router navigation, lazy head, and URL edge cases', () => {
 
     expect(screen.getByTestId('profile-page').textContent).toBe('User: gemini');
   });
+
+  it('guards popstate transitions in useBlocker and preserves replace option on proceed()', async () => {
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) => {
+        if (pathname === '/') {
+          return {
+            id: 'blocker-edit',
+            pattern: '^/$',
+            params: {} as Record<string, string>,
+            component: BlockerEditPage,
+          };
+        }
+        if (pathname === '/users/gemini') {
+          return {
+            id: 'user-detail',
+            pattern: '^/users/gemini$',
+            params: { username: 'gemini' },
+            component: TestProfilePage,
+          };
+        }
+        return null;
+      },
+    };
+
+    render(<RouterRoot initialPath="/" manifest={manifest} />);
+
+    await act(async () => {
+      window.history.replaceState({}, '', '/users/gemini');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByTestId('blocker-path').textContent).toBe('/');
+    expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+    expect(screen.getByTestId('blocker-next').textContent).toBe('/users/gemini');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('blocker-reset'));
+    });
+
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('try-nav-replace'));
+      });
+
+      expect(screen.getByTestId('blocker-state').textContent).toBe('blocked');
+      replaceStateSpy.mockClear();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('blocker-proceed'));
+      });
+
+      expect(screen.getByTestId('profile-page').textContent).toBe('User: gemini');
+      expect(replaceStateSpy).toHaveBeenCalledWith(expect.anything(), '', '/users/gemini');
+    } finally {
+      replaceStateSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates pre-existing SSR link tags during client head synchronization', async () => {
+    const manifestLink = document.createElement('link');
+    manifestLink.setAttribute('rel', 'manifest');
+    manifestLink.setAttribute('href', '/manifest.webmanifest');
+    const iconLink = document.createElement('link');
+    iconLink.setAttribute('rel', 'icon');
+    iconLink.setAttribute('href', '/favicon.ico');
+    document.head.appendChild(manifestLink);
+    document.head.appendChild(iconLink);
+
+    const headDef = {
+      resolve: () => ({
+        links: [
+          { rel: 'manifest', href: '/manifest.webmanifest' },
+          { rel: 'icon', href: '/favicon.ico' },
+        ],
+      }),
+    };
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: (pathname) =>
+        pathname === '/'
+          ? {
+              id: 'home-links',
+              pattern: '^/$',
+              params: {} as Record<string, string>,
+              component: Matched404HomePage,
+              head: headDef as never,
+            }
+          : null,
+    };
+
+    try {
+      render(<RouterRoot initialPath="/" manifest={manifest} />);
+
+      await waitFor(() => {
+        expect(document.head.querySelectorAll('link[data-reknew-head="1"]').length).toBe(2);
+      });
+
+      expect(document.head.querySelectorAll('link[rel="manifest"]').length).toBe(1);
+      expect(document.head.querySelectorAll('link[rel="icon"]').length).toBe(1);
+    } finally {
+      for (const el of document.head.querySelectorAll('link[rel="manifest"], link[rel="icon"]')) {
+        el.remove();
+      }
+    }
+  });
+
+  it('sets history.scrollRestoration to manual while RouterRoot is mounted and restores it on unmount', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window.history, 'scrollRestoration');
+    let scrollRestorationVal: ScrollRestoration = 'auto';
+    Object.defineProperty(window.history, 'scrollRestoration', {
+      configurable: true,
+      get: () => scrollRestorationVal,
+      set: (val: ScrollRestoration) => {
+        scrollRestorationVal = val;
+      },
+    });
+
+    const manifest: RouteManifest = {
+      routes: [],
+      match: () => ({
+        id: 'home',
+        pattern: '^/$',
+        params: {} as Record<string, string>,
+        component: Matched404HomePage,
+      }),
+    };
+
+    try {
+      const { unmount } = render(<RouterRoot initialPath="/" manifest={manifest} />);
+      expect(window.history.scrollRestoration).toBe('manual');
+      unmount();
+      expect(window.history.scrollRestoration).toBe('auto');
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(window.history, 'scrollRestoration', originalDescriptor);
+      } else {
+        delete (window.history as unknown as { scrollRestoration?: unknown }).scrollRestoration;
+      }
+    }
+  });
 });
 
 function SameRouteProbe({
@@ -2522,6 +2666,11 @@ function BlockerEditPage() {
       <div data-testid="blocker-state">{blocker.state}</div>
       <div data-testid="blocker-next">{blocker.nextLocation ?? ''}</div>
       <button type="button" data-testid="try-nav" onClick={() => navigate('/users/gemini')} />
+      <button
+        type="button"
+        data-testid="try-nav-replace"
+        onClick={() => navigate('/users/gemini', { replace: true })}
+      />
       <button type="button" data-testid="blocker-reset" onClick={() => blocker.reset()} />
       <button type="button" data-testid="blocker-proceed" onClick={() => blocker.proceed()} />
     </div>
