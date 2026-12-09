@@ -967,17 +967,20 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
                 .map((ext) => `app/layout.${ext}`)
                 .find((rel) => existsSync(resolve(projectRoot, rel)));
               const rootLayoutComponents: Array<React.ComponentType<unknown>> = [];
+              let rootLayoutHeadDef: AnyHeadDefinition | undefined;
               if (rootLayoutRel && server.ssrLoadModule) {
                 const lMod = await server.ssrLoadModule(resolve(projectRoot, rootLayoutRel));
                 if (lMod?.default) {
                   rootLayoutComponents.push(lMod.default as React.ComponentType<unknown>);
                 }
+                rootLayoutHeadDef = lMod?.head as AnyHeadDefinition | undefined;
               }
               return {
                 routes: [],
                 match: () => null,
                 middleware: loadedMiddleware,
                 rootLayout: rootLayoutComponents[0],
+                rootLayoutHead: rootLayoutHeadDef,
                 notFound: rootNotFoundMod.default as React.ComponentType<unknown>,
                 notFoundHead: rootNotFoundMod.head as AnyHeadDefinition | undefined,
               } as unknown as RuntimeRouteManifest;
@@ -1078,6 +1081,9 @@ export function reknew(options: ReknewPluginOptions = {}): Plugin {
               loading: loadingMod?.default as React.ComponentType<unknown> | undefined,
               notFound: notFoundMod?.default as React.ComponentType<unknown> | undefined,
               notFoundHead: notFoundMod?.head as AnyHeadDefinition | undefined,
+              layoutHeads: layoutModules
+                .map((m) => m?.head as AnyHeadDefinition | undefined)
+                .filter((h): h is AnyHeadDefinition => Boolean(h)),
               error: errorMod?.default as React.ComponentType<unknown> | undefined,
               loaders: routeLoaders,
               preloadLoaders: devPreloadLoaders,
@@ -1357,6 +1363,7 @@ bootstrap();
     error: ${errorMod}?.default,
     notFound: ${notFoundMod}?.default,
     notFoundHead: ${notFoundMod}?.head,
+    layoutHeads: [${layoutMods.map((m) => `${m}?.head`).join(', ')}].filter(Boolean),
     head: resolveHead(${pageMod}, [${layoutMods.join(', ')}]),
     heads: resolveHeads(${pageMod}, [${layoutMods.join(', ')}]),
     loaders: [${loaderRefs.join(', ')}].filter(Boolean),
@@ -1463,6 +1470,7 @@ function match(pathname) {
         error: r.error,
         notFound: r.notFound,
         notFoundHead: r.notFoundHead,
+        layoutHeads: r.layoutHeads,
         loaders: r.loaders,
         preloadLoaders: r.preloadLoaders,
         chunks: r.chunks,
@@ -1509,6 +1517,7 @@ export const manifest = {
       : 'undefined'
   },
   rootLayout: ${currentManifest?.rootLayoutFile ? `${fileVarMap.get(currentManifest.rootLayoutFile) ?? 'undefined'}?.default` : 'undefined'},
+  rootLayoutHead: ${currentManifest?.rootLayoutFile ? `${fileVarMap.get(currentManifest.rootLayoutFile) ?? 'undefined'}?.head` : 'undefined'},
   notFound: ${currentManifest?.rootNotFoundFile ? `${fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined'}?.default` : 'undefined'},
   notFoundHead: ${currentManifest?.rootNotFoundFile ? `${fileVarMap.get(currentManifest.rootNotFoundFile) ?? 'undefined'}?.head` : 'undefined'},
   error: ${currentManifest?.rootErrorFile ? `${fileVarMap.get(currentManifest.rootErrorFile) ?? 'undefined'}?.default` : 'undefined'},
@@ -1742,6 +1751,7 @@ function match(pathname) {
         error: r.error,
         notFound: r.notFound,
         notFoundHead: r.notFoundHead,
+        layoutHeads: r.layoutHeads,
         loaders: r.loaders,
         preloadLoaders: r.preloadLoaders,
         chunks: r.chunks,

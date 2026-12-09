@@ -7,9 +7,9 @@ import {
   safeJsonSerialize,
 } from '../../../runtime/cache/canonical-json';
 import { createDataCache } from '../../../runtime/cache/data-cache';
-import { renderHeadElements } from '../../../runtime/react/head';
+import { mergeHeadMetadata, renderHeadElements } from '../../../runtime/react/head';
 import { isNotFoundEnvelope, isRedirectEnvelope } from '../../../shared/envelopes';
-import type { AnyHeadDefinition } from '../../../types';
+import type { AnyHeadDefinition, AnyServerLoader, HeadMetadata } from '../../../types';
 import { generateWeakEtag } from '../../etag';
 import { getServerLoaderById, invokeValidatedLoader } from '../../loader-action';
 import { evaluateLoaderTagsSafe } from '../../loader-key';
@@ -35,6 +35,7 @@ export async function renderNotFoundHtmlResponse(
   requestContext?: RequestContextData,
   layoutParams: Record<string, string> = {},
   notFoundHead?: AnyHeadDefinition,
+  layoutHeads: AnyHeadDefinition[] = [],
 ): Promise<Response> {
   if (!notFoundComp) {
     const nfHeaders = new Headers({
@@ -179,20 +180,73 @@ export async function renderNotFoundHtmlResponse(
   mergeContextResponseHeaders(nfHeaders, effectiveCtx);
 
   const effectiveNotFoundHead = notFoundHead ?? options.manifest.notFoundHead;
-  let headHtml = '<meta name="robots" content="noindex"/>';
+  const resolvedMetas: HeadMetadata[] = [];
+
+  for (const layoutHead of layoutHeads) {
+    try {
+      let headData: unknown;
+      if (layoutHead.loader) {
+        const lScope = layoutHead.loader.options?.scope ?? layoutHead.loader.scope;
+        const lArgs = layoutHead.getArgs
+          ? layoutHead.getArgs({ params: layoutParams, searchParams: reqUrl.searchParams })
+          : undefined;
+        if (lScope === 'public') {
+          const entry = await resolvePublicLoaderEntry(
+            layoutHead.loader,
+            lArgs,
+            effectiveMemoryCache,
+          );
+          if (!isRedirectEnvelope(entry) && !isNotFoundEnvelope(entry)) {
+            headData = entry.data;
+          }
+        } else {
+          const validatedArgs = layoutHead.loader.options?.schema
+            ? layoutHead.loader.options.schema.parse(lArgs)
+            : lArgs;
+          headData = await runWithRequestContext(effectiveCtx, () =>
+            invokeValidatedLoader(layoutHead.loader as AnyServerLoader, validatedArgs),
+          );
+        }
+      }
+      const isPubLayoutHead =
+        !layoutHead.loader ||
+        (layoutHead.loader.options?.scope ?? layoutHead.loader.scope) === 'public';
+      const lMeta = isPubLayoutHead
+        ? await runWithRequestContext(createRequestContext({ currentScope: 'public' }), () =>
+            layoutHead.resolve({
+              data: headData,
+              params: layoutParams,
+              searchParams: reqUrl.searchParams,
+            }),
+          )
+        : await runWithRequestContext(effectiveCtx, () =>
+            layoutHead.resolve({
+              data: headData,
+              params: layoutParams,
+              searchParams: reqUrl.searchParams,
+            }),
+          );
+      resolvedMetas.push(lMeta);
+    } catch {}
+  }
+
   if (effectiveNotFoundHead) {
     try {
-      const meta = await runWithRequestContext(effectiveCtx, () =>
+      const nfMeta = await runWithRequestContext(effectiveCtx, () =>
         effectiveNotFoundHead.resolve({
           params: layoutParams,
           searchParams: reqUrl.searchParams,
         }),
       );
-      headHtml = renderHeadElements(meta, { nonce });
+      resolvedMetas.push(nfMeta);
     } catch {
-      headHtml = '<meta name="robots" content="noindex"/>';
+      resolvedMetas.push({ meta: [{ name: 'robots', content: 'noindex' }] });
     }
+  } else {
+    resolvedMetas.push({ meta: [{ name: 'robots', content: 'noindex' }] });
   }
+
+  const headHtml = renderHeadElements(mergeHeadMetadata(resolvedMetas), { nonce });
 
   const earlyHeadHtml = generateEarlyHeadHtml({
     nonce,

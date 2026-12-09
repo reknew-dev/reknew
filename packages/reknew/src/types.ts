@@ -610,6 +610,7 @@ export interface MatchedRoute {
   // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
   notFound?: ComponentType<any>;
   notFoundHead?: AnyHeadDefinition;
+  layoutHeads?: AnyHeadDefinition[];
   head?: AnyHeadDefinition;
   heads?: AnyHeadDefinition[];
   loaders?: AnyServerLoader[];
@@ -704,6 +705,7 @@ export interface RouteManifest {
     // biome-ignore lint/suspicious/noExplicitAny: dynamic not-found components
     notFound?: ComponentType<any>;
     notFoundHead?: AnyHeadDefinition;
+    layoutHeads?: AnyHeadDefinition[];
     head?: AnyHeadDefinition;
     heads?: AnyHeadDefinition[];
     loaders?: AnyServerLoader[];
@@ -718,6 +720,7 @@ export interface RouteManifest {
   middleware?: MiddlewareDefinition;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root layout component
   rootLayout?: ComponentType<any>;
+  rootLayoutHead?: AnyHeadDefinition;
   // biome-ignore lint/suspicious/noExplicitAny: dynamic root not-found component
   notFound?: ComponentType<any>;
   notFoundHead?: AnyHeadDefinition;
